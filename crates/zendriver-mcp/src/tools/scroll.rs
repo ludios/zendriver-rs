@@ -34,10 +34,11 @@ pub struct PageScrollInput {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub speed: Option<i64>,
     /// X of the viewport point, in CSS pixels, where the gesture is made;
-    /// give it together with `y`. The point decides what is scrolled: what a
-    /// mouse wheel at that point would scroll, such as a scrollable element
-    /// there rather than the page. Both omitted → the point `(100, 100)`.
-    /// Chrome refuses a point outside the viewport.
+    /// give it together with `y`. The point decides what is scrolled, as for
+    /// a mouse wheel there: the innermost element under it that can still
+    /// scroll that way, or else the page. Both omitted → the point
+    /// `(100, 100)`. Chrome refuses a point outside the viewport, which an
+    /// element's bbox center may be when the bbox is partly out of view.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub x: Option<f64>,
     /// Y of the viewport point, in CSS pixels, where the gesture is made;

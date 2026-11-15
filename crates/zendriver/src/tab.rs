@@ -56,7 +56,7 @@ const IDLE_FALLBACK_TICK: Duration = Duration::from_millis(50);
 
 /// The `(x, y)` viewport point, in CSS pixels, where [`Tab::scroll_with`]
 /// makes its gesture when [`ScrollOptions::at`] is `None`. A constant point
-/// keeps page scrolls deterministic and single-dispatch (no
+/// keeps the gesture's point deterministic and the call single-dispatch (no
 /// `Page.getLayoutMetrics` round-trip to derive a center).
 const DEFAULT_SCROLL_POINT: (f64, f64) = (100.0, 100.0);
 
@@ -96,16 +96,19 @@ pub struct ReloadOptions {
 ///
 /// `dx` / `dy` are signed pixel distances forwarded verbatim to
 /// `Input.synthesizeScrollGesture`'s `xDistance` / `yDistance`. Following
-/// the CDP convention a **negative** `dy` scrolls the page *down* (content
-/// moves up); a positive `dy` scrolls up. Likewise a **negative** `dx`
-/// scrolls the page *right*; a positive `dx` scrolls left. `speed` (px/s)
-/// plumbs through to the gesture's `speed` field when `Some`, and is omitted
-/// otherwise (Chrome picks its default).
+/// the CDP convention a **negative** `dy` scrolls *down* (content moves
+/// up); a positive `dy` scrolls up. Likewise a **negative** `dx` scrolls
+/// *right*; a positive `dx` scrolls left. `speed` (px/s) plumbs through to
+/// the gesture's `speed` field when `Some`, and is omitted otherwise (Chrome
+/// picks its default).
 ///
 /// `at` picks the viewport point where the gesture is made, which decides
-/// what it scrolls: what a mouse wheel at that point would scroll, such as
-/// a scrollable element there rather than the page. `None` makes the
-/// gesture at the fixed point `(100, 100)`.
+/// what it scrolls, as for a mouse wheel there: the innermost element under
+/// the point that can still scroll that way when the gesture begins, or
+/// else (as CSS `overscroll-behavior` allows) the page. So a gesture over a
+/// scrollable list scrolls the list, unless the list is already at its end.
+/// `None` makes the gesture at the fixed point `(100, 100)`. The gesture
+/// doesn't move the mouse pointer, so it doesn't hover what it scrolls.
 ///
 /// For the common cases prefer the [`Tab::scroll_down`] / [`Tab::scroll_up`]
 /// shortcuts, which take an unsigned pixel amount and pick the sign for you.
@@ -125,7 +128,8 @@ pub struct ReloadOptions {
 ///     at: None,
 /// }).await?;
 ///
-/// // Scroll a list up by 300px, with the gesture at the list's center.
+/// // Scroll a list up by 300px, with the gesture at the list's center,
+/// // which must be in the viewport.
 /// let list = tab.select("#list").await?;
 /// if let Some(b) = list.bounding_box().await? {
 ///     tab.scroll_with(ScrollOptions {
@@ -139,10 +143,10 @@ pub struct ReloadOptions {
 #[derive(Debug, Clone, Default)]
 pub struct ScrollOptions {
     /// Horizontal scroll distance in pixels (`synthesizeScrollGesture.xDistance`).
-    /// Negative scrolls the page right (CDP convention); positive scrolls left.
+    /// Negative scrolls right (CDP convention); positive scrolls left.
     pub dx: f64,
     /// Vertical scroll distance in pixels (`synthesizeScrollGesture.yDistance`).
-    /// Negative scrolls the page down (CDP convention); positive scrolls up.
+    /// Negative scrolls down (CDP convention); positive scrolls up.
     pub dy: f64,
     /// Optional gesture speed in pixels/second (`synthesizeScrollGesture.speed`).
     /// Omitted from the dispatch when `None`.
@@ -150,8 +154,10 @@ pub struct ScrollOptions {
     /// The `(x, y)` viewport point, in CSS pixels, where the gesture is made
     /// (`synthesizeScrollGesture.x` / `.y`); `None` means `(100, 100)`. Take
     /// it from e.g. [`Element::bounding_box`](crate::Element::bounding_box),
-    /// whose box is in the same coordinates. Chrome refuses a point outside
-    /// the viewport, so [`Tab::scroll_with`] then returns an error.
+    /// whose box is in the same coordinates, but the point must also be in
+    /// the viewport, which a box's center may not be when the box is partly
+    /// out of view: Chrome refuses a point outside the viewport, so
+    /// [`Tab::scroll_with`] then returns an error.
     pub at: Option<(f64, f64)>,
 }
 
@@ -1810,7 +1816,9 @@ impl Tab {
             .ok_or_else(|| ZendriverError::Navigation("DOM.getOuterHTML missing outerHTML".into()))
     }
 
-    /// Scroll the page down by `pixels`.
+    /// Scroll down by `pixels`, with a gesture at the fixed viewport point
+    /// `(100, 100)`, which scrolls the page unless a scrollable element is
+    /// there (see [`ScrollOptions::at`]).
     ///
     /// Dispatches `Input.synthesizeScrollGesture` anchored at a fixed
     /// viewport point with a **negative** `yDistance` of `pixels` — the CDP
@@ -1837,7 +1845,9 @@ impl Tab {
         .await
     }
 
-    /// Scroll the page up by `pixels`.
+    /// Scroll up by `pixels`, with a gesture at the fixed viewport point
+    /// `(100, 100)`, which scrolls the page unless a scrollable element is
+    /// there (see [`ScrollOptions::at`]).
     ///
     /// Mirror of [`Tab::scroll_down`] with a **positive** `yDistance` of
     /// `pixels`, which moves the page content down (scrolls up).

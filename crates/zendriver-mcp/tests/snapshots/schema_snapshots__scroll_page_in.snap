@@ -28,7 +28,7 @@ properties:
       - "null"
     format: int64
   x:
-    description: "X of the viewport point, in CSS pixels, where the gesture is made;\ngive it together with `y`. The point decides what is scrolled: what a\nmouse wheel at that point would scroll, such as a scrollable element\nthere rather than the page. Both omitted → the point `(100, 100)`.\nChrome refuses a point outside the viewport."
+    description: "X of the viewport point, in CSS pixels, where the gesture is made;\ngive it together with `y`. The point decides what is scrolled, as for\na mouse wheel there: the innermost element under it that can still\nscroll that way, or else the page. Both omitted → the point\n`(100, 100)`. Chrome refuses a point outside the viewport, which an\nelement's bbox center may be when the bbox is partly out of view."
     type:
       - number
       - "null"

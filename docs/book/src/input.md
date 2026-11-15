@@ -207,11 +207,15 @@ distances `dx` / `dy`, which follow CDP (a **negative** `dy` scrolls
 down, and a **negative** `dx` scrolls right), a `speed` in pixels per
 second, and `at`, the viewport point where the gesture is made.
 
-The point decides what the gesture scrolls: what a mouse wheel at that
-point would scroll. The default, `(100, 100)`, is usually over the page,
-but a gesture over a scrollable element, such as a chat's message list,
-scrolls that element instead. Take the point from the element's
-[`bounding_box()`], which is in the same viewport coordinates:
+The point decides what the gesture scrolls, as for a mouse wheel there:
+the innermost element under the point that can still scroll that way
+when the gesture begins, or else (as CSS `overscroll-behavior` allows)
+the page. So a gesture over a chat's message list scrolls the list, but
+once the list is at its end, the same gesture scrolls the page. The
+default point, `(100, 100)`, is usually over the page. Take the point
+from the element's [`bounding_box()`], which is in the same viewport
+coordinates, but the point must also be in the viewport, which the box's
+center may not be when the box is partly out of view:
 
 ```rust,no_run
 # async fn ex() -> zendriver::Result<()> {
@@ -220,7 +224,8 @@ use zendriver::ScrollOptions;
 # let tab = browser.main_tab();
 tab.scroll_down(500.0).await?;
 
-// Scroll a message list up by 300 px, with the gesture at its center.
+// Scroll a message list up by 300 px, with the gesture at its center,
+// which must be in the viewport.
 let list = tab.select("#messages").await?;
 if let Some(b) = list.bounding_box().await? {
     tab.scroll_with(ScrollOptions {
@@ -233,8 +238,10 @@ if let Some(b) = list.bounding_box().await? {
 ```
 
 Chrome refuses a point outside the viewport, and `scroll_with` then
-returns an error. To bring one element into view instead, use
-[`Element::scroll_into_view()`].
+returns an error. The gesture doesn't move the mouse pointer, so a page
+that scrolls an element only while the pointer is over it needs a
+[`Tab::mouse_move()`] to the point first. To bring one element into view
+instead, use [`Element::scroll_into_view()`].
 
 [`Tab::scroll_down(px)`]: https://docs.rs/zendriver/latest/zendriver/struct.Tab.html#method.scroll_down
 [`Tab::scroll_up(px)`]: https://docs.rs/zendriver/latest/zendriver/struct.Tab.html#method.scroll_up
@@ -242,6 +249,7 @@ returns an error. To bring one element into view instead, use
 [`ScrollOptions`]: https://docs.rs/zendriver/latest/zendriver/struct.ScrollOptions.html
 [`bounding_box()`]: https://docs.rs/zendriver/latest/zendriver/struct.Element.html#method.bounding_box
 [`Element::scroll_into_view()`]: https://docs.rs/zendriver/latest/zendriver/struct.Element.html#method.scroll_into_view
+[`Tab::mouse_move()`]: https://docs.rs/zendriver/latest/zendriver/struct.Tab.html#method.mouse_move
 
 ## Keyboard: `Key`, `KeyModifiers`, `SpecialKey`
 
