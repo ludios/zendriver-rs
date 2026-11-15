@@ -1373,7 +1373,7 @@ pub fn zendriver::input::InputController::new(zendriver_stealth::input_profile::
 pub fn zendriver::input::InputController::new_with_seed(zendriver_stealth::input_profile::InputProfile, u64) -> alloc::sync::Arc<Self>
 impl core::fmt::Debug for zendriver::input::InputController
 pub fn zendriver::input::InputController::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl !core::marker::Freeze for zendriver::input::InputController
+impl core::marker::Freeze for zendriver::input::InputController
 impl core::marker::Send for zendriver::input::InputController
 impl core::marker::Sync for zendriver::input::InputController
 impl core::marker::Unpin for zendriver::input::InputController
