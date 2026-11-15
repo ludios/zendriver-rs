@@ -79,9 +79,10 @@ async fn end_to_end_scroll_and_mouse() {
             }),
         )
         .await;
+    let refused = outside.expect_err("a gesture outside the viewport");
     assert!(
-        outside.is_err(),
-        "a gesture outside the viewport: {outside:?}"
+        refused.to_string().contains("Position out of bounds"),
+        "{refused}"
     );
 
     // Mouse move smoke — should not error.

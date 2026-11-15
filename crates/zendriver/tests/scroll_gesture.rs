@@ -12,11 +12,12 @@ use zendriver_testkit::axum::response::Html;
 use zendriver_testkit::axum::routing::get;
 use zendriver_testkit::{FixtureServer, assert_eventually, eval, launch_for_test, load};
 
-/// A page 3000 px tall with `#box`, a scrollable element whose content is
-/// also 3000 px tall. The box's left edge is 300 px right of the default
-/// point `(100, 100)` of [`Tab::scroll_with`], so a gesture there misses it.
+/// A page 3000 px tall and wide with `#box`, a scrollable element whose
+/// content is 3000 px tall. The box's left edge is 300 px right of the
+/// default point `(100, 100)` of [`Tab::scroll_with`], so a gesture there
+/// misses it.
 const PAGE: &str = r#"<!doctype html>
-<body style="margin: 0; height: 3000px">
+<body style="margin: 0; height: 3000px; width: 3000px">
 <div id="box" style="position: absolute; left: 400px; top: 50px; width: 300px; height: 300px; overflow-y: scroll">
   <div style="height: 3000px"></div>
 </div>
@@ -79,6 +80,25 @@ async fn the_gesture_scrolls_what_is_at_its_point() {
         "a gesture beside the box scrolled the box"
     );
 
+    // A negative dx scrolls right.
+    tab.scroll_with(ScrollOptions {
+        dx: -400.0,
+        ..Default::default()
+    })
+    .await
+    .expect("a horizontal gesture at (100, 100)");
+    assert_eventually(
+        Duration::from_secs(5),
+        "the page is scrolled right",
+        || async {
+            eval(&tab, "window.scrollX")
+                .await
+                .as_f64()
+                .is_some_and(|x| x > 0.0)
+        },
+    )
+    .await;
+
     let outside = tab
         .scroll_with(ScrollOptions {
             dy: -400.0,
@@ -86,9 +106,10 @@ async fn the_gesture_scrolls_what_is_at_its_point() {
             ..Default::default()
         })
         .await;
+    let refused = outside.expect_err("a gesture outside the viewport");
     assert!(
-        outside.is_err(),
-        "a gesture outside the viewport: {outside:?}"
+        refused.to_string().contains("Position out of bounds"),
+        "{refused}"
     );
     browser.close().await;
 }

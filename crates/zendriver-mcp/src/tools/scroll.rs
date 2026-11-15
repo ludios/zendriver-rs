@@ -151,6 +151,7 @@ mod tests {
             )
             .await
             .expect_err("expected an invalid-params error");
+            assert_eq!(err.code, rmcp::model::ErrorCode::INVALID_PARAMS);
             assert!(err.message.contains("given together"), "{}", err.message);
         }
     }
