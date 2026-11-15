@@ -97,9 +97,10 @@ pub struct ReloadOptions {
 /// `dx` / `dy` are signed pixel distances forwarded verbatim to
 /// `Input.synthesizeScrollGesture`'s `xDistance` / `yDistance`. Following
 /// the CDP convention a **negative** `dy` scrolls the page *down* (content
-/// moves up); a positive `dy` scrolls up. `speed` (px/s) plumbs through to
-/// the gesture's `speed` field when `Some`, and is omitted otherwise (Chrome
-/// picks its default).
+/// moves up); a positive `dy` scrolls up. Likewise a **negative** `dx`
+/// scrolls the page *right*; a positive `dx` scrolls left. `speed` (px/s)
+/// plumbs through to the gesture's `speed` field when `Some`, and is omitted
+/// otherwise (Chrome picks its default).
 ///
 /// For the common cases prefer the [`Tab::scroll_down`] / [`Tab::scroll_up`]
 /// shortcuts, which take an unsigned pixel amount and pick the sign for you.
@@ -113,7 +114,7 @@ pub struct ReloadOptions {
 /// # let tab = browser.main_tab();
 /// // Scroll down 400px and right 50px at a fixed speed.
 /// tab.scroll_with(ScrollOptions {
-///     dx: 50.0,
+///     dx: -50.0,
 ///     dy: -400.0,
 ///     speed: Some(800),
 /// }).await?;
@@ -122,6 +123,7 @@ pub struct ReloadOptions {
 #[derive(Debug, Clone, Default)]
 pub struct ScrollOptions {
     /// Horizontal scroll distance in pixels (`synthesizeScrollGesture.xDistance`).
+    /// Negative scrolls the page right (CDP convention); positive scrolls left.
     pub dx: f64,
     /// Vertical scroll distance in pixels (`synthesizeScrollGesture.yDistance`).
     /// Negative scrolls the page down (CDP convention); positive scrolls up.
