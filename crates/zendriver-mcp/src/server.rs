@@ -698,10 +698,11 @@ impl ZendriverServer {
 
     // ---------- scroll / window / pdf / mouse (Tier 1 coverage) ----------
 
-    /// Scroll the page by a signed pixel distance.
+    /// Scroll the page, or what is at a chosen point, by a signed pixel
+    /// distance.
     #[tool(
         name = "browser_scroll",
-        description = "Scroll the page by a signed pixel distance via `Input.synthesizeScrollGesture`. Intuitive axes: positive `dy` scrolls **down**, positive `dx` scrolls **right** (the tool negates internally for CDP). Optional `speed` (px/sec). Returns the resulting `{ scroll_x, scroll_y }` (and the trimmed HTML when `return_snapshot: true`). Use `browser_scroll_into_view` instead when you want to bring a specific element into view."
+        description = "Scroll by a signed pixel distance via `Input.synthesizeScrollGesture`. Intuitive axes: positive `dy` scrolls **down**, positive `dx` scrolls **right** (the tool negates internally for CDP). Optional `speed` (px/sec). Optional `x` + `y` (given together, viewport CSS pixels) pick where the gesture is made, which decides what it scrolls, as for a mouse wheel: e.g. the center of a scrollable list's bbox (from `browser_find`) scrolls that list rather than the page. Without them the gesture is at (100, 100). Returns the page's resulting `{ scroll_x, scroll_y }`, which a gesture that scrolled an element leaves unchanged (and the trimmed HTML when `return_snapshot: true`). Use `browser_scroll_into_view` instead when you want to bring a specific element into view."
     )]
     pub async fn browser_scroll(
         &self,

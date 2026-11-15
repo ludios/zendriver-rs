@@ -67,6 +67,23 @@ async fn end_to_end_scroll_and_mouse() {
         "scroll_y should be > 0 after scrolling down; body: {body}"
     );
 
+    // `x` / `y` reach Chrome, which refuses a point outside the viewport.
+    let outside = client
+        .call_tool(
+            CallToolRequestParams::new("browser_scroll").with_arguments({
+                let mut m = serde_json::Map::new();
+                m.insert("dy".into(), serde_json::json!(100.0));
+                m.insert("x".into(), serde_json::json!(100_000.0));
+                m.insert("y".into(), serde_json::json!(100.0));
+                m
+            }),
+        )
+        .await;
+    assert!(
+        outside.is_err(),
+        "a gesture outside the viewport: {outside:?}"
+    );
+
     // Mouse move smoke — should not error.
     let mouse_resp = client
         .call_tool(CallToolRequestParams::new("browser_mouse").with_arguments({

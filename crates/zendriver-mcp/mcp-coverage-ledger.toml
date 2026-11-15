@@ -1273,3 +1273,13 @@ excluded = "error variant, not an operation; a launch with improve_chrome_binary
 [[entry]]
 api = "zendriver::BrowserError::ImproveChromeBinary"
 excluded = "crate-root re-export of the above variant; same browser_open failure surface"
+
+# ── ScrollOptions::at: the viewport point of a scroll gesture ───────────────
+# Trailing `:` as for `IdleOptions::loss_policy:` above (a struct field).
+[[entry]]
+api = "zendriver::tab::ScrollOptions::at:"
+covered = "browser_scroll.x / browser_scroll.y"
+
+[[entry]]
+api = "zendriver::ScrollOptions::at:"
+covered = "browser_scroll.x / browser_scroll.y"

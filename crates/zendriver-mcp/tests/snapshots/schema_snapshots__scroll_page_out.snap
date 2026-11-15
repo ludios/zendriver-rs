@@ -4,7 +4,7 @@ expression: "schema_for! (tools::scroll::PageScrollOutput)"
 ---
 $schema: "https://json-schema.org/draft/2020-12/schema"
 title: PageScrollOutput
-description: "Output of `browser_scroll`: the page scroll offset after the gesture."
+description: "Output of `browser_scroll`: the page scroll offset after the gesture. A\ngesture that scrolled an element rather than the page leaves it unchanged."
 type: object
 properties:
   scroll_x:

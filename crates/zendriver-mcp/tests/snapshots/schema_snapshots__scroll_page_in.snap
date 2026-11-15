@@ -27,4 +27,16 @@ properties:
       - integer
       - "null"
     format: int64
+  x:
+    description: "X of the viewport point, in CSS pixels, where the gesture is made;\ngive it together with `y`. The point decides what is scrolled: what a\nmouse wheel at that point would scroll, such as a scrollable element\nthere rather than the page. Both omitted → the point `(100, 100)`.\nChrome refuses a point outside the viewport."
+    type:
+      - number
+      - "null"
+    format: double
+  y:
+    description: "Y of the viewport point, in CSS pixels, where the gesture is made;\ngive it together with `x`."
+    type:
+      - number
+      - "null"
+    format: double
 additionalProperties: false

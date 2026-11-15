@@ -2179,6 +2179,7 @@ impl core::marker::UnsafeUnpin for zendriver::tab::ReloadOptions
 impl core::panic::unwind_safe::RefUnwindSafe for zendriver::tab::ReloadOptions
 impl core::panic::unwind_safe::UnwindSafe for zendriver::tab::ReloadOptions
 pub struct zendriver::tab::ScrollOptions
+pub zendriver::tab::ScrollOptions::at: core::option::Option<(f64, f64)>
 pub zendriver::tab::ScrollOptions::dx: f64
 pub zendriver::tab::ScrollOptions::dy: f64
 pub zendriver::tab::ScrollOptions::speed: core::option::Option<i64>
@@ -4080,6 +4081,7 @@ impl<'tab> core::marker::UnsafeUnpin for zendriver::screenshot::ScreenshotBuilde
 impl<'tab> !core::panic::unwind_safe::RefUnwindSafe for zendriver::screenshot::ScreenshotBuilder<'tab>
 impl<'tab> !core::panic::unwind_safe::UnwindSafe for zendriver::screenshot::ScreenshotBuilder<'tab>
 pub struct zendriver::ScrollOptions
+pub zendriver::ScrollOptions::at: core::option::Option<(f64, f64)>
 pub zendriver::ScrollOptions::dx: f64
 pub zendriver::ScrollOptions::dy: f64
 pub zendriver::ScrollOptions::speed: core::option::Option<i64>

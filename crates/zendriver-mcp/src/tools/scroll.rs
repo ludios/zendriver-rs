@@ -4,6 +4,7 @@
 //! the inverted CDP gesture convention (a *negative* `yDistance` scrolls the
 //! page down); this tool exposes intuitive screen axes (`+dy` = down, `+dx` =
 //! right) and negates both before dispatch, so the wire API reads naturally.
+//! Its `x` / `y` are [`ScrollOptions::at`].
 
 use std::sync::Arc;
 
@@ -32,12 +33,24 @@ pub struct PageScrollInput {
     /// Optional gesture speed in pixels/second. Omitted → Chrome's default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub speed: Option<i64>,
+    /// X of the viewport point, in CSS pixels, where the gesture is made;
+    /// give it together with `y`. The point decides what is scrolled: what a
+    /// mouse wheel at that point would scroll, such as a scrollable element
+    /// there rather than the page. Both omitted → the point `(100, 100)`.
+    /// Chrome refuses a point outside the viewport.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub x: Option<f64>,
+    /// Y of the viewport point, in CSS pixels, where the gesture is made;
+    /// give it together with `x`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub y: Option<f64>,
     /// When `true`, include the trimmed page HTML in the response.
     #[serde(default)]
     pub return_snapshot: bool,
 }
 
-/// Output of `browser_scroll`: the page scroll offset after the gesture.
+/// Output of `browser_scroll`: the page scroll offset after the gesture. A
+/// gesture that scrolled an element rather than the page leaves it unchanged.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct PageScrollOutput {
     /// `window.scrollX` after the gesture.
@@ -49,19 +62,32 @@ pub struct PageScrollOutput {
     pub snapshot: Option<String>,
 }
 
-/// Scroll the page by a signed pixel distance (intuitive axes: `+dy` = down,
-/// `+dx` = right), then report the resulting scroll offset.
+/// Scroll by a signed pixel distance (intuitive axes: `+dy` = down, `+dx` =
+/// right), with the gesture at the input's point, then report the page's
+/// resulting scroll offset.
+///
+/// Returns an invalid-params error if only one of `x` and `y` is given.
 pub async fn scroll(
     state: Arc<Mutex<SessionState>>,
     input: PageScrollInput,
 ) -> Result<PageScrollOutput, ErrorData> {
+    let at = match (input.x, input.y) {
+        (Some(x), Some(y)) => Some((x, y)),
+        (None, None) => None,
+        _ => {
+            return Err(ErrorData::invalid_params(
+                "`x` and `y` must be given together".to_string(),
+                None,
+            ));
+        }
+    };
     let s = state.lock().await;
     let tab = current_tab(&s).await?;
     tab.scroll_with(ScrollOptions {
         dx: -input.dx,
         dy: -input.dy,
         speed: input.speed,
-        at: None,
+        at,
     })
     .await
     .map_err(|e| map_error(McpServerError::from(e)))?;
@@ -95,11 +121,36 @@ mod tests {
                 dx: 0.0,
                 dy: 500.0,
                 speed: None,
+                x: None,
+                y: None,
                 return_snapshot: false,
             },
         )
         .await
         .expect_err("expected BrowserNotOpen");
         assert!(err.message.contains("Browser not open"));
+    }
+
+    /// The pairing is checked before the browser is needed, so an agent
+    /// learns of its mistake even without one.
+    #[tokio::test]
+    async fn scroll_with_only_one_coordinate_errors() {
+        for (x, y) in [(Some(10.0), None), (None, Some(10.0))] {
+            let state = Arc::new(Mutex::new(SessionState::new()));
+            let err = scroll(
+                state,
+                PageScrollInput {
+                    dx: 0.0,
+                    dy: 500.0,
+                    speed: None,
+                    x,
+                    y,
+                    return_snapshot: false,
+                },
+            )
+            .await
+            .expect_err("expected an invalid-params error");
+            assert!(err.message.contains("given together"), "{}", err.message);
+        }
     }
 }
