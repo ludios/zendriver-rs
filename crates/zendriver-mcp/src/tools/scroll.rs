@@ -61,6 +61,7 @@ pub async fn scroll(
         dx: -input.dx,
         dy: -input.dy,
         speed: input.speed,
+        at: None,
     })
     .await
     .map_err(|e| map_error(McpServerError::from(e)))?;

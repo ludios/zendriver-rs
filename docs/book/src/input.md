@@ -197,6 +197,52 @@ Scope is touch only: no pressure, pen/stylus, or tilt input yet.
 [`Tab::tap(x, y)`]: https://docs.rs/zendriver/latest/zendriver/struct.Tab.html#method.tap
 [`Tab::mouse_click()`]: https://docs.rs/zendriver/latest/zendriver/struct.Tab.html#method.mouse_click
 
+## Scrolling
+
+[`Tab::scroll_down(px)`] and [`Tab::scroll_up(px)`] scroll with a scroll
+gesture (`Input.synthesizeScrollGesture`), which desktop Chrome makes out
+of mouse-wheel events, so the page sees `wheel` events, not only `scroll`
+events. [`Tab::scroll_with()`] takes a [`ScrollOptions`] for the rest: signed
+distances `dx` / `dy`, which follow CDP (a **negative** `dy` scrolls
+down, and a **negative** `dx` scrolls right), a `speed` in pixels per
+second, and `at`, the viewport point where the gesture is made.
+
+The point decides what the gesture scrolls: what a mouse wheel at that
+point would scroll. The default, `(100, 100)`, is usually over the page,
+but a gesture over a scrollable element, such as a chat's message list,
+scrolls that element instead. Take the point from the element's
+[`bounding_box()`], which is in the same viewport coordinates:
+
+```rust,no_run
+# async fn ex() -> zendriver::Result<()> {
+use zendriver::ScrollOptions;
+# let browser = zendriver::Browser::builder().launch().await?;
+# let tab = browser.main_tab();
+tab.scroll_down(500.0).await?;
+
+// Scroll a message list up by 300 px, with the gesture at its center.
+let list = tab.select("#messages").await?;
+if let Some(b) = list.bounding_box().await? {
+    tab.scroll_with(ScrollOptions {
+        dy: 300.0,
+        at: Some((b.x + b.width / 2.0, b.y + b.height / 2.0)),
+        ..Default::default()
+    }).await?;
+}
+# Ok(()) }
+```
+
+Chrome refuses a point outside the viewport, and `scroll_with` then
+returns an error. To bring one element into view instead, use
+[`Element::scroll_into_view()`].
+
+[`Tab::scroll_down(px)`]: https://docs.rs/zendriver/latest/zendriver/struct.Tab.html#method.scroll_down
+[`Tab::scroll_up(px)`]: https://docs.rs/zendriver/latest/zendriver/struct.Tab.html#method.scroll_up
+[`Tab::scroll_with()`]: https://docs.rs/zendriver/latest/zendriver/struct.Tab.html#method.scroll_with
+[`ScrollOptions`]: https://docs.rs/zendriver/latest/zendriver/struct.ScrollOptions.html
+[`bounding_box()`]: https://docs.rs/zendriver/latest/zendriver/struct.Element.html#method.bounding_box
+[`Element::scroll_into_view()`]: https://docs.rs/zendriver/latest/zendriver/struct.Element.html#method.scroll_into_view
+
 ## Keyboard: `Key`, `KeyModifiers`, `SpecialKey`
 
 For single-key dispatches (Enter, Tab, arrow keys, Ctrl+A, etc.):

@@ -54,11 +54,11 @@ const READY_STATE_POLL_INTERVAL: Duration = Duration::from_millis(100);
 /// timeline and would read worse with the name substituted in.
 const IDLE_FALLBACK_TICK: Duration = Duration::from_millis(50);
 
-/// Fixed `(x, y)` viewport anchor for [`Tab::scroll_with`] gestures. A
-/// constant in-viewport point keeps page scrolls deterministic and
-/// single-dispatch (no `Page.getLayoutMetrics` round-trip to derive a
-/// center) — the scroll *distance* is what matters, not the anchor.
-const SCROLL_ANCHOR: (f64, f64) = (100.0, 100.0);
+/// The `(x, y)` viewport point, in CSS pixels, where [`Tab::scroll_with`]
+/// makes its gesture when [`ScrollOptions::at`] is `None`. A constant point
+/// keeps page scrolls deterministic and single-dispatch (no
+/// `Page.getLayoutMetrics` round-trip to derive a center).
+const DEFAULT_SCROLL_POINT: (f64, f64) = (100.0, 100.0);
 
 /// Per-call knobs for [`Tab::reload_with`].
 ///
@@ -102,6 +102,11 @@ pub struct ReloadOptions {
 /// plumbs through to the gesture's `speed` field when `Some`, and is omitted
 /// otherwise (Chrome picks its default).
 ///
+/// `at` picks the viewport point where the gesture is made, which decides
+/// what it scrolls: what a mouse wheel at that point would scroll, such as
+/// a scrollable element there rather than the page. `None` makes the
+/// gesture at the fixed point `(100, 100)`.
+///
 /// For the common cases prefer the [`Tab::scroll_down`] / [`Tab::scroll_up`]
 /// shortcuts, which take an unsigned pixel amount and pick the sign for you.
 ///
@@ -117,7 +122,18 @@ pub struct ReloadOptions {
 ///     dx: -50.0,
 ///     dy: -400.0,
 ///     speed: Some(800),
+///     at: None,
 /// }).await?;
+///
+/// // Scroll a list up by 300px, with the gesture at the list's center.
+/// let list = tab.select("#list").await?;
+/// if let Some(b) = list.bounding_box().await? {
+///     tab.scroll_with(ScrollOptions {
+///         dy: 300.0,
+///         at: Some((b.x + b.width / 2.0, b.y + b.height / 2.0)),
+///         ..Default::default()
+///     }).await?;
+/// }
 /// # Ok(()) }
 /// ```
 #[derive(Debug, Clone, Default)]
@@ -131,6 +147,12 @@ pub struct ScrollOptions {
     /// Optional gesture speed in pixels/second (`synthesizeScrollGesture.speed`).
     /// Omitted from the dispatch when `None`.
     pub speed: Option<i64>,
+    /// The `(x, y)` viewport point, in CSS pixels, where the gesture is made
+    /// (`synthesizeScrollGesture.x` / `.y`); `None` means `(100, 100)`. Take
+    /// it from e.g. [`Element::bounding_box`](crate::Element::bounding_box),
+    /// whose box is in the same coordinates. Chrome refuses a point outside
+    /// the viewport, so [`Tab::scroll_with`] then returns an error.
+    pub at: Option<(f64, f64)>,
 }
 
 /// Runtime user-agent override for [`Tab::set_user_agent_with`].
@@ -1793,8 +1815,9 @@ impl Tab {
     /// Dispatches `Input.synthesizeScrollGesture` anchored at a fixed
     /// viewport point with a **negative** `yDistance` of `pixels` — the CDP
     /// convention where a negative `yDistance` moves the page content up
-    /// (i.e. scrolls down). For horizontal scrolling, a custom speed, or
-    /// scrolling up, see [`Tab::scroll_with`] / [`Tab::scroll_up`].
+    /// (i.e. scrolls down). For horizontal scrolling, a custom speed, a
+    /// gesture at another point, or scrolling up, see [`Tab::scroll_with`] /
+    /// [`Tab::scroll_up`].
     ///
     /// # Examples
     ///
@@ -1808,9 +1831,8 @@ impl Tab {
     /// ```
     pub async fn scroll_down(&self, pixels: f64) -> Result<()> {
         self.scroll_with(ScrollOptions {
-            dx: 0.0,
             dy: -pixels,
-            speed: None,
+            ..Default::default()
         })
         .await
     }
@@ -1833,21 +1855,25 @@ impl Tab {
     /// ```
     pub async fn scroll_up(&self, pixels: f64) -> Result<()> {
         self.scroll_with(ScrollOptions {
-            dx: 0.0,
             dy: pixels,
-            speed: None,
+            ..Default::default()
         })
         .await
     }
 
-    /// Scroll the page by an explicit signed distance with optional speed.
+    /// Scroll by an explicit signed distance, with optional speed, by a
+    /// gesture at an optional viewport point, which decides what is scrolled.
     ///
-    /// Dispatches `Input.synthesizeScrollGesture` anchored at a fixed
-    /// viewport point (`x: 100, y: 100` — a stable, in-viewport anchor that
-    /// avoids a `Page.getLayoutMetrics` round-trip), forwarding
+    /// Dispatches `Input.synthesizeScrollGesture` at [`ScrollOptions::at`]
+    /// (by default the fixed viewport point `x: 100, y: 100`), forwarding
     /// [`ScrollOptions::dx`] / [`ScrollOptions::dy`] to `xDistance` /
     /// `yDistance` and [`ScrollOptions::speed`] to `speed` when `Some`.
-    /// Negative `dy` scrolls the page down (CDP convention).
+    /// Negative `dy` scrolls down (CDP convention).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if Chrome refuses the gesture, e.g. because
+    /// [`ScrollOptions::at`] is outside the viewport.
     ///
     /// # Examples
     ///
@@ -1856,17 +1882,18 @@ impl Tab {
     /// use zendriver::ScrollOptions;
     /// # let browser = zendriver::Browser::builder().launch().await?;
     /// # let tab = browser.main_tab();
-    /// tab.scroll_with(ScrollOptions { dx: 0.0, dy: -300.0, speed: Some(1200) }).await?;
+    /// tab.scroll_with(ScrollOptions {
+    ///     dy: -300.0,
+    ///     speed: Some(1200),
+    ///     ..Default::default()
+    /// }).await?;
     /// # Ok(()) }
     /// ```
     pub async fn scroll_with(&self, opts: ScrollOptions) -> Result<()> {
-        // Fixed in-viewport anchor for the gesture. Picking a constant point
-        // keeps the call deterministic + single-dispatch (no
-        // Page.getLayoutMetrics round-trip to compute a center); the scroll
-        // distance, not the anchor, is what callers care about.
+        let (x, y) = opts.at.unwrap_or(DEFAULT_SCROLL_POINT);
         let mut params = json!({
-            "x": SCROLL_ANCHOR.0,
-            "y": SCROLL_ANCHOR.1,
+            "x": x,
+            "y": y,
             "xDistance": opts.dx,
             "yDistance": opts.dy,
         });
@@ -3931,7 +3958,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn scroll_with_forwards_speed() {
+    async fn scroll_with_forwards_distances_speed_and_point() {
         let (mut mock, conn) = MockConnection::pair();
         let sess = SessionHandle::new(conn.clone(), "S1");
         let tab = Tab::new_for_test(sess);
@@ -3943,6 +3970,7 @@ mod tests {
                     dx: 25.0,
                     dy: -400.0,
                     speed: Some(800),
+                    at: Some((300.5, 250.0)),
                 })
                 .await
             }
@@ -3950,10 +3978,13 @@ mod tests {
 
         let id = mock.expect_cmd("Input.synthesizeScrollGesture").await;
         let p = mock.last_sent();
-        // dx/dy forward verbatim to xDistance/yDistance; speed plumbs through.
+        // dx/dy forward verbatim to xDistance/yDistance; speed and the
+        // point plumb through.
         assert_eq!(p["params"]["xDistance"], 25.0);
         assert_eq!(p["params"]["yDistance"], -400.0);
         assert_eq!(p["params"]["speed"], 800);
+        assert_eq!(p["params"]["x"], 300.5);
+        assert_eq!(p["params"]["y"], 250.0);
         mock.reply(id, json!({})).await;
 
         fut.await.unwrap().unwrap();
@@ -3970,9 +4001,8 @@ mod tests {
             let t = tab.clone();
             async move {
                 t.scroll_with(ScrollOptions {
-                    dx: 0.0,
                     dy: 100.0,
-                    speed: None,
+                    ..Default::default()
                 })
                 .await
             }
