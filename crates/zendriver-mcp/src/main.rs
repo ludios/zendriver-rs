@@ -58,6 +58,7 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
     // Client is built — including one built inside a dependency, and including for plain-HTTP
     // requests, since the TLS config is constructed with the client rather than per request.
     // Doing it first thing in main covers every path the server can reach.
+    #[expect(deprecated, reason = "we keep ring; see zendriver::tls")]
     let _ = rustls::crypto::ring::default_provider().install_default();
 
     let cli = Cli::parse();

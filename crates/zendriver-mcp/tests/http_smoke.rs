@@ -79,6 +79,7 @@ async fn browser_status_round_trip_over_http() {
     // `rustls-no-provider` panics on client construction without a provider — even for plain
     // HTTP, because the TLS config is built with the client rather than per request. This test
     // is what caught that; the install belongs here as much as in the binary under test.
+    #[expect(deprecated, reason = "we keep ring; see zendriver::tls")]
     let _ = rustls::crypto::ring::default_provider().install_default();
 
     let child = Command::new(BIN_PATH)

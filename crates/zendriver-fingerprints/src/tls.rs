@@ -14,6 +14,7 @@ use std::sync::Once;
 pub fn install_default_crypto_provider() {
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
+        #[expect(deprecated, reason = "we keep ring; see zendriver::tls")]
         let _ = rustls::crypto::ring::default_provider().install_default();
     });
 }
@@ -28,13 +29,11 @@ mod tests {
         install_default_crypto_provider();
     }
 
-    /// Building a TLS config panics without a provider, so this is the regression guard the
-    /// compiler cannot give us.
+    /// reqwest panics when it builds a client without a process-default provider, so this is the
+    /// regression guard the compiler cannot give us.
     #[test]
-    fn tls_config_builds_after_install() {
+    fn install_sets_the_process_default() {
         install_default_crypto_provider();
-        let _ = rustls::ClientConfig::builder()
-            .with_root_certificates(rustls::RootCertStore::empty())
-            .with_no_client_auth();
+        assert!(rustls::crypto::CryptoProvider::get_default().is_some());
     }
 }

@@ -9,6 +9,12 @@
 //! first time rustls builds a TLS config, not a compile error, so it must be called before any
 //! HTTPS request rather than relied on incidentally.
 //!
+//! rustls 0.23.48 deprecated ring's provider, because ring has no post-quantum key exchange. The
+//! workspace keeps ring anyway, and expects that deprecation wherever it installs ring. The
+//! workspace's HTTPS requests fetch public data (the tracker blocklist, Chrome builds, the
+//! fingerprint corpus) or ask where a proxy exits, and aws-lc-rs, the provider with post-quantum
+//! key exchange, is the one that breaks musl cross-compilation.
+//!
 //! `zendriver-fetcher` carries its own copy: it does not depend on this crate, and `zendriver`
 //! depends on it only behind the optional `fetcher` feature. Both are `Once`-guarded and the first
 //! caller wins, so whichever runs first is correct.
@@ -24,6 +30,7 @@ use std::sync::Once;
 pub fn install_default_crypto_provider() {
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
+        #[expect(deprecated, reason = "we keep ring; see the module docs")]
         let _ = rustls::crypto::ring::default_provider().install_default();
     });
 }
@@ -39,13 +46,11 @@ mod tests {
         install_default_crypto_provider();
     }
 
-    /// Without a provider installed, building a config panics. This is the check that catches a
-    /// regression the compiler cannot.
+    /// Without a process-default provider, reqwest panics when it builds a client. This is the
+    /// check that catches a regression the compiler cannot.
     #[test]
-    fn tls_config_builds_after_install() {
+    fn install_sets_the_process_default() {
         install_default_crypto_provider();
-        let _ = rustls::ClientConfig::builder()
-            .with_root_certificates(rustls::RootCertStore::empty())
-            .with_no_client_auth();
+        assert!(rustls::crypto::CryptoProvider::get_default().is_some());
     }
 }
