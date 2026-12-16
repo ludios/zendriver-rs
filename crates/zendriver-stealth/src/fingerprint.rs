@@ -545,7 +545,8 @@ pub(crate) fn clamp_cpu_count(n: u32) -> u32 {
 /// for `navigator.deviceMemory` (capped at 8 per W3C; floor at 4 for plausibility).
 #[allow(clippy::result_large_err)]
 pub(crate) fn detect_memory_gb() -> Result<u32, StealthError> {
-    let mut sys = sysinfo::System::new();
+    let mut sys = sysinfo::System::new()
+        .map_err(|e| StealthError::SystemInfo(format!("System::new: {e}")))?;
     sys.refresh_memory();
     // total_memory() returns BYTES, not KiB: sysinfo documents it as
     // "Returns the RAM size in bytes."

@@ -230,8 +230,8 @@ fn emit_tier(
     // bare build number and reads as "Windows 21996" — true, but it drops
     // which Windows that is.
     let os = match (
-        sysinfo::System::long_os_version(),
-        sysinfo::System::kernel_version(),
+        sysinfo::System::long_os_version().ok(),
+        sysinfo::System::kernel_version().ok(),
     ) {
         (Some(name), Some(build)) => format!("{name} ({build})"),
         (Some(only), None) | (None, Some(only)) => only,

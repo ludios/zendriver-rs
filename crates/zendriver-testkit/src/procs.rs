@@ -93,7 +93,7 @@ async fn scan() -> System {
 /// owner's command line: on a host running 5,000 threads, reading them made
 /// a scan take 340 ms instead of 20 ms.
 fn scan_blocking() -> System {
-    let mut system = System::new();
+    let mut system = System::new().expect("sysinfo reads this platform's processes");
     system.refresh_processes_specifics(
         ProcessesToUpdate::All,
         true,
