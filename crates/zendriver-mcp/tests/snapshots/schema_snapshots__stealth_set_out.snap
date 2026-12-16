@@ -30,8 +30,13 @@ $defs:
         type:
           - boolean
           - "null"
+      chrome_full_version:
+        description: "Spoofed full Chrome version, four numbers such as `\"126.0.6478.126\"`,\nwhich UA-CH reports verbatim; it sets the major too. Give one that a\nreal Chrome release has."
+        type:
+          - string
+          - "null"
       chrome_version:
-        description: Spoofed Chrome major version.
+        description: "Spoofed Chrome major version. A major that isn't the launched\nChrome's needs `chrome_full_version` too, or `browser_open` fails."
         type:
           - integer
           - "null"

@@ -478,6 +478,9 @@ fn apply_overrides(mut profile: StealthProfile, overrides: &StealthOverrides) ->
     if let Some(chrome_version) = overrides.chrome_version {
         profile = profile.chrome_version(chrome_version);
     }
+    if let Some(full) = &overrides.chrome_full_version {
+        profile = profile.chrome_full_version(full.clone());
+    }
     if let Some(ref user_agent) = overrides.user_agent {
         profile = profile.user_agent(user_agent);
     }

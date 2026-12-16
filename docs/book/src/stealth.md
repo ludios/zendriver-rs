@@ -233,6 +233,13 @@ reports a power of two, from 2 to 32 since Chrome 146) only logs a
 warning, and a `cpu_count` of `0`, which Chrome refuses, leaves the page
 with the host's count.
 
+A Chrome version is the exception: zendriver doesn't invent one. UA-CH
+reports a full version (`126.0.6478.126`), so `chrome_version(126)` alone
+works only when 126 is the launched Chrome's major (and then keeps that
+Chrome's full version). For another major, give a real release's full
+version with `chrome_full_version`, or resolving the fingerprint fails
+with `StealthError::InvalidOverride`.
+
 ```rust,no_run
 use zendriver::{Browser, StealthProfile};
 use zendriver::stealth::Platform;
@@ -241,7 +248,7 @@ use zendriver::stealth::Platform;
 let profile = StealthProfile::spoofed()
     .memory_gb(8)               // navigator.deviceMemory
     .cpu_count(8)               // navigator.hardwareConcurrency
-    .chrome_version(126)        // Chrome major in UA + Sec-CH-UA
+    .chrome_full_version("126.0.6478.126") // Chrome version in UA + Sec-CH-UA
     .platform(Platform::Win32)  // navigator.platform + OS in UA
     .locale("en-US")            // navigator.language + Accept-Language + --lang
     .timezone("America/New_York");
@@ -290,7 +297,7 @@ let browser = Browser::builder()
 ```
 
 `user_agent()` skips the auto-composition step entirely — prefer
-`platform()` + `chrome_version()` unless you need a bit-for-bit
+`platform()` + `chrome_full_version()` unless you need a bit-for-bit
 specific UA.
 
 ## Opting into real site isolation + real WebGL (`native_isolation`)

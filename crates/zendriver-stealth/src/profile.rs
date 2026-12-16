@@ -84,12 +84,26 @@ fn desktop_chrome_reports_device_memory(gb: u32, chrome_major: u32) -> bool {
     gb.is_power_of_two() && range.contains(&gb)
 }
 
+/// The major of `full` when `full` is a full Chrome version: four numbers
+/// joined by dots, such as `"126.0.6478.126"`.
+fn major_of_full_version(full: &str) -> Option<u32> {
+    let parts: Vec<&str> = full.split('.').collect();
+    let numeric = parts
+        .iter()
+        .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()));
+    if parts.len() != 4 || !numeric {
+        return None;
+    }
+    parts[0].parse().ok()
+}
+
 #[derive(Debug, Clone, Default)]
 #[allow(dead_code)]
 pub(crate) struct PerFieldOverride {
     pub memory_gb: Option<u32>,
     pub cpu_count: Option<u32>,
     pub chrome_major: Option<u32>,
+    pub chrome_full: Option<String>,
     pub platform: Option<Platform>,
     pub timezone: Option<String>,
     pub locale: Option<String>,
@@ -260,9 +274,28 @@ impl StealthProfile {
         self
     }
     /// Override the reported Chrome major version (e.g. `125`).
+    ///
+    /// UA-CH also reports a full version (`fullVersionList`), which zendriver
+    /// doesn't invent. So a major that isn't the launched Chrome's needs
+    /// [`chrome_full_version`](Self::chrome_full_version) too, or resolving the
+    /// fingerprint fails with [`StealthError::InvalidOverride`]. A major that
+    /// is the launched Chrome's keeps that Chrome's full version.
     #[must_use]
     pub fn chrome_version(mut self, major: u32) -> Self {
         self.per_field.chrome_major = Some(major);
+        self
+    }
+    /// Override the reported full Chrome version, such as `"126.0.6478.126"`
+    /// (four numbers), and with it the major (`126`), which
+    /// [`chrome_version`](Self::chrome_version) may then only repeat. Give a
+    /// version that a real Chrome release has: UA-CH reports it verbatim.
+    ///
+    /// Resolving the fingerprint fails with [`StealthError::InvalidOverride`]
+    /// when `full` isn't four numbers or names another major than
+    /// `chrome_version`.
+    #[must_use]
+    pub fn chrome_full_version(mut self, full: impl Into<String>) -> Self {
+        self.per_field.chrome_full = Some(full.into());
         self
     }
     /// Override the reported [`Platform`] (`navigator.platform` + UA OS
@@ -489,6 +522,46 @@ impl StealthProfile {
         self.kind
     }
 
+    /// Apply the [`chrome_full_version`](Self::chrome_full_version) and
+    /// [`chrome_version`](Self::chrome_version) pins to `fp`, whose version
+    /// is still the launched Chrome's (or the fingerprint override's).
+    ///
+    /// # Errors
+    /// [`StealthError::InvalidOverride`] when the full version isn't four
+    /// numbers, when the two pins name different majors, or when only a major
+    /// is pinned and it isn't `fp`'s: no real full version of it is known.
+    #[allow(clippy::result_large_err)]
+    fn apply_chrome_version(&self, fp: &mut Fingerprint) -> Result<(), StealthError> {
+        let pinned_major = self.per_field.chrome_major;
+        if let Some(full) = &self.per_field.chrome_full {
+            let Some(major) = major_of_full_version(full) else {
+                return Err(StealthError::InvalidOverride(format!(
+                    "chrome_full_version({full:?}) isn't a full Chrome version, \
+                     such as \"126.0.6478.126\""
+                )));
+            };
+            if let Some(c) = pinned_major
+                && c != major
+            {
+                return Err(StealthError::InvalidOverride(format!(
+                    "chrome_version({c}) names another major than chrome_full_version({full:?})"
+                )));
+            }
+            fp.chrome_major = major;
+            fp.chrome_full = full.clone();
+        } else if let Some(c) = pinned_major
+            && c != fp.chrome_major
+        {
+            return Err(StealthError::InvalidOverride(format!(
+                "chrome_version({c}) isn't the major of the Chrome being launched ({}), \
+                 so UA-CH needs a full version of Chrome {c}: give it with \
+                 chrome_full_version",
+                fp.chrome_major
+            )));
+        }
+        Ok(())
+    }
+
     /// Resolve the final [`Fingerprint`]: either the explicit override or an
     /// auto-detected baseline, with per-field tweaks (`platform`, `locale`,
     /// `memory_gb`, …) applied on top.
@@ -508,8 +581,11 @@ impl StealthProfile {
     ///
     /// # Errors
     /// Returns [`StealthError::ChromeVersionDetect`] when the Chrome probe
-    /// fails *and* no override is provided, and [`StealthError::SystemInfo`]
-    /// when total-RAM detection fails.
+    /// fails *and* no override is provided, [`StealthError::SystemInfo`]
+    /// when total-RAM detection fails, and [`StealthError::InvalidOverride`]
+    /// when the Chrome version pins can't be honored (see
+    /// [`chrome_version`](Self::chrome_version) and
+    /// [`chrome_full_version`](Self::chrome_full_version)).
     // `StealthError` is large because `PatchFailed` wraps `CallError` (~152B).
     // Boxing it would cross the Task 5 file scope; bypass per-fn instead.
     #[allow(clippy::result_large_err)]
@@ -528,10 +604,7 @@ impl StealthProfile {
         if let Some(p) = self.per_field.platform {
             fp.platform = p;
         }
-        if let Some(c) = self.per_field.chrome_major {
-            fp.chrome_major = c;
-            fp.chrome_full = format!("{c}.0.6099.234"); // synthesize a full version if user only set major
-        }
+        self.apply_chrome_version(&mut fp)?;
         if let Some(n) = self.per_field.cpu_count {
             fp.cpu_count = n;
         }
@@ -946,15 +1019,66 @@ mod profile_tests {
         }
     }
 
+    fn resolve_with(profile: StealthProfile) -> Result<Fingerprint, StealthError> {
+        profile
+            .fingerprint(bare_fp())
+            .resolve_fingerprint(std::path::Path::new("/nonexistent"), &[])
+    }
+
+    #[test]
+    fn pinning_the_launched_major_keeps_its_full_version() {
+        let resolved = resolve_with(StealthProfile::native().chrome_version(120)).unwrap();
+        assert_eq!(resolved.chrome_major, 120);
+        assert_eq!(resolved.chrome_full, "120.0.6099.234");
+    }
+
+    #[test]
+    fn another_major_needs_a_full_version() {
+        let err = resolve_with(StealthProfile::native().chrome_version(126)).unwrap_err();
+        assert!(matches!(err, StealthError::InvalidOverride(_)), "{err:?}");
+        assert!(err.to_string().contains("chrome_full_version"), "{err}");
+
+        for profile in [
+            StealthProfile::native().chrome_full_version("126.0.6478.126"),
+            StealthProfile::native()
+                .chrome_version(126)
+                .chrome_full_version("126.0.6478.126"),
+        ] {
+            let resolved = resolve_with(profile).unwrap();
+            assert_eq!(resolved.chrome_major, 126);
+            assert_eq!(resolved.chrome_full, "126.0.6478.126");
+            assert!(
+                resolved
+                    .ua_metadata
+                    .full_version_list
+                    .iter()
+                    .any(|b| b.version == "126.0.6478.126"),
+                "{:?}",
+                resolved.ua_metadata.full_version_list
+            );
+        }
+    }
+
+    #[test]
+    fn a_full_version_must_be_four_numbers_of_the_pinned_major() {
+        for profile in [
+            StealthProfile::native().chrome_full_version("126"),
+            StealthProfile::native().chrome_full_version("126.0.6478"),
+            StealthProfile::native().chrome_full_version("126.0.6478.x"),
+            StealthProfile::native()
+                .chrome_version(125)
+                .chrome_full_version("126.0.6478.126"),
+        ] {
+            let err = resolve_with(profile).unwrap_err();
+            assert!(matches!(err, StealthError::InvalidOverride(_)), "{err:?}");
+        }
+    }
+
     #[test]
     fn explicit_cpu_count_and_memory_gb_are_kept_verbatim() {
         for (cpu, mem) in [(1, 3), (64, 64), (0, 0)] {
-            let resolved = StealthProfile::native()
-                .fingerprint(bare_fp())
-                .cpu_count(cpu)
-                .memory_gb(mem)
-                .resolve_fingerprint(std::path::Path::new("/nonexistent"), &[])
-                .unwrap();
+            let resolved =
+                resolve_with(StealthProfile::native().cpu_count(cpu).memory_gb(mem)).unwrap();
             assert_eq!((resolved.cpu_count, resolved.memory_gb), (cpu, mem));
         }
     }

@@ -63,7 +63,7 @@ async fn pinned_chrome_major_leaks_binary_accept_encoding() {
 
     // Claim Chrome 120 (pre-`zstd`). On a real >=123 binary this is a skew the
     // stealth layer warns about but cannot correct.
-    let profile = StealthProfile::spoofed().chrome_version(120);
+    let profile = StealthProfile::spoofed().chrome_full_version("120.0.6099.234");
     let browser = Browser::builder()
         .stealth(profile)
         .headless(true)
