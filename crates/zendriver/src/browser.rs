@@ -1124,17 +1124,23 @@ impl BrowserBuilder {
     }
 
     /// Route the browser through `proxy` (`scheme://[user:pass@]host:port`).
-    /// Emits `--proxy-server=<host:port>` (Chrome ignores userinfo there) and,
-    /// when the URL carries credentials and `proxy_auth` is unset, auto-wires
-    /// them. The structured form lets `geo_auto()` probe the exit IP through
-    /// the same proxy.
+    /// Emits `--proxy-server=<scheme://host:port>` (Chrome ignores userinfo
+    /// there) and, with the `interception` feature, auto-wires the URL's
+    /// credentials as [`proxy_auth`](Self::proxy_auth) unless that was set
+    /// otherwise. The structured form lets `geo_auto()` probe the exit IP
+    /// through the same proxy.
+    ///
+    /// [`connect`](Self::connect) starts no Chrome, so there the proxy routes
+    /// nothing: only its credentials apply.
+    ///
+    /// A later `proxy` call replaces the URL, and the credentials that the
+    /// earlier URL wired in.
     ///
     /// # Errors
     /// None here, so that the builder stays chainable. But when the URL
     /// doesn't parse, [`launch`](Self::launch) and [`connect`](Self::connect)
     /// fail with [`ZendriverError::Navigation`], before they start or touch a
-    /// browser, rather than run without the proxy. A later `proxy` call
-    /// replaces the URL.
+    /// browser, rather than run without the proxy.
     #[must_use]
     pub fn proxy(mut self, proxy: impl Into<String>) -> Self {
         let raw = proxy.into();
@@ -1143,13 +1149,19 @@ impl BrowserBuilder {
                 // Auto-wiring `proxy_auth` from the URL's userinfo only makes
                 // sense when that field exists at all, which requires the
                 // `interception` feature (it drives the `Fetch.authRequired`
-                // auto-reply actor at launch).
+                // auto-reply actor at launch). Credentials that an earlier
+                // URL wired in belong to that proxy, so they're replaced (or
+                // dropped, when this URL carries none); `proxy_auth`'s own
+                // stay, unless they equal the earlier URL's.
                 #[cfg(feature = "interception")]
                 {
-                    if self.proxy_auth.is_none()
-                        && let Some((u, p)) = parsed.credentials.clone()
-                    {
-                        self.proxy_auth = Some((u, p));
+                    let wired_earlier = self
+                        .proxy
+                        .as_ref()
+                        .and_then(|p| p.as_ref().ok())
+                        .and_then(|p| p.credentials.clone());
+                    if self.proxy_auth.is_none() || self.proxy_auth == wired_earlier {
+                        self.proxy_auth = parsed.credentials.clone();
                     }
                 }
                 self.proxy = Some(Ok(parsed));
@@ -1160,11 +1172,12 @@ impl BrowserBuilder {
     }
 
     /// Fail when the URL of the last [`Self::proxy`] call didn't parse, so
-    /// that no browser runs without the proxy that the caller asked for.
+    /// that a launched browser doesn't run without the proxy that the caller
+    /// asked for.
     ///
     /// # Errors
-    /// [`ZendriverError::Navigation`] with why the URL didn't parse (its
-    /// userinfo redacted).
+    /// [`ZendriverError::Navigation`] with why the URL didn't parse (which
+    /// doesn't quote the URL).
     fn check_proxy(&self) -> Result<(), ZendriverError> {
         if let Some(Err(reason)) = &self.proxy {
             return Err(ZendriverError::Navigation(reason.clone()));
@@ -7555,8 +7568,9 @@ mod tests {
     }
 
     /// A proxy URL that doesn't parse fails `launch` and `connect` before they
-    /// start or reach a browser (a missing executable and a closed port would
-    /// fail them otherwise), with an error that keeps the password out.
+    /// start or reach a browser (otherwise a missing executable, and an
+    /// endpoint on port 1, where nothing listens here, would fail them
+    /// another way), with an error that keeps the password out.
     #[tokio::test]
     async fn an_invalid_proxy_url_fails_launch_and_connect() {
         let builder = Browser::builder()
@@ -7572,6 +7586,22 @@ mod tests {
             assert!(reason.contains("proxy URL"), "{reason}");
             assert!(!reason.contains("s3cret"), "the password leaked: {reason}");
         }
+    }
+
+    #[cfg(feature = "interception")]
+    #[test]
+    fn a_later_proxy_url_replaces_the_credentials_of_an_earlier_one() {
+        let b = Browser::builder().proxy("http://bob:pw@one:3128");
+        let b = b.proxy("http://amy:pw2@two:3128");
+        assert_eq!(b.proxy_auth, Some(("amy".into(), "pw2".into())));
+        let b = b.proxy("http://three:3128");
+        assert_eq!(b.proxy_auth, None);
+
+        // Credentials given with `proxy_auth` stay.
+        let b = Browser::builder()
+            .proxy_auth("cat", "pw3")
+            .proxy("http://bob:pw@one:3128");
+        assert_eq!(b.proxy_auth, Some(("cat".into(), "pw3".into())));
     }
 
     #[test]
