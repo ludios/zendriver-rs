@@ -227,9 +227,11 @@ document).
 ## Customizing the fingerprint
 
 All three profiles return a builder that lets you override individual
-fingerprint fields. The values are validated and clamped at resolve
-time (e.g. `memory_gb` is clamped to a plausible W3C-rounded value;
-`cpu_count` is clamped to `2..=32`).
+fingerprint fields. The values you give are reported as given: a
+`memory_gb` that no desktop Chrome of the claimed major reports (Chrome
+reports a power of two, from 2 to 32 since Chrome 146) only logs a
+warning, and a `cpu_count` of `0`, which Chrome refuses, leaves the page
+with the host's count.
 
 ```rust,no_run
 use zendriver::{Browser, StealthProfile};

@@ -272,7 +272,7 @@ Each item needs a test; `unit` is fine where no browser is involved.
   - u64 seed loses precision in JS
   - `nearest_to_renderer` sibling match
   - `UaSpec` fields never applied
-  - `deviceMemory` floor
+  - `deviceMemory` floor. Also, the host's memory size is floored at 4 GB and capped at 8 (`round_to_navigator_memory`), but Chrome 146 and newer report a power of two from 2 to 32 (`ApproximatedDeviceMemory` in Chromium), so under `spoofed` a host with 16 GB or more reports 8 in JS and its real size in the `Sec-CH-Device-Memory` header (to a site that asks for it). *(found 2026-12-16)*
 
 ---
 

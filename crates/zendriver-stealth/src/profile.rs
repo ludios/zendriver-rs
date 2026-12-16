@@ -75,6 +75,15 @@ const MOUSE_BLINK_SETTINGS: &[&str] = &[
     "primaryHoverType=2",
 ];
 
+/// Whether a desktop Chrome of major `chrome_major` can report
+/// `navigator.deviceMemory` as `gb`: a power of two, from 2 to 32 since
+/// Chrome 146 (Chromium's `ApproximatedDeviceMemory`), and from 1 to 8
+/// before (leaving out 0.25 and 0.5, which `gb` can't express).
+fn desktop_chrome_reports_device_memory(gb: u32, chrome_major: u32) -> bool {
+    let range = if chrome_major >= 146 { 2..=32 } else { 1..=8 };
+    gb.is_power_of_two() && range.contains(&gb)
+}
+
 #[derive(Debug, Clone, Default)]
 #[allow(dead_code)]
 pub(crate) struct PerFieldOverride {
@@ -225,24 +234,12 @@ impl StealthProfile {
         self.fingerprint_override = Some(f);
         self
     }
-    /// Override the reported `navigator.deviceMemory` (in GB).
+    /// Override the reported `navigator.deviceMemory` (in GB), verbatim.
     ///
-    /// Per the [HTML Device Memory spec][spec] the value Chrome reports
-    /// is one of `{1, 2, 4, 8}` (Chrome does not expose fractional values
-    /// to JS). The resolver snaps `gb` to the nearest valid integer at
-    /// or below it:
-    ///
-    /// | Input `gb` | Reported |
-    /// |-----------:|---------:|
-    /// | `0` or `1` | `1`      |
-    /// | `2` or `3` | `2`      |
-    /// | `4`–`7`    | `4`      |
-    /// | `8`+       | `8`      |
-    ///
-    /// Snap-down (not nearest-round) matches Chrome's own behavior and
-    /// avoids inflating the reported value above what the host plausibly
-    /// has. Anything outside `{1, 2, 4, 8}` is itself a stealth tell
-    /// because real browsers never report it.
+    /// Chrome itself reports a power of two ([Device Memory spec][spec]): on
+    /// desktop, from 2 to 32 since Chrome 146, and from 0.25 to 8 before. A
+    /// value that the claimed Chrome major can't report is a tell, so
+    /// resolving the fingerprint logs a warning for one (but keeps it).
     ///
     /// [spec]: https://www.w3.org/TR/device-memory/
     #[must_use]
@@ -250,13 +247,13 @@ impl StealthProfile {
         self.per_field.memory_gb = Some(gb);
         self
     }
-    /// Override the reported `navigator.hardwareConcurrency` (CPU count).
-    /// Under `spoofed`, when this isn't the host's count,
+    /// Override the reported `navigator.hardwareConcurrency` (CPU count),
+    /// verbatim. Under `spoofed`, when this isn't the host's count,
     /// `navigator.cpuPerformance` reports the tier that Chrome would most
     /// likely give it (on Chrome 153 or newer).
     ///
-    /// Clamped to `2..=32` at resolve time — values outside that range are
-    /// implausibly low/high and trip simple heuristics.
+    /// Chrome refuses `0` (and counts above `i32::MAX`); the page then
+    /// reports the host's count, and a warning says so.
     #[must_use]
     pub fn cpu_count(mut self, n: u32) -> Self {
         self.per_field.cpu_count = Some(n);
@@ -536,25 +533,18 @@ impl StealthProfile {
             fp.chrome_full = format!("{c}.0.6099.234"); // synthesize a full version if user only set major
         }
         if let Some(n) = self.per_field.cpu_count {
-            fp.cpu_count = n.clamp(2, 32);
+            fp.cpu_count = n;
         }
         if let Some(g) = self.per_field.memory_gb {
-            // Snap-down to the nearest spec-valid value Chrome exposes
-            // to JS — see `memory_gb` doc table.
-            let snapped = match g {
-                0..=1 => 1,
-                2..=3 => 2,
-                4..=7 => 4,
-                _ => 8,
-            };
-            if snapped != g {
-                tracing::debug!(
-                    requested = g,
-                    chosen = snapped,
-                    "stealth memory_gb snapped to nearest navigator.deviceMemory spec value",
+            if !desktop_chrome_reports_device_memory(g, fp.chrome_major) {
+                tracing::warn!(
+                    memory_gb = g,
+                    chrome_major = fp.chrome_major,
+                    "stealth: no desktop Chrome of this major reports this \
+                     navigator.deviceMemory, so a page can tell; reporting it as asked",
                 );
             }
-            fp.memory_gb = snapped;
+            fp.memory_gb = g;
         }
         // Always recompose so `ua_metadata.{platform_version, architecture,
         // bitness}` track any `platform` / `chrome_major` overrides applied
@@ -954,6 +944,30 @@ mod profile_tests {
             languages: None,
             screen: None,
         }
+    }
+
+    #[test]
+    fn explicit_cpu_count_and_memory_gb_are_kept_verbatim() {
+        for (cpu, mem) in [(1, 3), (64, 64), (0, 0)] {
+            let resolved = StealthProfile::native()
+                .fingerprint(bare_fp())
+                .cpu_count(cpu)
+                .memory_gb(mem)
+                .resolve_fingerprint(std::path::Path::new("/nonexistent"), &[])
+                .unwrap();
+            assert_eq!((resolved.cpu_count, resolved.memory_gb), (cpu, mem));
+        }
+    }
+
+    #[test]
+    fn device_memory_that_chrome_reports_depends_on_the_major() {
+        assert!(desktop_chrome_reports_device_memory(1, 145));
+        assert!(desktop_chrome_reports_device_memory(8, 145));
+        assert!(!desktop_chrome_reports_device_memory(16, 145));
+        assert!(!desktop_chrome_reports_device_memory(1, 146));
+        assert!(desktop_chrome_reports_device_memory(32, 146));
+        assert!(!desktop_chrome_reports_device_memory(64, 159));
+        assert!(!desktop_chrome_reports_device_memory(12, 159));
     }
 
     #[test]
