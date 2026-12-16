@@ -17,6 +17,9 @@ pub(crate) struct ParsedProxy {
     pub credentials: Option<(String, String)>,
 }
 
+/// The form of a proxy URL, which ends every reason for rejecting one.
+const PROXY_URL_FORM: &str = "expected scheme://[user[:pass]@]host:port";
+
 /// Parse `scheme://[user[:pass]@]host:port[/...]` into a [`ParsedProxy`].
 ///
 /// Userinfo is percent-decoded before being returned as credentials — Chrome
@@ -30,16 +33,22 @@ pub(crate) struct ParsedProxy {
 ///
 /// # Errors
 ///
-/// Returns why, if the URL is unparseable or is missing a host or port. The
-/// reason redacts any userinfo from `url`, so a malformed proxy URL never
-/// leaks its password into logs or errors.
+/// Returns why, if the URL is unparseable or lacks a host or port. The
+/// reason never quotes `url`: in a string that doesn't parse, a password can
+/// sit anywhere (`host:port:user:pass`, or an unencoded `/` in it), so no
+/// redaction could be sure to find it.
 pub(crate) fn split_proxy_url(url: &str) -> Result<ParsedProxy, String> {
+    let scheme_hint = if url.contains("://") {
+        ""
+    } else {
+        " (it lacks a scheme such as http://)"
+    };
     let u = url::Url::parse(url)
-        .map_err(|e| format!("invalid proxy URL {:?}: {e}", redact_userinfo(url)))?;
+        .map_err(|e| format!("invalid proxy URL{scheme_hint}: {e}; {PROXY_URL_FORM}"))?;
     let host = u
         .host_str()
         .filter(|h| !h.is_empty())
-        .ok_or_else(|| format!("proxy URL {:?} missing host", redact_userinfo(url)))?;
+        .ok_or_else(|| format!("the proxy URL lacks a host{scheme_hint}; {PROXY_URL_FORM}"))?;
     let port = match u.port_or_known_default() {
         Some(port) => port,
         // `url` only knows well-known ports for schemes it recognizes as
@@ -47,7 +56,10 @@ pub(crate) fn split_proxy_url(url: &str) -> Result<ParsedProxy, String> {
         // to `None` even though SOCKS has a de facto standard port.
         None if matches!(u.scheme(), "socks4" | "socks5") => 1080,
         None => {
-            return Err(format!("proxy URL {:?} missing port", redact_userinfo(url)));
+            return Err(format!(
+                "the proxy URL {}://{host} lacks a port; {PROXY_URL_FORM}",
+                u.scheme()
+            ));
         }
     };
     let credentials = if u.username().is_empty() {
@@ -66,32 +78,6 @@ pub(crate) fn split_proxy_url(url: &str) -> Result<ParsedProxy, String> {
         server: format!("{}://{}:{}", u.scheme(), host, port),
         credentials,
     })
-}
-
-/// Redact userinfo (`user[:pass]@`) from a proxy URL before it is embedded
-/// in an error message, so a rejected/malformed proxy URL never leaks its
-/// password. Deliberately string surgery rather than `url::Url`-based —
-/// this must also work on URLs that failed to parse in the first place.
-///
-/// A URL without `://` counts as all authority: `user:pass@host:port`, a
-/// form that proxy vendors hand out, is one that fails to parse.
-fn redact_userinfo(raw: &str) -> String {
-    let after_scheme = raw.find("://").map_or(0, |i| i + 3);
-    // The authority (userinfo + host + port) ends at the first `/`, `?`, or
-    // `#` — don't let an `@` in the path/query masquerade as userinfo.
-    let authority_end = raw[after_scheme..]
-        .find(['/', '?', '#'])
-        .map_or(raw.len(), |i| after_scheme + i);
-    let authority = &raw[after_scheme..authority_end];
-    match authority.rfind('@') {
-        Some(at) => format!(
-            "{}***@{}{}",
-            &raw[..after_scheme],
-            &authority[at + 1..],
-            &raw[authority_end..]
-        ),
-        None => raw.to_string(),
-    }
 }
 
 /// A proxy's credentials, whose `Debug` shows the user but not the
@@ -199,36 +185,36 @@ mod tests {
     }
 
     #[test]
-    fn error_messages_never_contain_the_password() {
-        // Missing host, but with userinfo carrying a password.
-        let err = split_proxy_url("http://bob:s3cret@").unwrap_err();
-        let msg = err.to_string();
-        assert!(!msg.contains("s3cret"), "error leaked password: {msg}");
-
-        // Missing port on a non-SOCKS scheme that has no known default.
-        let err = split_proxy_url("ftp2://bob:s3cret@host").unwrap_err();
-        let msg = err.to_string();
-        assert!(!msg.contains("s3cret"), "error leaked password: {msg}");
-
-        // No scheme: `url` reads `bob` as the scheme and finds no host.
-        let err = split_proxy_url("bob:s3cret@proxy.example:8080").unwrap_err();
-        assert!(!err.contains("s3cret"), "error leaked password: {err}");
+    fn reasons_never_contain_the_password() {
+        for url in [
+            // Lacks a host, with userinfo carrying a password.
+            "http://bob:s3cret@",
+            // Lacks a port, on a non-SOCKS scheme that has no known default.
+            "ftp2://bob:s3cret@host",
+            // Lacks a scheme: `url` reads `bob` as the scheme.
+            "bob:s3cret@proxy.example:8080",
+            // A vendor's `host:port:user:pass`, which has no `@`.
+            "http://proxy.example:8080:bob:s3cret",
+            "proxy.example:8080:bob:s3cret",
+            // An unencoded `/` ends the authority before the `@`.
+            "http://bob:s3/cret@proxy.example:8080",
+        ] {
+            let Err(reason) = split_proxy_url(url) else {
+                panic!("{url} parsed");
+            };
+            assert!(
+                !reason.contains("cret"),
+                "{url}: the password leaked: {reason}"
+            );
+            assert!(reason.contains(PROXY_URL_FORM), "{url}: {reason}");
+        }
     }
 
     #[test]
-    fn redact_userinfo_masks_credentials_but_keeps_host() {
-        assert_eq!(
-            redact_userinfo("http://bob:s3cret@proxy.example:8080/path?q=1"),
-            "http://***@proxy.example:8080/path?q=1"
-        );
-        assert_eq!(
-            redact_userinfo("http://proxy.example:8080"),
-            "http://proxy.example:8080"
-        );
-        assert_eq!(redact_userinfo("not a url"), "not a url");
-        assert_eq!(
-            redact_userinfo("bob:s3cret@proxy.example:8080"),
-            "***@proxy.example:8080"
-        );
+    fn a_reason_says_when_the_scheme_is_missing() {
+        let reason = split_proxy_url("proxy.example:8080").unwrap_err();
+        assert!(reason.contains("lacks a scheme"), "{reason}");
+        let reason = split_proxy_url("http://").unwrap_err();
+        assert!(!reason.contains("lacks a scheme"), "{reason}");
     }
 }
