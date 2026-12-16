@@ -33,7 +33,6 @@ instead.
 
 ## MSRV
 
-We support Rust 1.88 minimum: our code uses let chains, which Rust 1.88
-stabilized for edition 2024, and some of our dependencies also require
-1.88. MSRV bumps follow the same SemVer rules as API changes — minor
+We support Rust 1.95 minimum, because some of our dependencies require
+it (sysinfo 0.40 does). MSRV bumps follow the same SemVer rules as API changes — minor
 bump for MSRV bump.

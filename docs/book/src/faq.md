@@ -257,8 +257,8 @@ to the OS.
 
 ## What's the MSRV?
 
-Rust 1.88: our code uses let chains, which Rust 1.88 stabilized for
-edition 2024, and some of our dependencies also require 1.88. We don't
+Rust 1.95, because some of our dependencies require it (sysinfo 0.40
+does). We don't
 aim to track stable bleeding-edge; MSRV bumps follow the same SemVer
 policy as API changes
 (see [`SEMVER.md`](https://github.com/TurtIeSocks/zendriver-rs/blob/main/SEMVER.md)).
