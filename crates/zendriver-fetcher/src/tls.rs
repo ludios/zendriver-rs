@@ -5,10 +5,10 @@
 //! aws-lc-rs, whose `-sys` C/asm crate breaks musl cross-compilation, so this workspace uses
 //! `rustls-no-provider` and names the provider itself.
 //!
-//! The failure mode that shape creates is a **runtime panic** — reqwest aborts with "No rustls
-//! crypto provider is configured" when it builds a `Client` — not a compile error. A missed call site therefore ships. That is why every request in this crate goes through
-//! [`get`] rather than calling `reqwest::get` directly: there is one door, and it installs the
-//! provider before opening.
+//! The failure mode that shape creates is a **runtime panic** — reqwest panics with "No rustls
+//! crypto provider is configured" when it builds a `Client` — not a compile error. A missed call
+//! site therefore ships. That is why this crate's requests go through `get` and `get_github`,
+//! which install the provider first, rather than calling reqwest directly.
 
 use std::sync::Once;
 
