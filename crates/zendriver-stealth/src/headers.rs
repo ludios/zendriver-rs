@@ -33,7 +33,7 @@ pub(crate) fn accept_encoding_for(major: u32) -> &'static str {
 ///
 /// A `Some` result is a *warning signal*, not an override target: this header
 /// cannot be corrected over CDP (see the module docs). Callers warn the user
-/// that a pinned `chrome_version` will leak the binary's encodings.
+/// that a claimed Chrome major will leak the binary's encodings.
 pub(crate) fn accept_encoding_skew(binary_major: u32, claimed_major: u32) -> Option<&'static str> {
     let claimed = accept_encoding_for(claimed_major);
     (claimed != accept_encoding_for(binary_major)).then_some(claimed)

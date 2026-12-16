@@ -86,8 +86,8 @@ Sub-error returned wrapped in `ZendriverError::Stealth`.
 |---------|-------------|-----|
 | `PatchFailed { patch, source }` | A specific stealth patch CDP call failed. | Read the source `CallError`; usually means the target page navigated mid-patch. Retry the launch. |
 | `ChromeVersionDetect(String)` | The Chrome version probe failed — reading the binary's PE version resource on Windows, or running `chrome --version` on Unix. Non-fatal on its own: the probe falls back to a baked-in version. | Confirm the binary path. To report a version other than the fallback's, pass `.chrome_full_version(..)` to the stealth profile (the probe still runs). |
-| `SystemInfo(String)` | `sysinfo` couldn't read RAM / CPU count. | Pass `.memory_gb(N).cpu_count(N)` overrides to skip the auto-detect. |
-| `InvalidOverride(String)` | A fingerprint override can't be honored: `chrome_version(N)` names another major than the launched Chrome's without a `chrome_full_version`, or `chrome_full_version` isn't four numbers or disagrees with `chrome_version`. | Read the message; fix the override. |
+| `SystemInfo(String)` | `sysinfo` couldn't read the RAM size. | The detection runs unless the profile gets a whole fingerprint: pass `.fingerprint(..)` to skip it (`.memory_gb(N)` alone doesn't). |
+| `InvalidOverride(String)` | A fingerprint override can't be honored: a screen's `device_pixel_ratio` that zendriver can't give Chrome, or a Chrome version pin (`chrome_version(N)` without a `chrome_full_version` when N isn't the probed Chrome's major or the version wasn't read, a `chrome_full_version` that isn't a full version, or two pins whose majors disagree). | Read the message; fix the override. |
 
 ## `InterceptionError` variants
 

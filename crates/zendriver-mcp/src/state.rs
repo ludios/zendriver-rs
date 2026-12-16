@@ -90,8 +90,10 @@ pub struct StealthOverrides {
     /// Spoofed `navigator.hardwareConcurrency`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cpu_count: Option<u32>,
-    /// Spoofed Chrome major version. A major that isn't the launched
-    /// Chrome's needs `chrome_full_version` too, or `browser_open` fails.
+    /// Spoofed Chrome major version. Alone, it works only when it is the
+    /// launched Chrome's major (or beside a profile or pin through which a
+    /// full version can't reach the page); otherwise give
+    /// `chrome_full_version` too, or `browser_open` fails.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chrome_version: Option<u32>,
     /// Spoofed full Chrome version, four numbers such as `"126.0.6478.126"`,

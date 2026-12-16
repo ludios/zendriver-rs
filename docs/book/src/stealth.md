@@ -227,18 +227,22 @@ document).
 ## Customizing the fingerprint
 
 All three profiles return a builder that lets you override individual
-fingerprint fields. The values you give are reported as given: a
-`memory_gb` that no desktop Chrome of the claimed major reports (Chrome
-reports a power of two, from 2 to 32 since Chrome 146) only logs a
-warning, and a `cpu_count` of `0`, which Chrome refuses, leaves the page
-with the host's count.
+fingerprint fields. `memory_gb` and `cpu_count` reach the page only under
+`spoofed()`, which reports them as given: a `memory_gb` that a desktop
+Chrome of the claimed major can't report (Chrome reports a power of two,
+from 2 to 32 since Chrome 146) only logs a warning, and a `cpu_count` of
+`0`, which Chrome refuses, leaves the page with the host's count.
 
 A Chrome version is the exception: zendriver doesn't invent one. UA-CH
 reports a full version (`126.0.6478.126`), so `chrome_version(126)` alone
-works only when 126 is the launched Chrome's major (and then keeps that
-Chrome's full version). For another major, give a real release's full
-version with `chrome_full_version`, or resolving the fingerprint fails
-with `StealthError::InvalidOverride`.
+works only when 126 is the major of the Chrome that zendriver probed (and
+then keeps that Chrome's full version). For another major, or after
+`connect()`, which doesn't read the Chrome's version, give a real
+release's full version with `chrome_full_version`, or resolving the
+fingerprint fails with `StealthError::InvalidOverride`. Give both, and
+their majors must agree. Under `off()`, or beside a `user_agent_metadata`
+pin, the major alone is enough: a full version can't reach the page
+there.
 
 ```rust,no_run
 use zendriver::{Browser, StealthProfile};

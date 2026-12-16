@@ -36,7 +36,7 @@ $defs:
           - string
           - "null"
       chrome_version:
-        description: "Spoofed Chrome major version. A major that isn't the launched\nChrome's needs `chrome_full_version` too, or `browser_open` fails."
+        description: "Spoofed Chrome major version. Alone, it works only when it is the\nlaunched Chrome's major (or beside a profile or pin through which a\nfull version can't reach the page); otherwise give\n`chrome_full_version` too, or `browser_open` fails."
         type:
           - integer
           - "null"

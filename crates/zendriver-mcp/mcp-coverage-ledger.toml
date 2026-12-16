@@ -1283,3 +1283,10 @@ covered = "browser_scroll.x / browser_scroll.y"
 [[entry]]
 api = "zendriver::ScrollOptions::at:"
 covered = "browser_scroll.x / browser_scroll.y"
+
+# ── StealthProfile::chrome_full_version: a real full version for UA-CH ──────
+# A `zendriver-stealth` method, so `cargo public-api -p zendriver` doesn't
+# list it (as with `native_isolation` above); ledgered for the record.
+[[entry]]
+api = "zendriver_mcp::state::StealthOverrides::chrome_full_version"
+covered = "browser_set_stealth_profile.overrides.chrome_full_version -> StealthProfile::chrome_full_version (applied to browser_open via session state)"

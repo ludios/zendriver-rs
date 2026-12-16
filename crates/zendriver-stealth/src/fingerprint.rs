@@ -202,17 +202,29 @@ impl Fingerprint {
         chrome_executable: &Path,
         chrome_env: &[(OsString, Option<OsString>)],
     ) -> Result<Self, StealthError> {
+        Ok(Self::auto_detect_reporting_probe(chrome_executable, chrome_env)?.0)
+    }
+
+    /// [`Self::auto_detect`], and whether the probe read Chrome's version:
+    /// when it didn't, the fingerprint holds a fallback version instead.
+    #[allow(clippy::result_large_err)]
+    pub(crate) fn auto_detect_reporting_probe(
+        chrome_executable: &Path,
+        chrome_env: &[(OsString, Option<OsString>)],
+    ) -> Result<(Self, bool), StealthError> {
         let platform = detect_platform();
+        let mut version_read = true;
         let (chrome_major, chrome_full) = probe_chrome_version(chrome_executable, chrome_env)
             .unwrap_or_else(|e| {
                 tracing::warn!("chrome version probe failed: {e}; using fallback");
+                version_read = false;
                 (FALLBACK_CHROME_MAJOR, FALLBACK_CHROME_FULL.to_string())
             });
         let cpu_count = clamp_cpu_count(num_cpus::get() as u32);
         let memory_gb = detect_memory_gb()?;
         let ua_string = crate::ua::compose_ua_string(platform, &chrome_full);
         let ua_metadata = UserAgentMetadata::realistic(platform, chrome_major, &chrome_full);
-        Ok(Self {
+        let fingerprint = Self {
             platform,
             chrome_major,
             chrome_full,
@@ -224,7 +236,8 @@ impl Fingerprint {
             locale: None,
             languages: None,
             screen: None,
-        })
+        };
+        Ok((fingerprint, version_read))
     }
 
     /// Fold a [`Persona`](crate::Persona)'s explicitly-set fields into this

@@ -84,17 +84,37 @@ fn desktop_chrome_reports_device_memory(gb: u32, chrome_major: u32) -> bool {
     gb.is_power_of_two() && range.contains(&gb)
 }
 
-/// The major of `full` when `full` is a full Chrome version: four numbers
-/// joined by dots, such as `"126.0.6478.126"`.
+/// The major of `full` when `full` is a full Chrome version, such as
+/// `"126.0.6478.126"`: four numbers joined by dots, each a `u32` written
+/// without a leading zero (Chrome writes `0`, never `00` or `0126`), the
+/// major from 1 to 9999.
 fn major_of_full_version(full: &str) -> Option<u32> {
-    let parts: Vec<&str> = full.split('.').collect();
-    let numeric = parts
-        .iter()
-        .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()));
-    if parts.len() != 4 || !numeric {
+    let mut parts = full.split('.');
+    let mut numbers = [0u32; 4];
+    for number in &mut numbers {
+        let part = parts.next()?;
+        let canonical = part == "0" || !part.starts_with('0');
+        if !canonical || !part.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        *number = part.parse().ok()?;
+    }
+    if parts.next().is_some() || !(1..=9999).contains(&numbers[0]) {
         return None;
     }
-    parts[0].parse().ok()
+    Some(numbers[0])
+}
+
+/// Where the Chrome version of the fingerprint being resolved came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum VersionSource {
+    /// The probe read it from the Chrome being launched.
+    Probed,
+    /// The caller gave a whole fingerprint with `StealthProfile::fingerprint`.
+    Override,
+    /// Nothing read it, so it is the fallback: `connect` doesn't probe, and
+    /// a launch's probe can fail.
+    Fallback,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -248,12 +268,13 @@ impl StealthProfile {
         self.fingerprint_override = Some(f);
         self
     }
-    /// Override the reported `navigator.deviceMemory` (in GB), verbatim.
+    /// Override `navigator.deviceMemory` (in GB) under `spoofed`, the profile
+    /// that patches it, with `gb` verbatim.
     ///
     /// Chrome itself reports a power of two ([Device Memory spec][spec]): on
     /// desktop, from 2 to 32 since Chrome 146, and from 0.25 to 8 before. A
     /// value that the claimed Chrome major can't report is a tell, so
-    /// resolving the fingerprint logs a warning for one (but keeps it).
+    /// resolving a `spoofed` fingerprint logs a warning for one (but keeps it).
     ///
     /// [spec]: https://www.w3.org/TR/device-memory/
     #[must_use]
@@ -261,10 +282,10 @@ impl StealthProfile {
         self.per_field.memory_gb = Some(gb);
         self
     }
-    /// Override the reported `navigator.hardwareConcurrency` (CPU count),
-    /// verbatim. Under `spoofed`, when this isn't the host's count,
-    /// `navigator.cpuPerformance` reports the tier that Chrome would most
-    /// likely give it (on Chrome 153 or newer).
+    /// Override `navigator.hardwareConcurrency` (the CPU count) under
+    /// `spoofed`, the profile that overrides it, with `n` verbatim. When `n`
+    /// isn't the host's count, `navigator.cpuPerformance` reports the tier
+    /// that Chrome would most likely give it (on Chrome 153 or newer).
     ///
     /// Chrome refuses `0` (and counts above `i32::MAX`); the page then
     /// reports the host's count, and a warning says so.
@@ -279,7 +300,14 @@ impl StealthProfile {
     /// doesn't invent. So a major that isn't the launched Chrome's needs
     /// [`chrome_full_version`](Self::chrome_full_version) too, or resolving the
     /// fingerprint fails with [`StealthError::InvalidOverride`]. A major that
-    /// is the launched Chrome's keeps that Chrome's full version.
+    /// is the launched Chrome's keeps that Chrome's full version. When
+    /// zendriver didn't read the Chrome's version (`connect` doesn't, and a
+    /// launch's probe can fail), any major needs the full version.
+    ///
+    /// Under [`off`](Self::off), and beside a
+    /// [`user_agent_metadata`](Self::user_agent_metadata) pin (which gives
+    /// UA-CH), a full version can't reach the page, so the major alone is
+    /// enough there.
     #[must_use]
     pub fn chrome_version(mut self, major: u32) -> Self {
         self.per_field.chrome_major = Some(major);
@@ -288,11 +316,13 @@ impl StealthProfile {
     /// Override the reported full Chrome version, such as `"126.0.6478.126"`
     /// (four numbers), and with it the major (`126`), which
     /// [`chrome_version`](Self::chrome_version) may then only repeat. Give a
-    /// version that a real Chrome release has: UA-CH reports it verbatim.
+    /// version that a real Chrome release has: UA-CH's `fullVersionList`
+    /// reports it verbatim (its older `uaFullVersion` still reports the
+    /// launched Chrome's version).
     ///
     /// Resolving the fingerprint fails with [`StealthError::InvalidOverride`]
-    /// when `full` isn't four numbers or names another major than
-    /// `chrome_version`.
+    /// when `full` isn't four numbers (each without a leading zero, the major
+    /// from 1 to 9999) or names another major than `chrome_version`.
     #[must_use]
     pub fn chrome_full_version(mut self, full: impl Into<String>) -> Self {
         self.per_field.chrome_full = Some(full.into());
@@ -346,8 +376,9 @@ impl StealthProfile {
     /// Override the reported User-Agent string verbatim.
     ///
     /// Skips the composed-from-fingerprint step — prefer
-    /// [`platform`](Self::platform) + [`chrome_version`](Self::chrome_version)
-    /// unless you need an exact UA string.
+    /// [`platform`](Self::platform) +
+    /// [`chrome_full_version`](Self::chrome_full_version) unless you need an
+    /// exact UA string.
     #[must_use]
     pub fn user_agent(mut self, ua: impl Into<String>) -> Self {
         self.per_field.ua_string = Some(ua.into());
@@ -524,14 +555,19 @@ impl StealthProfile {
 
     /// Apply the [`chrome_full_version`](Self::chrome_full_version) and
     /// [`chrome_version`](Self::chrome_version) pins to `fp`, whose version
-    /// is still the launched Chrome's (or the fingerprint override's).
+    /// came from `source`.
     ///
     /// # Errors
-    /// [`StealthError::InvalidOverride`] when the full version isn't four
-    /// numbers, when the two pins name different majors, or when only a major
-    /// is pinned and it isn't `fp`'s: no real full version of it is known.
+    /// [`StealthError::InvalidOverride`] when the full version isn't one (see
+    /// `major_of_full_version`), when the two pins name different majors, or
+    /// when only a major is pinned, UA-CH would report a full version of it,
+    /// and `fp`'s version isn't a known one of that major.
     #[allow(clippy::result_large_err)]
-    fn apply_chrome_version(&self, fp: &mut Fingerprint) -> Result<(), StealthError> {
+    fn apply_chrome_version(
+        &self,
+        fp: &mut Fingerprint,
+        source: VersionSource,
+    ) -> Result<(), StealthError> {
         let pinned_major = self.per_field.chrome_major;
         if let Some(full) = &self.per_field.chrome_full {
             let Some(major) = major_of_full_version(full) else {
@@ -549,15 +585,34 @@ impl StealthProfile {
             }
             fp.chrome_major = major;
             fp.chrome_full = full.clone();
-        } else if let Some(c) = pinned_major
-            && c != fp.chrome_major
-        {
-            return Err(StealthError::InvalidOverride(format!(
-                "chrome_version({c}) isn't the major of the Chrome being launched ({}), \
-                 so UA-CH needs a full version of Chrome {c}: give it with \
-                 chrome_full_version",
-                fp.chrome_major
-            )));
+        } else if let Some(c) = pinned_major {
+            // Under `off`, the observer applies nothing; under a UA-CH pin,
+            // UA-CH comes from the pin. Either way, only the UA string's
+            // `Chrome/c.0.0.0`, which `compose_ua_string` takes from the major
+            // of `chrome_full`, can show the version.
+            if self.kind == ProfileKind::Off || self.per_field.ua_metadata.is_some() {
+                fp.chrome_major = c;
+                fp.chrome_full = format!("{c}.0.0.0");
+                return Ok(());
+            }
+            let known = match source {
+                VersionSource::Probed => "the Chrome being launched",
+                VersionSource::Override => "the fingerprint given with .fingerprint(..)",
+                VersionSource::Fallback => {
+                    return Err(StealthError::InvalidOverride(format!(
+                        "chrome_version({c}) needs chrome_full_version too: zendriver didn't \
+                         read the Chrome's version (connect() doesn't, and a launch's probe \
+                         failed), and UA-CH reports a full version"
+                    )));
+                }
+            };
+            if c != fp.chrome_major {
+                return Err(StealthError::InvalidOverride(format!(
+                    "chrome_version({c}) isn't the major of {known} ({}), so UA-CH needs a \
+                     full version of Chrome {c}: give it with chrome_full_version",
+                    fp.chrome_major
+                )));
+            }
         }
         Ok(())
     }
@@ -580,9 +635,9 @@ impl StealthProfile {
     /// `LD_LIBRARY_PATH`) to run at all still gets its version read.
     ///
     /// # Errors
-    /// Returns [`StealthError::ChromeVersionDetect`] when the Chrome probe
-    /// fails *and* no override is provided, [`StealthError::SystemInfo`]
-    /// when total-RAM detection fails, and [`StealthError::InvalidOverride`]
+    /// Returns [`StealthError::SystemInfo`] when total-RAM detection fails
+    /// (it runs unless a whole fingerprint is given), and
+    /// [`StealthError::InvalidOverride`]
     /// when the Chrome version pins can't be honored (see
     /// [`chrome_version`](Self::chrome_version) and
     /// [`chrome_full_version`](Self::chrome_full_version)).
@@ -594,9 +649,18 @@ impl StealthProfile {
         chrome_exe: &Path,
         chrome_env: &[(OsString, Option<OsString>)],
     ) -> Result<Fingerprint, StealthError> {
-        let mut fp = match &self.fingerprint_override {
-            Some(fp) => fp.clone(),
-            None => Fingerprint::auto_detect(chrome_exe, chrome_env)?,
+        let (mut fp, source) = match &self.fingerprint_override {
+            Some(fp) => (fp.clone(), VersionSource::Override),
+            None => {
+                let (fp, version_read) =
+                    Fingerprint::auto_detect_reporting_probe(chrome_exe, chrome_env)?;
+                let source = if version_read {
+                    VersionSource::Probed
+                } else {
+                    VersionSource::Fallback
+                };
+                (fp, source)
+            }
         };
         // The Accept-Encoding the *real* binary advertises, captured before the
         // claimed-major override below (used only to warn on an uncorrectable skew).
@@ -604,16 +668,18 @@ impl StealthProfile {
         if let Some(p) = self.per_field.platform {
             fp.platform = p;
         }
-        self.apply_chrome_version(&mut fp)?;
+        self.apply_chrome_version(&mut fp, source)?;
         if let Some(n) = self.per_field.cpu_count {
             fp.cpu_count = n;
         }
         if let Some(g) = self.per_field.memory_gb {
-            if !desktop_chrome_reports_device_memory(g, fp.chrome_major) {
+            if self.kind == ProfileKind::Spoofed
+                && !desktop_chrome_reports_device_memory(g, fp.chrome_major)
+            {
                 tracing::warn!(
                     memory_gb = g,
                     chrome_major = fp.chrome_major,
-                    "stealth: no desktop Chrome of this major reports this \
+                    "stealth: a desktop Chrome of this major can't report this \
                      navigator.deviceMemory, so a page can tell; reporting it as asked",
                 );
             }
@@ -642,9 +708,10 @@ impl StealthProfile {
         // Accept-Encoding coherence is observable but NOT correctable over CDP:
         // Chrome's network service owns the header and ignores
         // `Network.setExtraHTTPHeaders` for it (verified, Chrome 148). When a
-        // pinned `chrome_version` straddles the `zstd`/Chrome-123 boundary vs the
-        // launched binary, the request advertises the binary's encodings — an
-        // Accept-Encoding vs User-Agent mismatch we can only warn about.
+        // claimed major (from `chrome_full_version` or a whole fingerprint)
+        // straddles the `zstd`/Chrome-123 boundary vs the launched binary, the
+        // request advertises the binary's encodings — an Accept-Encoding vs
+        // User-Agent mismatch we can only warn about.
         if let Some(coherent) = crate::headers::accept_encoding_skew(binary_major, fp.chrome_major)
         {
             tracing::warn!(
@@ -653,8 +720,8 @@ impl StealthProfile {
                 coherent_accept_encoding = coherent,
                 "stealth: claimed Chrome major advertises a different Accept-Encoding \
                  than the launched binary; Chrome controls this header and CDP cannot \
-                 override it, so requests will leak the binary's encodings — pin \
-                 chrome_version to the binary's major to stay coherent",
+                 override it, so requests will leak the binary's encodings — claim \
+                 the binary's major to stay coherent",
             );
         }
         Ok(fp)
@@ -1019,6 +1086,8 @@ mod profile_tests {
         }
     }
 
+    /// Resolve `profile` against [`bare_fp`] (Chrome 120.0.6099.234), with no
+    /// probe of a Chrome.
     fn resolve_with(profile: StealthProfile) -> Result<Fingerprint, StealthError> {
         profile
             .fingerprint(bare_fp())
@@ -1026,10 +1095,51 @@ mod profile_tests {
     }
 
     #[test]
-    fn pinning_the_launched_major_keeps_its_full_version() {
-        let resolved = resolve_with(StealthProfile::native().chrome_version(120)).unwrap();
+    fn pinning_the_fingerprints_major_keeps_its_full_version() {
+        let fp = Fingerprint {
+            chrome_full: "120.0.6099.71".into(),
+            ..bare_fp()
+        };
+        let resolved = StealthProfile::native()
+            .chrome_version(120)
+            .fingerprint(fp)
+            .resolve_fingerprint(std::path::Path::new("/nonexistent"), &[])
+            .unwrap();
         assert_eq!(resolved.chrome_major, 120);
-        assert_eq!(resolved.chrome_full, "120.0.6099.234");
+        assert_eq!(resolved.chrome_full, "120.0.6099.71");
+    }
+
+    #[test]
+    fn a_major_alone_is_enough_where_a_full_version_cant_reach_the_page() {
+        let metadata = UserAgentMetadata::realistic(Platform::Win32, 126, "126.0.6478.126");
+        for profile in [
+            StealthProfile::off().chrome_version(126),
+            StealthProfile::native()
+                .chrome_version(126)
+                .user_agent_metadata(metadata.clone()),
+        ] {
+            let resolved = resolve_with(profile).unwrap();
+            assert_eq!(resolved.chrome_major, 126);
+            assert!(
+                resolved.ua_string.contains("Chrome/126.0.0.0"),
+                "{}",
+                resolved.ua_string
+            );
+        }
+    }
+
+    #[test]
+    fn a_major_alone_fails_when_the_chromes_version_wasnt_read() {
+        // No fingerprint is given and the probe of a missing Chrome fails,
+        // so the fingerprint holds the fallback version, whatever its major.
+        let fallback = Fingerprint::auto_detect(std::path::Path::new("/nonexistent"), &[])
+            .unwrap()
+            .chrome_major;
+        let err = StealthProfile::native()
+            .chrome_version(fallback)
+            .resolve_fingerprint(std::path::Path::new("/nonexistent"), &[])
+            .unwrap_err();
+        assert!(err.to_string().contains("didn't read"), "{err}");
     }
 
     #[test]
@@ -1065,6 +1175,12 @@ mod profile_tests {
             StealthProfile::native().chrome_full_version("126"),
             StealthProfile::native().chrome_full_version("126.0.6478"),
             StealthProfile::native().chrome_full_version("126.0.6478.x"),
+            StealthProfile::native().chrome_full_version("126.0.6478.126.1"),
+            StealthProfile::native().chrome_full_version("0126.0.6478.126"),
+            StealthProfile::native().chrome_full_version("126.00.6478.126"),
+            StealthProfile::native().chrome_full_version("0.0.6478.126"),
+            StealthProfile::native().chrome_full_version("10000.0.1.2"),
+            StealthProfile::native().chrome_full_version("126.0.6478.99999999999"),
             StealthProfile::native()
                 .chrome_version(125)
                 .chrome_full_version("126.0.6478.126"),
