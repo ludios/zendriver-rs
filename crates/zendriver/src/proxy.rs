@@ -199,9 +199,7 @@ mod tests {
             // An unencoded `/` ends the authority before the `@`.
             "http://bob:s3/cret@proxy.example:8080",
         ] {
-            let Err(reason) = split_proxy_url(url) else {
-                panic!("{url} parsed");
-            };
+            let reason = split_proxy_url(url).expect_err(url);
             assert!(
                 !reason.contains("cret"),
                 "{url}: the password leaked: {reason}"
