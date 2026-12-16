@@ -189,6 +189,13 @@ These are mostly covered by `probe` (`stealth_probe.rs`) / the conformance test 
 - [ ] **Own properties on instances** where Chrome has them on the prototype: `hardware.js` patches `navigator`, `navigator.mediaDevices` and `speechSynthesis`, when a persona sets their values. *(ST #13)*
 - [ ] **Generative personas use Safari/Firefox UAs.** Filter to Chrome UAs only. *(ST #15)* Test `unit`.
 - [ ] **Generative network cache:** validate before writing, and key the cache by URL. *(ST #16)* Test `unit`.
+- [ ] **The GPU catalogue can't take a sync yet.** *(found 2026-12-16 by the reviewers of `706220c11ddb`, which took upstream's monthly sync `a7dc100ee23c`, with the corpus of 2026-12-01; reverted)*
+  - A sync re-rolls the GPU of nearly every seed (on Win32, 92% under `by_share` and 99.9% under `from_seed`), though the docs promise "same seed, same device". So a profile kept per seed shows a new GPU after an upgrade. Fix candidates: rendezvous hashing over (seed, model, id), so that only the seeds whose device left move; or say that the promise holds within one catalogue.
+  - A model name that leaves the catalogue can resolve by substring to another device: `by_name("NVIDIA Quadro P400")` would give the P4000.
+  - The generator keeps whatever the corpus reports. That sync brought a vGPU profile (`NVIDIA A16-2B`: the VM filter matches only a hex vendor token), a name with another model's PCI id (`GeForce GT 630M` with 0x2504, an RTX 3060's), and a doubled space that makes `by_name("RX 7800 XT")` ambiguous. Check each pair against `pci.ids`, filter vGPU profiles, and collapse whitespace.
+  - Already in the catalogue: seven duplicate (model, id) rows, because the `pci.ids` fallback runs for each observation that lacks an id, even when other observations of that name have ids (GT 730 with 0x0F02 is the most common pairing but loses `by_name` to 0x1287); and the header's "dropped" list names models that the catalogue still has (GTX 1050 Ti with Max-Q Design).
+  - The README, the book and the rustdoc quote counts and rankings ("482", "Iris Xe is the heaviest entry") that a sync changes.
+  - Test `unit`.
 - [ ] **Geo timezone table (`locale-gen`'s "first row wins").** Germany gets `Europe/Zurich`, Netherlands gets Brussels, Iceland gets `Africa/Abidjan`, Vietnam gets Bangkok. Pick each country's principal zone (e.g. from `zone.tab`), then regenerate. *(FW #5, ST #17)*
   - Test `unit`: DE→`Europe/Berlin`, NL→`Europe/Amsterdam`, IS→`Atlantic/Reykjavik`, VN→`Asia/Ho_Chi_Minh`, MY→`Asia/Kuala_Lumpur`.
 
