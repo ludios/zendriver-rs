@@ -873,7 +873,9 @@ credentials there), and auto-wires `proxy_auth` from the userinfo when set
 (requires the `interception` feature to actually answer the
 `Fetch.authRequired` challenge). It also makes `geo_auto()`'s probe traffic
 mirror the same upstream proxy the browser itself will use, so the resolved
-country matches the exit IP Chrome actually sees.
+country matches the exit IP Chrome actually sees. A URL that doesn't parse
+makes `launch()` and `connect()` fail with `ZendriverError::Navigation`
+before anything starts, rather than run without the proxy.
 
 ### Custom resolver (`geo_resolver`)
 

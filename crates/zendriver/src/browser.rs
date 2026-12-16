@@ -799,10 +799,12 @@ pub struct BrowserBuilder {
     /// profile's `Default/Preferences` at launch. User entries override the
     /// default suppression set. See [`BrowserBuilder::preference`].
     pub(crate) preferences: Vec<(String, serde_json::Value)>,
-    /// Structured browser-wide proxy (userinfo-stripped server + optional
-    /// credentials), set via [`BrowserBuilder::proxy`]. Emitted as
-    /// `--proxy-server=` at launch and mirrored by `geo_auto`'s probe.
-    pub(crate) proxy: Option<crate::proxy::ParsedProxy>,
+    /// The URL of the last [`BrowserBuilder::proxy`] call, split into a
+    /// userinfo-stripped server and optional credentials, or (when it didn't
+    /// parse) why, with its userinfo redacted. A parsed proxy is emitted as
+    /// `--proxy-server=` at launch and mirrored by `geo_auto`'s probe; a
+    /// reason fails `launch` and `connect` (see [`Self::check_proxy`]).
+    pub(crate) proxy: Option<Result<crate::proxy::ParsedProxy, String>>,
     /// Optional `(username, password)` to answer the proxy's auth
     /// challenges with (never a site's).
     /// Only honored when the `interception` feature is enabled; when present,
@@ -875,8 +877,8 @@ impl std::fmt::Debug for BrowserBuilder {
             .field("preferences", &self.preferences)
             .field(
                 "proxy",
-                &self.proxy.as_ref().map(|p| {
-                    format!(
+                &self.proxy.as_ref().map(|p| match p {
+                    Ok(p) => format!(
                         "ParsedProxy {{ server: {:?}, credentials: {} }}",
                         p.server,
                         if p.credentials.is_some() {
@@ -884,7 +886,8 @@ impl std::fmt::Debug for BrowserBuilder {
                         } else {
                             "None"
                         }
-                    )
+                    ),
+                    Err(reason) => format!("Invalid({reason:?})"),
                 }),
             );
         #[cfg(feature = "interception")]
@@ -1127,8 +1130,11 @@ impl BrowserBuilder {
     /// the same proxy.
     ///
     /// # Errors
-    /// Silently ignores an unparseable URL (logs a warning) to keep the
-    /// builder chainable; the bad value simply isn't applied.
+    /// None here, so that the builder stays chainable. But when the URL
+    /// doesn't parse, [`launch`](Self::launch) and [`connect`](Self::connect)
+    /// fail with [`ZendriverError::Navigation`], before they start or touch a
+    /// browser, rather than run without the proxy. A later `proxy` call
+    /// replaces the URL.
     #[must_use]
     pub fn proxy(mut self, proxy: impl Into<String>) -> Self {
         let raw = proxy.into();
@@ -1146,11 +1152,24 @@ impl BrowserBuilder {
                         self.proxy_auth = Some((u, p));
                     }
                 }
-                self.proxy = Some(parsed);
+                self.proxy = Some(Ok(parsed));
             }
-            Err(e) => tracing::warn!(error = %e, "proxy: ignoring invalid proxy URL"),
+            Err(reason) => self.proxy = Some(Err(reason)),
         }
         self
+    }
+
+    /// Fail when the URL of the last [`Self::proxy`] call didn't parse, so
+    /// that no browser runs without the proxy that the caller asked for.
+    ///
+    /// # Errors
+    /// [`ZendriverError::Navigation`] with why the URL didn't parse (its
+    /// userinfo redacted).
+    fn check_proxy(&self) -> Result<(), ZendriverError> {
+        if let Some(Err(reason)) = &self.proxy {
+            return Err(ZendriverError::Navigation(reason.clone()));
+        }
+        Ok(())
     }
 
     /// Enable the bundled curated tracker/fingerprinter blocklist for this
@@ -1778,8 +1797,9 @@ impl BrowserBuilder {
     #[cfg(feature = "geo")]
     #[must_use]
     pub fn geo_auto(mut self) -> Self {
-        let server = self.proxy.as_ref().map(|p| p.server.clone());
-        let auth = self.proxy.as_ref().and_then(|p| p.credentials.clone());
+        let parsed = self.proxy.as_ref().and_then(|p| p.as_ref().ok());
+        let server = parsed.map(|p| p.server.clone());
+        let auth = parsed.and_then(|p| p.credentials.clone());
         self.geo_resolver = Some(Arc::new(
             crate::IpApiResolver::new().with_proxy(server, auth),
         ));
@@ -2072,7 +2092,7 @@ impl BrowserBuilder {
         // Emits the userinfo-stripped `--proxy-server=` flag unless the
         // caller already supplied their own via `.arg`/`.args` — an explicit
         // flag wins over the structured form.
-        if let Some(parsed) = self.proxy.as_ref() {
+        if let Some(Ok(parsed)) = self.proxy.as_ref() {
             let explicit = self
                 .extra_args
                 .iter()
@@ -4334,7 +4354,9 @@ impl BrowserBuilder {
     ///
     /// # Errors
     ///
-    /// Returns [`ZendriverError::Browser`] when Chrome can't be discovered
+    /// Returns [`ZendriverError::Navigation`] when the URL given to
+    /// [`Self::proxy`] doesn't parse (before anything starts),
+    /// [`ZendriverError::Browser`] when Chrome can't be discovered
     /// or spawned, [`ZendriverError::Stealth`] when fingerprint resolution
     /// fails or the configured screen is one that headless Chrome can't take
     /// (see [`StealthObserver::headless_flags`]),
@@ -4351,6 +4373,8 @@ impl BrowserBuilder {
     /// # Ok(()) }
     /// ```
     pub async fn launch(mut self) -> Result<Browser, ZendriverError> {
+        self.check_proxy()?;
+
         // 1. Resolve Chrome executable.
         // Precedence: explicit `.executable(...)` > `CHROME_BIN` env var >
         // per-channel platform discovery. The env-var hop lets CI (and local
@@ -4698,7 +4722,9 @@ impl BrowserBuilder {
     ///
     /// # Errors
     ///
-    /// Returns [`BrowserError::ConnectEndpoint`] (in
+    /// Returns [`ZendriverError::Navigation`] when the URL given to
+    /// [`Self::proxy`] doesn't parse (before `endpoint` is touched),
+    /// [`BrowserError::ConnectEndpoint`] (in
     /// [`ZendriverError::Browser`]) when `endpoint` isn't a `ws://`,
     /// `wss://` or `http://` URL, or an `http://` endpoint's
     /// `/json/version` gives no `webSocketDebuggerUrl` (the error says why,
@@ -4725,6 +4751,7 @@ impl BrowserBuilder {
     // without it, `self` is never mutated in this body.
     #[cfg_attr(not(feature = "geo"), allow(unused_mut))]
     pub async fn connect(mut self, endpoint: impl Into<String>) -> Result<Browser, ZendriverError> {
+        self.check_proxy()?;
         let endpoint = endpoint.into();
 
         let ws_url = resolve_ws_url(&endpoint).await?;
@@ -7514,7 +7541,7 @@ mod tests {
     #[test]
     fn proxy_stores_parsed_and_strips_userinfo_arg() {
         let b = Browser::builder().proxy("http://bob:pw@host:3128");
-        let p = b.proxy.as_ref().unwrap();
+        let p = b.proxy.as_ref().unwrap().as_ref().unwrap();
         assert_eq!(p.server, "http://host:3128");
         assert_eq!(p.credentials, Some(("bob".into(), "pw".into())));
         // proxy_auth auto-wired from userinfo (field only exists under the
@@ -7523,6 +7550,36 @@ mod tests {
         assert_eq!(b.proxy_auth, Some(("bob".into(), "pw".into())));
 
         // At launch, the userinfo-stripped `--proxy-server=` flag is emitted.
+        let flags = b.build_flags(Path::new("/tmp/x"));
+        assert!(flags.contains(&"--proxy-server=http://host:3128".to_string()));
+    }
+
+    /// A proxy URL that doesn't parse fails `launch` and `connect` before they
+    /// start or reach a browser (a missing executable and a closed port would
+    /// fail them otherwise), with an error that keeps the password out.
+    #[tokio::test]
+    async fn an_invalid_proxy_url_fails_launch_and_connect() {
+        let builder = Browser::builder()
+            .executable("/nonexistent/chrome")
+            .proxy("bob:s3cret@proxy.example:8080");
+        for result in [
+            builder.clone().launch().await,
+            builder.connect("ws://127.0.0.1:1/devtools/browser/x").await,
+        ] {
+            let Err(ZendriverError::Navigation(reason)) = result else {
+                panic!("expected a Navigation error, got {result:?}");
+            };
+            assert!(reason.contains("proxy URL"), "{reason}");
+            assert!(!reason.contains("s3cret"), "the password leaked: {reason}");
+        }
+    }
+
+    #[test]
+    fn a_later_valid_proxy_url_replaces_an_invalid_one() {
+        let b = Browser::builder()
+            .proxy("not a url")
+            .proxy("http://host:3128");
+        assert!(b.check_proxy().is_ok());
         let flags = b.build_flags(Path::new("/tmp/x"));
         assert!(flags.contains(&"--proxy-server=http://host:3128".to_string()));
     }

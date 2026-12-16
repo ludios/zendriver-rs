@@ -78,7 +78,8 @@ pub struct OpenInput {
     /// (`scheme://[user:pass@]host:port`). Userinfo is auto-split into proxy
     /// auth credentials and answered via the `Fetch.authRequired` handshake
     /// (requires the `interception` feature — without it the credentials are
-    /// simply not auto-wired). See `BrowserBuilder::proxy`.
+    /// simply not auto-wired). A URL that doesn't parse fails the call, and
+    /// no browser starts. See `BrowserBuilder::proxy`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proxy: Option<String>,
     /// Auto-derive `locale`/`languages`/`timezone` from the exit IP via a
@@ -352,8 +353,8 @@ pub async fn open(
 /// same way `geo_auto`'s bundled default already is.
 ///
 /// Returns `None` on anything unparseable (missing host, no `:` scheme
-/// separator, ...) — the caller falls back to probing without proxy
-/// mirroring rather than failing `browser_open` over it.
+/// separator, ...). `BrowserBuilder::proxy` rejects such a URL too, so
+/// `browser_open` then fails before the probe would run.
 #[cfg(feature = "geo")]
 fn split_proxy_for_geo(raw: &str) -> Option<(String, Option<(String, String)>)> {
     let u = url::Url::parse(raw).ok()?;

@@ -109,7 +109,8 @@ impl BrowserContextBuilder {
     pub async fn build(self) -> Result<BrowserContext, ZendriverError> {
         let (proxy_server, embedded_creds) = match self.proxy.as_deref() {
             Some(p) => {
-                let parsed = crate::proxy::split_proxy_url(p)?;
+                let parsed =
+                    crate::proxy::split_proxy_url(p).map_err(ZendriverError::Navigation)?;
                 (Some(parsed.server), parsed.credentials)
             }
             None => (None, None),

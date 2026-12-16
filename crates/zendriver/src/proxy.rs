@@ -1,4 +1,4 @@
-//! Proxy-URL parsing shared by per-context proxy configuration.
+//! Proxy-URL parsing shared by the browser-wide and the per-context proxy.
 //!
 //! Chrome's `Target.createBrowserContext` `proxyServer` field ignores any
 //! userinfo in the URL, so credentials are split out here for the
@@ -6,8 +6,6 @@
 //! `server` string is userinfo-free.
 
 use percent_encoding::percent_decode_str;
-
-use crate::error::ZendriverError;
 
 /// A proxy split into the CDP `proxyServer` string (no credentials) and the
 /// optional auth credentials answered separately via `Fetch.authRequired`.
@@ -32,16 +30,16 @@ pub(crate) struct ParsedProxy {
 ///
 /// # Errors
 ///
-/// Returns [`ZendriverError::Navigation`] if the URL is unparseable or is
-/// missing a host or port. Error messages redact any userinfo from `url` so
-/// a malformed proxy URL never leaks its password into logs or errors.
-pub(crate) fn split_proxy_url(url: &str) -> Result<ParsedProxy, ZendriverError> {
-    let u = url::Url::parse(url).map_err(|e| {
-        ZendriverError::Navigation(format!("invalid proxy URL {:?}: {e}", redact_userinfo(url)))
-    })?;
-    let host = u.host_str().filter(|h| !h.is_empty()).ok_or_else(|| {
-        ZendriverError::Navigation(format!("proxy URL {:?} missing host", redact_userinfo(url)))
-    })?;
+/// Returns why, if the URL is unparseable or is missing a host or port. The
+/// reason redacts any userinfo from `url`, so a malformed proxy URL never
+/// leaks its password into logs or errors.
+pub(crate) fn split_proxy_url(url: &str) -> Result<ParsedProxy, String> {
+    let u = url::Url::parse(url)
+        .map_err(|e| format!("invalid proxy URL {:?}: {e}", redact_userinfo(url)))?;
+    let host = u
+        .host_str()
+        .filter(|h| !h.is_empty())
+        .ok_or_else(|| format!("proxy URL {:?} missing host", redact_userinfo(url)))?;
     let port = match u.port_or_known_default() {
         Some(port) => port,
         // `url` only knows well-known ports for schemes it recognizes as
@@ -49,10 +47,7 @@ pub(crate) fn split_proxy_url(url: &str) -> Result<ParsedProxy, ZendriverError> 
         // to `None` even though SOCKS has a de facto standard port.
         None if matches!(u.scheme(), "socks4" | "socks5") => 1080,
         None => {
-            return Err(ZendriverError::Navigation(format!(
-                "proxy URL {:?} missing port",
-                redact_userinfo(url)
-            )));
+            return Err(format!("proxy URL {:?} missing port", redact_userinfo(url)));
         }
     };
     let credentials = if u.username().is_empty() {
@@ -77,11 +72,11 @@ pub(crate) fn split_proxy_url(url: &str) -> Result<ParsedProxy, ZendriverError> 
 /// in an error message, so a rejected/malformed proxy URL never leaks its
 /// password. Deliberately string surgery rather than `url::Url`-based —
 /// this must also work on URLs that failed to parse in the first place.
+///
+/// A URL without `://` counts as all authority: `user:pass@host:port`, a
+/// form that proxy vendors hand out, is one that fails to parse.
 fn redact_userinfo(raw: &str) -> String {
-    let Some(scheme_end) = raw.find("://") else {
-        return raw.to_string();
-    };
-    let after_scheme = scheme_end + 3;
+    let after_scheme = raw.find("://").map_or(0, |i| i + 3);
     // The authority (userinfo + host + port) ends at the first `/`, `?`, or
     // `#` — don't let an `@` in the path/query masquerade as userinfo.
     let authority_end = raw[after_scheme..]
@@ -214,6 +209,10 @@ mod tests {
         let err = split_proxy_url("ftp2://bob:s3cret@host").unwrap_err();
         let msg = err.to_string();
         assert!(!msg.contains("s3cret"), "error leaked password: {msg}");
+
+        // No scheme: `url` reads `bob` as the scheme and finds no host.
+        let err = split_proxy_url("bob:s3cret@proxy.example:8080").unwrap_err();
+        assert!(!err.contains("s3cret"), "error leaked password: {err}");
     }
 
     #[test]
@@ -227,5 +226,9 @@ mod tests {
             "http://proxy.example:8080"
         );
         assert_eq!(redact_userinfo("not a url"), "not a url");
+        assert_eq!(
+            redact_userinfo("bob:s3cret@proxy.example:8080"),
+            "***@proxy.example:8080"
+        );
     }
 }
