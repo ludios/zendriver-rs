@@ -5,9 +5,8 @@
 //! aws-lc-rs, whose `-sys` C/asm crate breaks musl cross-compilation, so this workspace uses
 //! `rustls-no-provider` and names the provider itself.
 //!
-//! The failure mode that shape creates is a **runtime panic** — rustls aborts with "no
-//! process-level CryptoProvider available" the first time it builds a TLS config — not a compile
-//! error. A missed call site therefore ships. That is why every request in this crate goes through
+//! The failure mode that shape creates is a **runtime panic** — reqwest aborts with "No rustls
+//! crypto provider is configured" when it builds a `Client` — not a compile error. A missed call site therefore ships. That is why every request in this crate goes through
 //! [`get`] rather than calling `reqwest::get` directly: there is one door, and it installs the
 //! provider before opening.
 
@@ -21,7 +20,7 @@ use std::sync::Once;
 pub fn install_default_crypto_provider() {
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
-        #[expect(deprecated, reason = "we keep ring; see zendriver::tls")]
+        #[expect(deprecated, reason = "we keep ring; see root Cargo.toml")]
         let _ = rustls::crypto::ring::default_provider().install_default();
     });
 }

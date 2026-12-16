@@ -136,7 +136,7 @@ impl McpServer {
                     .expect("the server exited before it was listening");
                 // reqwest (inside rmcp's client) needs a TLS provider even
                 // for plain HTTP.
-                #[expect(deprecated, reason = "we keep ring; see zendriver::tls")]
+                #[expect(deprecated, reason = "we keep ring; see root Cargo.toml")]
                 let _ = rustls::crypto::ring::default_provider().install_default();
                 let uri = format!("http://{addr}/mcp");
                 let transport = StreamableHttpClientTransport::from_uri(uri.as_str());

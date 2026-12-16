@@ -5,15 +5,9 @@
 //! aws-lc-rs, whose `-sys` C/asm crate breaks musl cross-compilation, so this workspace uses
 //! `rustls-no-provider` and names the provider itself.
 //!
-//! Omitting the install is a **runtime panic** ("no process-level CryptoProvider available") the
-//! first time rustls builds a TLS config, not a compile error, so it must be called before any
-//! HTTPS request rather than relied on incidentally.
-//!
-//! rustls 0.23.48 deprecated ring's provider, because ring has no post-quantum key exchange. The
-//! workspace keeps ring anyway, and expects that deprecation wherever it installs ring. The
-//! workspace's HTTPS requests fetch public data (the tracker blocklist, Chrome builds, the
-//! fingerprint corpus) or ask where a proxy exits, and aws-lc-rs, the provider with post-quantum
-//! key exchange, is the one that breaks musl cross-compilation.
+//! Omitting the install is a **runtime panic** when reqwest builds a `Client` ("No rustls crypto
+//! provider is configured"), not a compile error, so it must be called before any client is built,
+//! even one for plain HTTP, rather than relied on incidentally.
 //!
 //! `zendriver-fetcher` carries its own copy: it does not depend on this crate, and `zendriver`
 //! depends on it only behind the optional `fetcher` feature. Both are `Once`-guarded and the first
@@ -30,7 +24,7 @@ use std::sync::Once;
 pub fn install_default_crypto_provider() {
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
-        #[expect(deprecated, reason = "we keep ring; see the module docs")]
+        #[expect(deprecated, reason = "we keep ring; see root Cargo.toml")]
         let _ = rustls::crypto::ring::default_provider().install_default();
     });
 }

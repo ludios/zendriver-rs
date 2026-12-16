@@ -14,7 +14,7 @@ use std::sync::Once;
 pub fn install_default_crypto_provider() {
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
-        #[expect(deprecated, reason = "we keep ring; see zendriver::tls")]
+        #[expect(deprecated, reason = "we keep ring; see root Cargo.toml")]
         let _ = rustls::crypto::ring::default_provider().install_default();
     });
 }

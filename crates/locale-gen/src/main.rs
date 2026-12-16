@@ -12,7 +12,7 @@ const OUT: &str = "crates/zendriver-stealth/src/geo/table.rs";
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     // reqwest 0.13 (`rustls-no-provider`) needs a crypto provider before any Client is built.
-    #[expect(deprecated, reason = "we keep ring; see zendriver::tls")]
+    #[expect(deprecated, reason = "we keep ring; see root Cargo.toml")]
     let _ = rustls::crypto::ring::default_provider().install_default();
 
     let cldr_url = format!(
