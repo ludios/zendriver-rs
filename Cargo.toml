@@ -38,10 +38,15 @@ zendriver-datadome      = { path = "crates/zendriver-datadome", version = "0.1.2
 zendriver-fingerprints  = { path = "crates/zendriver-fingerprints", version = "0.3.22" }
 
 # MCP server
-# Pinned exactly, matching proxybroker-rs: rmcp's macro and transport surface moves across
-# releases. proxybroker already pins `=2.2.0`, so a project depending on both crates is held
-# to 2.2.0 regardless — a looser range here would buy nobody freedom, only a second copy.
-# Relax in both repos together or not at all.
+# Pinned exactly: rmcp's macro and transport surface moves across releases.
+#
+# Held at 2.x: rmcp 3 implements MCP 2026-07-28, which drops sessions (SEP-2567), so it serves
+# every request of an HTTP client that negotiates that version statelessly. zendriver-mcp gives
+# each HTTP session its own browser, so moving to rmcp 3 first needs a decision on where a
+# browser's state lives for such clients. The advisories open against 2.2 (RUSTSEC-2026-0457 and
+# RUSTSEC-2026-0462) are in rmcp's client (OAuth and the Streamable HTTP client), which only the
+# tests use.
+#
 # rmcp-macros dropped: 2.x ships the macros behind rmcp's own `macros` feature, and no crate
 # ever depended on it directly.
 rmcp        = { version = "=2.2.0", default-features = false }
