@@ -48,7 +48,7 @@ properties:
       - "null"
     additionalProperties: true
   proxy:
-    description: "Route the browser through an upstream proxy\n(`scheme://[user:pass@]host:port`). Userinfo is auto-split into proxy\nauth credentials and answered via the `Fetch.authRequired` handshake\n(requires the `interception` feature — without it the credentials are\nsimply not auto-wired). A URL that doesn't parse fails the call, and\nno browser starts. See `BrowserBuilder::proxy`."
+    description: "Route the browser through an upstream proxy\n(`scheme://[user:pass@]host:port`). Userinfo is auto-split into proxy\nauth credentials and answered via the `Fetch.authRequired` handshake\n(requires the `interception` feature — without it the credentials are\nsimply not auto-wired). A URL that doesn't parse fails the call before\na browser starts; an empty string means no proxy. See\n`BrowserBuilder::proxy`."
     type:
       - string
       - "null"

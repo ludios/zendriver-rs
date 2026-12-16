@@ -133,7 +133,9 @@ pub enum ZendriverError {
 
     /// Page navigation failed (DNS, connection refused, page crashed, etc.),
     /// or the tab's events ended while a navigation or load wait waited (the
-    /// tab closed, or its socket died or was shut or replaced).
+    /// tab closed, or its socket died or was shut or replaced). Also a proxy
+    /// URL that doesn't parse, from `BrowserBuilder::launch` / `connect` and
+    /// `BrowserContextBuilder::build`.
     #[error("navigation failed: {0}")]
     Navigation(String),
 

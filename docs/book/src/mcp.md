@@ -149,8 +149,9 @@ present in the schema but only takes effect when the `geo` feature is enabled.
 - `proxy: string` — route the browser through an upstream proxy
   (`scheme://[user:pass@]host:port`); userinfo is auto-split into proxy-auth
   credentials, which every tab answers the proxy's `Fetch.authRequired`
-  challenge with (requires the default `interception` feature). Always
-  present in the schema.
+  challenge with (requires the default `interception` feature). A URL that
+  doesn't parse fails the call before a browser starts; an empty string
+  means no proxy. Always present in the schema.
 - `geo_auto: bool` — auto-derive the language (`locale` + `languages`) and
   the timezone from the exit IP via a proxied probe to `ip-api.com` (mirrors
   `proxy` above), instead of naming a country explicitly via `geo_country`.

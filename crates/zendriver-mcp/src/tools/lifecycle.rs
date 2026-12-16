@@ -78,8 +78,9 @@ pub struct OpenInput {
     /// (`scheme://[user:pass@]host:port`). Userinfo is auto-split into proxy
     /// auth credentials and answered via the `Fetch.authRequired` handshake
     /// (requires the `interception` feature — without it the credentials are
-    /// simply not auto-wired). A URL that doesn't parse fails the call, and
-    /// no browser starts. See `BrowserBuilder::proxy`.
+    /// simply not auto-wired). A URL that doesn't parse fails the call before
+    /// a browser starts; an empty string means no proxy. See
+    /// `BrowserBuilder::proxy`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proxy: Option<String>,
     /// Auto-derive `locale`/`languages`/`timezone` from the exit IP via a
@@ -257,8 +258,15 @@ pub async fn open(
             .map_err(|e| ErrorData::invalid_params(format!("invalid persona JSON: {e}"), None))?;
         builder = builder.persona(persona);
     }
-    if let Some(proxy) = &input.proxy {
-        builder = builder.proxy(proxy.clone());
+    // An empty `proxy` means none: some clients send "" for every optional
+    // string that they leave out.
+    let proxy = input
+        .proxy
+        .as_deref()
+        .map(str::trim)
+        .filter(|p| !p.is_empty());
+    if let Some(proxy) = proxy {
+        builder = builder.proxy(proxy);
     }
     #[cfg(feature = "geo")]
     {
@@ -266,15 +274,10 @@ pub async fn open(
             builder = match &input.geo_endpoint {
                 Some(endpoint) => {
                     let mut resolver = zendriver::IpApiResolver::new().endpoint(endpoint.clone());
-                    if let Some(proxy) = &input.proxy {
-                        match split_proxy_for_geo(proxy) {
-                            Some((server, creds)) => {
-                                resolver = resolver.with_proxy(Some(server), creds);
-                            }
-                            None => tracing::warn!(
-                                "geo_endpoint: failed to parse `proxy` for mirroring; probing the custom endpoint directly from the host"
-                            ),
-                        }
+                    // A `proxy` that doesn't parse fails the launch before the
+                    // probe would run (see `split_proxy_for_geo`).
+                    if let Some((server, creds)) = proxy.and_then(split_proxy_for_geo) {
+                        resolver = resolver.with_proxy(Some(server), creds);
                     }
                     builder.geo_resolver(resolver)
                 }
