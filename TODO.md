@@ -2,7 +2,7 @@
 
 Bugs from the 2026-10-31 AI review ([ai-code-reviews/](ai-code-reviews/README.md)) and from running the library against real sites ([R](<ai-code-reviews/Project testing on ludios.org and sites.md>)), turned into work items.
 
-**Order:** P0 → P1 → P2. The sections outside P0–P2 have no set place in this order.
+**Order:** [TODO.top.md](TODO.top.md) first: it ranks what an agent that uses the MCP server needs most, and names the items here that it shares. Then P0 → P1 → P2. The sections outside P0–P2 have no set place in this order.
 
 **Rule:** every fix lands with a test that fails before the fix. Some of those tests exist already: a test named `known_bug_*` is `#[ignore]`d with its TODO item in the reason, and the fix deletes the `#[ignore]` and the prefix. A stealth fix deletes its row from `KNOWN_DISAGREEMENTS` in `zendriver-testkit`'s `probe.rs` or `KNOWN_BUGS` in `stealth_conformance.rs` (the test fails until it does). If a behaviour depends on Chrome, test it against real Chrome, not the mock CDP. About a fifth of the review findings are only "likely". When a test can't reproduce one, close it as not-a-bug rather than fixing blind.
 
