@@ -1,21 +1,28 @@
 # TODO.top: what an agent that uses the MCP server needs first
 
-These items come before P0 of [TODO.md](TODO.md). They rank what goes wrong for a model that drives `zendriver-mcp`, as measured on 2026-12-20 by driving the server over stdio the way an agent does.
+This file ranks the work on `zendriver-mcp` as a model meets it, from driving the server over stdio the way an agent does on 2026-12-20. It doesn't rank that work against the security and shutdown items of P0 in [TODO.md](TODO.md): the two lists can be worked on side by side.
 
-**How it was measured:** `zendriver-mcp` built from `7bbb892146d3` with the default features, Chrome 159.0.8154.112, headless, profile `auto`. The sites were Hacker News, GitHub, Wikipedia, Reddit, YouTube, Booking and Amazon, plus a local page with a dialog button, a `target="_blank"` link, a `<select>`, an open shadow root, a same-site iframe and a cross-site iframe. The client and the scenarios are in `../zd-agent-eval/` (beside the repository, not in git): `mcp.py` is a small stdio client, `list.py` measures `tools/list`, `s1.py`–`s6.py` are the scenarios, and `www/` is the local page (serve it with `python3 -m http.server 8765` in that directory).
+**How it was measured:** `zendriver-mcp` built from `7bbb892146d3` with the default features, Chrome 159.0.8154.112, headless, profile `auto`, every tool argument at its default unless an item says otherwise. The client and the scenarios are in `../zd-agent-eval/`, beside the repository's main checkout and outside git (so a `git clone --shared` lacks them): `mcp.py` is a small stdio client, `list.py` measures `tools/list`, `s1.py`–`s6.py` are the scenarios, and `www/` is the local page, served with `python3 -m http.server 8765` in that directory and opened as `http://127.0.0.1:8765/index.html`. Sizes are the length of the JSON text of a reply, in thousands of characters.
 
-**Rules:** as in TODO.md. Every fix lands with a test that fails before the fix, against real Chrome where the behaviour depends on Chrome. An item that is also in TODO.md names it there: the fix ticks the TODO.md item and deletes the item here. Before proposing a new public API or a new tool, survey how the other projects name and implement it and show the comparison with the question (see `ai-notes/What the user wants.md`). An item marked **Decision** needs the user's answer before its code.
+**Rules:**
+- As in TODO.md, every fix lands with a test that fails before the fix, against real Chrome where the behaviour depends on Chrome.
+- An item that shares work with TODO.md names the item there. The fix deletes from TODO.md what it closed (a whole item, or only the part that it closed), and replaces the item's body here with `Done in <commit>`, so that the numbers that other items refer to stay.
+- Before proposing a new public API or a new tool, survey how the other projects name and implement it, and show the comparison with the question (see `ai-notes/What the user wants.md`). Names in this file, such as `target`, are placeholders until then.
+- An item marked **Decision** needs the user's answer before its code.
 
-**The order** is 1 → 6. Within a number, the letters are independent of each other unless an item says otherwise.
+**The order** is 1 → 6. The next section says which items depend on which.
 
 ## Working on this from several sessions
 
-- **Claim an item before starting it:** append `(taken YYYY-MM-DD)` to its title, and commit that one line by itself.
-- **These touch the same files, so don't run them side by side:**
-  - 1a changes how every tool reports a failure. Land it before any other item that edits `crates/zendriver-mcp/src/tools/`.
-  - 5a rewrites the selector input of 14 tools, and 5b builds on it. Both regenerate most schema snapshots. So does any item that changes a tool's input or output (1b, 2, 4b, 4c, 4e): two of those at once will conflict in `crates/zendriver-mcp/tests/snapshots/`.
-  - 3 and 6 both change how `browser.rs` sets up a new target.
-- **These are library-only and independent of each other:** 4a (`query/selectors.rs`), 4b (`element/actions.rs`), 4d (`input/`), 5d (`query/`), and the library half of 2 (`tab.rs`, `expect/dialog.rs`).
+- **Claim an item before starting it:** append `(taken YYYY-MM-DD by SESSION)` to its title, where SESSION is the first 8 characters of your session file's name, and commit that one line by itself. Remove the claim if you stop without finishing.
+- **Order within the MCP crate:**
+  - 1a changes how every tool reports a failure. Land it before anything else that edits `crates/zendriver-mcp/src/errors.rs` or `src/tools/`: that includes the message in 4a and the MCP parts of 3, 4b, 4c, 4e and 4f.
+  - 5a comes before 5b. Both change `Selector`, which 16 tools take, and 5b changes `ActionOutput`.
+  - A schema snapshot is one file for each input or output type, so two items conflict there only when they change the same type (`Selector`, `ActionOutput`, `ElementState`).
+- **Order within the library:**
+  - 4a comes before 5d: both rewrite the text selectors in `crates/zendriver/src/query/selectors.rs`.
+  - 3 and 6 both change how `browser.rs` sets up a new target. So does 2, if its subscription goes into that setup.
+- **Independent of everything else:** the setter fix of 4b (`element/actions.rs`) and 4d (`input/keyboard.rs`).
 
 ---
 
@@ -23,84 +30,108 @@ These items come before P0 of [TODO.md](TODO.md). They rank what goes wrong for 
 
 ### 1a. Report a tool's failure as a result with `isError: true`
 
-- **Seen:** a missing element, a timeout, a JavaScript exception and "browser not open" each come back as a JSON-RPC error with code `-32600`, e.g. `{"code": -32600, "message": "No element matched ...", "data": {"suggested_next": "browser_html"}}`. An argument that doesn't deserialize comes back as a result with `isError: true` (`failed to deserialize parameters: unknown field ...`). The MCP specification wants the first kind in the result too, so that the model reads the failure and corrects itself; a JSON-RPC error is for an unknown tool or a malformed request. Clients differ in what they show a model of a JSON-RPC error, and most drop its `data`, where `suggested_next` is.
-- **Fix candidate:** convert in one place. rmcp 2.2.0 already does it for a tool that returns `Result<T, E>` where `E` converts to a result's content and isn't `ErrorData`: it sets `is_error` (`impl IntoCallToolResult for Result<T, E>` in rmcp's `handler/server/tool.rs`). So the tools can return `McpServerError`, once that implements `IntoContents`. Put the hint in the message text, where every client shows it.
-- **Simplification that comes with it:** `find.rs` recognises "not found" by reading `suggested_next == "browser_html"` and the words "No element matched" out of an already-built `ErrorData` (`is_not_found`). With a typed error up to the boundary, it matches on `ZendriverError::ElementNotFound`, and `data.suggested_next` can go.
-- **Also in TODO.md:** "Suggested next step hints" (under MCP).
-- **Test** `mcp`: `browser_click` on a missing selector returns a result whose `isError` is true and whose text names the selector. `unit`: the mapping.
+- **Seen:** a missing element, a timeout, a JavaScript exception and "browser not open" each come back as a JSON-RPC error with code `-32600`, e.g. `{"code": -32600, "message": "No element matched ...", "data": {"suggested_next": "browser_html"}}`. Only an argument that doesn't deserialize comes back as a result with `isError: true` (`failed to deserialize parameters: unknown field ...`), because rmcp's router converts that one case. The MCP specification wants a failure that arises inside a tool (bad input values included) in the result, so that the model can read it and correct itself; a JSON-RPC error is for an unknown tool, a malformed request or a server fault. Clients differ in how much of a JSON-RPC error they show a model.
+- **Scope:** two kinds of sites build the errors.
+  - `map_error` in `errors.rs`, for `McpServerError` and the library's errors.
+  - 44 direct `ErrorData::invalid_params` / `invalid_request` / `internal_error` calls in 16 files under `src/tools/` and in `selectors.rs`: an unknown key name, an unknown ARIA role, `selector` with `frame_id`, the timeout of `browser_expect_await`. These are the errors that a model corrects most easily, so they belong in the result too.
+- **Fix candidate:** rmcp 2.2.0 sets `is_error` for a tool that returns `Result<T, E>` where `E` converts to a result's content and isn't `ErrorData` (`impl IntoCallToolResult for Result<T, E>` in rmcp's `handler/server/tool.rs`). So the tools can return `McpServerError`, once that implements `IntoContents` and has a variant for invalid input.
+- **Simplification that comes with it:** `is_not_found` exists twice, in `tools/find.rs` and in `tools/reads.rs`. Each recognises "not found" by reading `suggested_next == "browser_html"` and the words "No element matched" out of an already-built `ErrorData`; `browser_find` and `browser_element_state` depend on it for `found: false` and `exists: false`. With a typed error up to the boundary, both match on `ZendriverError::ElementNotFound`, and `data.suggested_next` can go. The message texts already carry each hint.
+- **Shares with TODO.md:** "Suggested next step hints" (under MCP); and the section "Decided, not yet implemented", which replaces the `browser_html` hint of `NotActionable`.
+- **Test** `mcp`: a missing selector, an unknown key name and an `expect_await` timeout each return a result whose `isError` is true and whose text says what was wrong; `browser_find` and `browser_element_state` on a missing element still answer `found: false` and `exists: false`; an unknown tool is still a JSON-RPC error.
 
 ### 1b. Give `browser_html` and every `return_snapshot` a size limit
 
-- **Seen:** `browser_html` is the only tool that shows the page's structure, and nearly every error message advises calling it. Its trimmed output against the page's visible text (`document.body.innerText`):
+- **Seen:** `browser_html` is the only view of a whole page besides a screenshot, and the messages for a missing element, a timeout and an element that isn't actionable advise calling it. Its output with `trim: true` (the default), against the page's visible text (`document.body.innerText`):
 
-  | Page | `browser_html`, trimmed | Visible text |
+  | Page | `browser_html` | Visible text |
   |---|---:|---:|
-  | github.com/rust-lang/rust | 280 KB | 3.6 KB |
-  | A Wikipedia article | 744 KB | 27.7 KB |
-  | YouTube search results | 982 KB | 9.8 KB |
-  | reddit.com/r/rust | 750 KB | 16.6 KB |
-  | Hacker News front page | 35 KB | not measured |
+  | `https://github.com/rust-lang/rust` | 280 KB | 3.6 KB |
+  | `https://en.wikipedia.org/wiki/Chromium_(web_browser)` | 744 KB | 27.7 KB |
+  | `https://www.youtube.com/results?search_query=rust+async` | 982 KB | 9.8 KB |
+  | `https://www.reddit.com/r/rust/` | 750 KB | 16.6 KB |
+  | `https://news.ycombinator.com/` | 35 KB | not measured |
 
-- **Fix candidate:** a default limit, a marker at the cut that says how many bytes were left out and how to get them (`max_bytes`, or a `selector`), the same for `return_snapshot` on the action and navigation tools. First measure what the bytes are on those four pages (attributes, inline SVG, JSON in `<script type="application/json">`, hidden subtrees), then decide what `trim` removes. This is a stopgap until 5b.
-- **Related, seen on Reddit and Booking:** while a page navigates, `browser_html` fails with `TypeError: Cannot read properties of null (reading 'outerHTML')`, because `document.documentElement` is null for a moment. `Frame::content` (`crates/zendriver/src/frame/mod.rs`) should wait for the element or report that the document isn't ready, in words that an agent can act on.
-- **Simplification:** `snapshot_now` exists three times (`tools/common.rs`, `tools/navigation.rs`, `tools/actions.rs`). One copy, with the limit.
-- **Also in TODO.md:** "Page HTML has no size limit".
-- **Test** `mcp`: a page larger than the limit returns the marker.
+- **Fix candidate:** a default limit on the returned text, and a marker at the cut that says how many characters were left out and how to get them (a larger limit, or a `selector`). The same for `return_snapshot` on the action tools, the navigation tools, `browser_scroll` and `browser_mouse`. This is a stopgap until 5b.
+  - Say whether the limit bounds only the reply or also what is read from Chrome: today the whole `outerHTML` crosses CDP before Rust trims it.
+  - `trim: false` is documented as byte-exact. Decide what it does at the limit (an error that names the size, rather than a marker inside markup that a program will parse).
+  - Before deciding what `trim` removes beyond `<script>` and `<style>`, measure what the returned characters are on the four large pages (attributes, inline SVG, hidden subtrees).
+- **The same read fails during a navigation.** On Reddit and Booking, `browser_html` right after `browser_goto` failed with `TypeError: Cannot read properties of null (reading 'outerHTML')`: `document.documentElement` is null for a moment. Four places evaluate `document.documentElement.outerHTML`: `Frame::content` (`crates/zendriver/src/frame/mod.rs`), `snapshot_now` in `tools/actions.rs`, `snapshot_now` in `tools/navigation.rs`, and `page_snapshot` in `tools/common.rs` (which `browser_scroll` and `browser_mouse` use). One helper should serve the three in MCP, with the limit, and wait for the element or say that the document isn't ready. When the optional snapshot of an action fails, the result must still say that the action happened.
+- **Shares with TODO.md:** "Page HTML has no size limit"; and `html_trim` deleting what follows a custom element whose name starts with `script` or `style` (under "Smaller MCP bugs"), which distorts the sizes above.
+- **Test** `mcp`: on a page larger than the limit, the reply is within the limit, is valid text (a cut inside a multi-byte character would not be), and its marker gives the omitted count; one such test for each output shape.
 
 ---
 
-## 2. A JavaScript dialog must not hang the session
+## 2. A JavaScript dialog must not hang the tab's calls
 
-- **Seen:** `browser_click` on a button whose handler calls `alert()` returned after 180 s with ``CDP call `Input.dispatchMouseEvent` did not complete within 180s``. After that, `browser_evaluate` and `browser_find` each took 180 s and failed on `Page.createIsolatedWorld`, and `browser_html` took 180 s and failed on `Page.getFrameTree`. `browser_status` answered at once. None of the errors mentions a dialog, and no tool can answer a dialog that is already open: `browser_expect_register` with `kind: dialog` only catches one that opens after it. The session is lost until `browser_close`. TODO.md mentions this only in passing ("a dialog can freeze the session", under the lock item).
-- **Research first:** which CDP commands does Chrome answer while a dialog is open? The three above didn't. The ones that the browser process handles should (`Page.handleJavaScriptDialog` must). Read `content/browser/devtools/protocol/page_handler.cc` and the dialog tests under `third_party/blink/web_tests/inspector-protocol/`, then confirm with raw CDP. The answer decides which library calls can fail fast.
-- **Fix candidate, library:** each `Tab` follows `Page.javascriptDialogOpened` / `Page.javascriptDialogClosed` from its setup on, and knows whether a dialog is open. A call that needs the renderer then fails at once with an error that carries the dialog's type and message. A call that is under way when the dialog opens (the click that caused it) returns as soon as the dialog opens.
-- **Fix candidate, MCP:** every result says when a dialog is open, and one tool answers it (accept or dismiss, with the text for a prompt).
-- **Decision:** what a tab does with a dialog that nothing expected: leave it open and fail fast, dismiss it, or accept it. Playwright dismisses a dialog that has no listener. Survey the others before asking.
-- **Test** `chrome`: a new fixture page with buttons for `alert`, `confirm`, `prompt` and a `beforeunload` handler; the click returns, and the next call fails fast or succeeds, per the decision. `mcp`: the same through the tools.
+- **Seen:** `browser_click` on a button whose handler calls `alert()` returned after 180 s with ``CDP call `Input.dispatchMouseEvent` did not complete within 180s``. After that, `browser_evaluate` and `browser_find` each took 180 s and failed on `Page.createIsolatedWorld`, and `browser_html` took 180 s and failed on `Page.getFrameTree`. `browser_status` answered at once. The errors don't mention a dialog, and a tool for answering a dialog that is already open doesn't exist: `browser_expect_register` with `kind: dialog` only catches one that opens after it. A reviewer found that `browser_tab_close` still closes such a tab (Chrome 159 accepts `Target.closeTarget` while an alert is open), which is the only way out short of `browser_close`.
+- **The event is `Page.javascriptDialogOpening`** (and `Page.javascriptDialogClosed`). `crates/zendriver/src/expect/dialog.rs` subscribes to the right name. The name `Page.javascriptDialogOpened`, which Chrome doesn't have, is still written in the rustdoc of `Tab::expect_dialog` (`tab.rs`), in `ExpectKind::Dialog` (`tools/expect.rs`, and so in schema snapshots) and in `docs/book/src/expect.md`. Correct those with this item.
+- **Research first:** which CDP commands does Chrome answer while a dialog is open? The three above weren't answered. Those that the browser process handles should be (`Page.handleJavaScriptDialog` must be). Read `content/browser/devtools/protocol/page_handler.cc` and the dialog tests under `third_party/blink/web_tests/inspector-protocol/`, then confirm with raw CDP. The answer decides which library calls can fail fast.
+- **Fix candidate, library:** each `Tab` follows the two events from its setup on and knows whether a dialog is open. A call that needs the renderer then fails at once with an error that carries the dialog's type and message. The state needs a home outside `expect/`, which is behind the `expect` feature.
+  - A call that is under way when the dialog opens (the click that caused it) should end when the dialog opens. Say what it reports. Don't end it by dropping its future: a dialog on `mousedown` would leave the button held (`input/mouse.rs` sets `buttons_held` before it awaits Chrome, and documents this).
+  - One owner answers each dialog. `expect_dialog` with an action already answers the dialog that it matched, and without an action it promises to leave the dialog open; a default policy and an answering tool must not race it.
+- **Fix candidate, MCP:** a result says when a dialog is open, and one tool answers it (accept or dismiss, with the text for a prompt). That tool and `browser_status` must not wait behind the call that the dialog blocks (see 5e). Related older bug, found by a reviewer: `browser_expect_register` with `dialog_action: accept` and without `dialog_prompt_text` submits an empty string, though its docs promise the prompt's default value.
+- **Decision:** what a tab does with a dialog that nothing expected: leave it open and fail fast, dismiss it, or accept it. Survey first, `beforeunload` included; Playwright dismisses a dialog when a listener isn't registered.
+- **Shares with TODO.md:** under "Load tracking, left open", the `readyState` probe that blocks while a dialog is open; and "One lock serialises most tool calls".
+- **Test** `chrome`: a new fixture page with buttons for `alert`, `confirm` and `prompt`, and a `beforeunload` handler that a navigation triggers. Check that each dialog opened, that the click returned, that the answer reached the page (the value of `confirm` and of `prompt`), and that calls work again afterwards. `mcp`: the same through the tools, also with `wait_for_navigation` and `return_snapshot` on the click, and in a build without `expect`.
 
 ---
 
 ## 3. A `target="_blank"` link must open a tab that the agent can use
 
 - **Seen:** `browser_click` on such a link returns `{"ok": true}`, and `browser_tab_list` still shows one tab. A tab opened with `window.open(url)` does appear in the list.
-- **Also in TODO.md:** "A `target="_blank"` link opens a dead tab" (under P0, "Broken outright"), which has the full analysis and the fix candidate. The test is `known_bug_a_target_blank_link_opens_a_tab` in `crates/zendriver/tests/tab_registry.rs`.
-- **Research first:** when the setup commands are sent before `Runtime.runIfWaitingForDebugger` without awaiting each answer, does Chrome still run them before the page's first script? TODO.md records that a reviewer saw the first script run after a setup command that Chrome refused.
-- **MCP part:** once the tab works, the click's result must say that a tab opened and give its id (see 5b). **Decision:** whether that tab becomes the current one.
+- **Shares with TODO.md:** "A `target="_blank"` link opens a dead tab" (under P0, "Broken outright"), which has the full analysis and the fix candidate. The test is `known_bug_a_target_blank_link_opens_a_tab` in `crates/zendriver/tests/tab_registry.rs`.
+- **Research and decision first:** when the setup commands are sent before `Runtime.runIfWaitingForDebugger` without awaiting each answer, does Chrome still run them before the page's first script? TODO.md records that a reviewer saw the first script run after a setup command that Chrome refused. So the fix has to say what a required observer's failure means then, with a test for that case; the existing test only checks that the tab reaches its page.
+- **MCP part:**
+  - The click's result should say that a tab opened and give its id (see 5b). Attribute the tab by its opener, since another tab can open in the same interval, and a tab can register after the click has returned.
+  - `wait_for_navigation: true` waits for the opener's main frame, which doesn't navigate here, so that click would time out. Say what it does when the click opens a tab.
+  - **Decision:** whether the new tab becomes the current one.
 
 ---
 
 ## 4. Finding and filling must tell the truth
 
-### 4a. `text_exact` must return the innermost match
+### 4a. `text_exact` must not pick a wrapper of the element that holds the text
 
-- **Seen:** on `news.ycombinator.com/?p=2`, `browser_find_all` with `text_exact: "login"` returns a `<td>` (117 px wide), then a `<span>`, then the `<a>` (32 px wide, at the right edge of the cell). `browser_click` takes the first, clicks the middle of the cell, returns `{"ok": true}`, and the page doesn't navigate. With `wait_for_navigation: true` the same click fails after 30 s with advice to retry with a larger `timeout_ms`.
-- **Also in TODO.md:** "Text selectors pick the wrong element" (prefer the deepest rendered match; don't match `<title>`, `<script>`, `<style>`). The fixture is `/table-link`.
-- **Also fix the message:** when the click was sent and no navigation followed within `navigation_timeout_ms`, say that, instead of advising a larger timeout.
+- **Seen:** on `https://news.ycombinator.com/?p=2`, `browser_find_all` with `text_exact: "login"` returns a `<td>` (117 px wide), then a `<span>`, then the `<a>` (32 px wide, at the right edge of the cell). `browser_click` takes the first, clicks the middle of the cell, returns `{"ok": true}`, and the page doesn't navigate. With `wait_for_navigation: true` the same click fails after 30 s with advice to retry with a larger `timeout_ms`.
+- **Shares with TODO.md:** "Text selectors pick the wrong element" (prefer the deepest rendered match; don't match `<title>`, `<script>`, `<style>`). The fixture is `/table-link`.
+- **Say in the fix:**
+  - what a query for several results keeps (`browser_find_all` above returns all three);
+  - whether MCP's predicate mode follows (`tag` or `attrs` with `text_exact` goes through `text_equals` in `tools/find.rs`, another path);
+  - that a hidden descendant must not displace a rendered ancestor. A reviewer found that the substring selector already has this fault: it narrows to the descendant before `visible_only` filters, and both are lost.
+- **The message, in MCP (after 1a):** `browser_click` and `browser_press` share `await_navigation`. When its wait runs out, the input has already been sent, and the generic text advises a larger `timeout_ms` (the field is `navigation_timeout_ms`). Say that the click or key press was sent and that the wait for a navigation ran out, so that the agent doesn't repeat an Enter that submitted a form.
 
-### 4b. `<select>`: `set_value` fails, and no tool chooses an option
+### 4b. `<select>`: `set_value` fails, and a tool for choosing an option is missing
 
-- **Seen:** `browser_set_value` on a `<select>` fails with `TypeError: Illegal invocation`, and the value stays. An agent has to fall back on `browser_evaluate`.
-- **Also in TODO.md:** "`set_value` / `clear` throw on `<select>` and non-input elements". The `/controls` fixture has a `<select id="fruit">`.
-- **Beyond TODO.md:** an agent wants to choose an option by its label as well as by its value. Survey first (Playwright has `selectOption`).
+- **Seen:** `browser_set_value` on a `<select>` fails with `TypeError: Illegal invocation`, and the value stays. An agent has to fall back on `browser_evaluate`, or on clicks and keys.
+- **Library part, shares with TODO.md:** "`set_value` / `clear` throw on `<select>` and non-input elements". The `/controls` fixture has `<select id="fruit">`. A reviewer found that the right setter given a value that isn't among the options sets the value to the empty string without throwing, after which the helper fires `input` and `change` and reports success: say what an absent option does, and test that it leaves the selection alone.
+- **MCP part, separate, with a survey first:** choosing an option by its label as well as by its value (Playwright has `selectOption`). It needs answers for duplicate labels and `multiple`.
 
 ### 4c. `browser_type` reports success on an element that can't take text
 
-- **Seen:** `browser_type` with `css: "body > center"` returns `{"ok": true}`.
-- **Also in TODO.md:** "`browser_type` reports success on elements you can't type into".
+- **Seen:** `browser_type` with `css: "body > center"` and `text: "x"`, on Hacker News, returns `{"ok": true}`.
+- **Where it goes wrong, found by a reviewer:** `Element::focus` returns `Ok` when `FOCUS_JS` reports that the focus didn't move (`crates/zendriver/src/element/actions.rs`), and the keys then go to the tab. So the text can land in whatever field had the focus before.
+- **Fix candidate:** one check, before any side effect, that the element is focused and editable (a read-only input is focusable too). `type_text`, `type_text_fast`, `type_keys` with a text step, and MCP's `clear_first` all need it; a key press that isn't text (a shortcut on a button) must keep working.
+- **Shares with TODO.md:** "`browser_type` reports success on elements you can't type into".
+- **Test** `mcp`: with an input focused, `browser_type` on a plain `<div>` and on a read-only input each fail, and the input's value is unchanged.
 
 ### 4d. Typing an emoji fails midway
 
 - **Seen:** `browser_type` with `Ada 👩‍💻` fails with `CDP RPC error [-32602] Invalid 'text' parameter`, and leaves `Ada ` in the field.
-- **Also in TODO.md:** "Grapheme clusters longer than 4 UTF-16 units fail".
+- **Shares with TODO.md:** "Grapheme clusters longer than 4 UTF-16 units fail". A reviewer saw Chrome 159 accept 3 units and refuse 4 (`🇯🇵`, `👍🏽`), so the limit is one lower than that title says.
+- **Where:** `cluster_events` in `crates/zendriver/src/input/keyboard.rs`, which realistic typing, fast typing and `KeySequence::text` all call. Test the field's value through `browser_type` and through `browser_key_sequence`.
 
 ### 4e. `browser_element_state` reports neither `value` nor `checked`
 
-- **Seen:** after clicking a checkbox, the state of that checkbox has `attrs`, `text`, the two HTML fields, the boxes, `visible` and `enabled`, and nothing that says whether it is checked. The same goes for the text in an input and the chosen option of a `<select>`. `in_viewport` is still "always `None` in v0".
-- **Test** `mcp`, on `/controls`.
+- **Seen:** after clicking a checkbox, its state has `attrs`, `text`, the two HTML fields, the two boxes, `visible` and `enabled`, and doesn't say whether it is checked. The same goes for the text in an input and the chosen option of a `<select>`.
+- **Fix candidate:** `value` and `checked` read from the element's live properties, not from its attributes, and `checked: false` written out.
+- **Shares with TODO.md:** the section "Decided, not yet implemented" already decides how `in_viewport` gets filled (`Element::is_in_viewport()`); it is absent from every reply today. Don't design it again here.
+- **Test** `mcp`: `/controls` lacks a checkbox and a text input; add them, or extend the checkbox page in `tests/integration_actions.rs`.
 
 ### 4f. `timeout_ms` doesn't bound the wait for actionability
 
-- **Seen:** `browser_click` on a covered button with `timeout_ms: 2000` failed after 5 s. The selector's `timeout_ms` bounds only the search; `click_with` then waits with its own default. One number should bound the whole call, or the schema should say what each bounds.
+- **Seen:** `browser_click` on a covered button with `timeout_ms: 2000` failed after 5 s. The selector's `timeout_ms` bounds only the search; click, hover, tap and focus then wait for actionability with a fixed budget of their own, and click and press have `navigation_timeout_ms` besides.
+- **Fix candidate:** say in the schema which phase each number bounds, or let one number bound search and actionability together, for the whole family of action tools. Don't enforce a deadline by dropping the future of an input that is under way (see 2).
+- **Shares with TODO.md:** "`check_stable` waits on `requestAnimationFrame` with no timeout" (in a tab that isn't rendering, one check can outlast any budget); and "Decided, not yet implemented", which changes `wait_actionable` and `NotActionable`.
 
 ---
 
@@ -108,65 +139,85 @@ These items come before P0 of [TODO.md](TODO.md). They rank what goes wrong for 
 
 ### 5a. Slim the tool schemas. This hides nothing.
 
-- **Seen:** `tools/list` is 265 KB for 74 tools (TODO.md's "about 215 KB" is the October figure): 144 KB of input schemas, 84 KB of output schemas, 30 KB of descriptions.
-  - 14 tools each carry the flattened selector, about 3.6 KB a time, about 50 KB together.
+- **Seen:** `tools/list` is 265 KB for 74 tools: 144 KB of input schemas, 84 KB of output schemas, 30 KB of descriptions. TODO.md's "about 215 KB" is the figure of October.
+  - 16 tools carry the selector: 14 flatten it into their input (3.5 KB each), and `browser_html` and `browser_screenshot` take it as a nested `selector` (4.2 KB each). Together 57.5 KB.
   - `browser_open`'s input schema is 9 KB, of which the description of `geo_auto` is 1.6 KB.
-  - The schema text is the rustdoc, so a model reads "[`AttrOp::Has`]", "mapped to [`zendriver::MouseButton`]" and "in v0".
-  - Most of the output-schema bytes are a few types repeated: the rule list in each of the five `browser_intercept_*` tools (4.2–5.2 KB each), `browser_monitor_read` (7.6 KB), `browser_cookies_get` (5 KB). The 45 small ones (such as `{ok: true}`) total 15 KB.
-  - The server introduces itself as `{"name": "rmcp", "version": "2.2.0"}` and sends no `instructions`, because `impl rmcp::ServerHandler for ZendriverServer {}` in `server.rs` leaves `get_info` to the default.
-- **Fix candidate:** one `target` in place of the selector's fields; descriptions written for the model, apart from the rustdoc; `get_info` with the server's own name, version and a short `instructions` text (the usual loop, and which tool shows the page). Find out which clients pass output schemas to the model before deciding whether to keep them.
-- **Decision:** the grammar of `target` (survey Playwright's selector strings and what the other browser MCP servers take), and whether the old fields stay for a while.
-- **Also in TODO.md:** "Tool list is about 215 KB", with its test: a size budget asserted beside the schema snapshots.
+  - Field descriptions are the rustdoc of the Rust types, so a model reads "[`AttrOp::Has`]", "mapped to [`zendriver::MouseButton`]" and "in v0". (The tools' own descriptions are written by hand in `server.rs`.)
+  - The 13 output schemas over 2 KB total 53 KB: the five `browser_intercept_*` tools repeat the rule list (22 KB together), then `browser_monitor_read` (7.6 KB), `browser_set_stealth_profile` (5.5 KB), `browser_cookies_get` (5.1 KB). The 45 output schemas under 600 characters, such as that of `{ok: true}`, total 15 KB.
+  - The server introduces itself as `{"name": "rmcp", "version": "2.2.0"}` and doesn't send `instructions`: `#[tool_handler]` generates `get_info` from rmcp's own build environment unless it is given `name`, `version` and `instructions` arguments.
+- **Fix candidates, smallest first:**
+  - Pass `name` and `instructions` to `#[tool_handler(router = ...)]` in `server.rs`. The instructions say what the usual loop is and which tool shows the page.
+  - Write the field descriptions for the model, apart from the rustdoc, and measure what that saves with the input shape unchanged.
+  - One field (`target` here) in place of the selector's fields, in all 16 tools. This breaks existing callers; see `SEMVER.md`.
+  - Output schemas: a client may validate `structuredContent` against them even when it doesn't show them to a model, so shorten their descriptions and share repeated types before considering their removal.
+- **Decision:** the name and grammar of that one field (survey Playwright's selector strings and what the other browser MCP servers take), and whether the old fields stay beside it for a while.
+- **Shares with TODO.md:** "Tool list is about 215 KB", with its test: a size budget asserted on the real `tools/list` reply.
 
 ### 5b. A compact snapshot with element refs, and action results that say what changed
 
-This is the remodel. The MCP server mirrors the Rust API one tool per method, and so it lacks a model of the page made for a reader that pays per token.
+This is the remodel. The tools follow the shape of the Rust API, and the server lacks a view of the page made for a reader that pays for each token.
 
 - **Seen:**
-  - The page reaches the agent only as HTML (1b), or as a screenshot.
-  - `browser_html` leaves out shadow roots and iframes. That Reddit page has 611 elements with an open shadow root.
-  - Every action answers `{"ok": true}`: nothing about a changed URL, a new tab or a dialog. The agent finds out with more calls, or doesn't (3, 4a).
-  - Each action finds its element again from a selector that the agent wrote by reading HTML.
-- **Fix candidate:** a snapshot tool that returns the page as an indented tree of roles and names, with a short ref for each element that can be acted on, across shadow roots and frames. `target` (5a) takes a ref. Each action's result carries what changed: the URL and title if they changed, a tab that opened, an open dialog, and the new snapshot or its difference.
-- **Decision:** build the snapshot from Chrome's accessibility tree (`Accessibility.getFullAXTree`), or from a script in the isolated world as Playwright's aria snapshot does. `role()` already uses `Accessibility.queryAXTree` (`crates/zendriver/src/query/selectors.rs`), so the comment at the top of `tools/snapshot.rs` that zendriver has no AX API is out of date. The comparison report is in `ai-code-reviews/survey-of-other-projects-2026-11-07.md` (main checkout only).
-- **Research first, for the accessibility tree:** what `getFullAXTree` costs on the four large pages of 1b; whether the page can observe that the tree was built; and how it behaves in a tab that isn't rendering (`queryAXTree` answers only after the next render: see `AX_QUERY_BUDGET`).
-- **Depends on:** 5a for `target`, 2 and 3 for the dialog and the new tab in a result.
+  - A whole page reaches the agent only as HTML (1b) or as a screenshot. `browser_find_all`, `browser_get_links` and `browser_element_state` return parts of it.
+  - `browser_html` leaves out the content of shadow roots, and of iframes' documents (a registered frame's document can be read with `frame_id`, one call each). That Reddit page has 611 elements with an open shadow root.
+  - `browser_click`, `browser_type` and `browser_press` answer `{"ok": true}`, plus the page's HTML when asked with `return_snapshot`. They don't say whether the URL changed, a tab opened or a dialog opened. The agent finds out with more calls, or doesn't (3, 4a).
+- **Fix candidate:** a snapshot tool that returns the page as an indented tree of roles and names, with a short ref for each element that can be acted on, including those in shadow roots and frames. The field of 5a takes a ref. Each action's result carries compact facts about what changed (the URL and title if they changed, a tab that opened, an open dialog). Keep the tree itself opt-in or within a budget, so that the most frequent calls stay small.
+- **Say in the design:**
+  - what a ref belongs to (session, tab, frame, document) and when it expires. An expired ref must fail as stale and must not be resolved again by a selector and an index, as `element/refresh.rs` does for handles;
+  - which changes belong to an action. `browser_click` releases the session lock during its navigation wait, so a comparison of before and after can pick up another call's changes.
+- **Decision:** build the snapshot from Chrome's accessibility tree (`Accessibility.getFullAXTree`), or from a script in the isolated world as Playwright's aria snapshot does. `role()` already queries the tree with `Accessibility.queryAXTree` (`crates/zendriver/src/query/selectors.rs`), so the comment at the top of `tools/snapshot.rs`, which says that zendriver lacks an AX API, is out of date. The comparison report is `ai-code-reviews/survey-of-other-projects-2026-11-07.md` (in the main checkout only).
+- **Research first, for the accessibility tree:** what `getFullAXTree` costs on the four large pages of 1b; whether the page can observe that the tree was built; and whether it answers in a tab that isn't rendering (`queryAXTree` doesn't until the next render, hence `AX_QUERY_BUDGET`).
+- **Depends on:** 5a for the field; 2 and 3 for the dialog and the new tab in a result; 6 for refs inside cross-site iframes (or scope the first version to the frames that the server lists).
 
 ### 5c. Put the tools in groups, and leave some groups off by default
 
-- **Measured:** with a core of 30 tools (open, navigate, find, click, type, tabs, frames, evaluate), the core's input schemas and descriptions are 84 KB and the other 44 tools' are 92 KB. So grouping removes about half, and 5a removes about as much from the core by itself. Do 5a first.
-- **The stronger reason is safety.** An agent reads pages that it can't trust, and a page can carry instructions. These tools give such instructions more reach: `browser_upload` (reads local files), `browser_cookies_persist`, `browser_set_download_path` and `save_to` (write to paths on the host), `browser_request` (sends requests with the browser's cookies), `browser_install_chrome` (downloads a binary), `browser_evaluate_main` (runs in the page's own world).
-- **Unmeasured:** whether a model chooses better among fewer tools. The list has near-duplicates (`browser_evaluate` / `browser_evaluate_main`, `browser_type` / `browser_set_value`, `browser_find` / `browser_element_state`, `browser_click` / `browser_tap` / `browser_mouse`). The eval sets in `crates/zendriver-mcp/tests/evaluations/` and `tests/evals/` could compare the two lists.
-- **Costs:** an agent can't discover a tool that is off, so a person restarts the server with a flag; and it is one more thing to keep, with no code removed.
-- **Decision:** which groups are on by default (the WAF solvers and interception are what this server has and Playwright's doesn't), the flag's name (survey: Playwright's MCP server has `--caps`), and new wording for CLAUDE.md's coverage rule: "reachable through a tool in some group".
+- **Measured:** counting input schemas and descriptions only (176 KB of the 265 KB), a core of 30 tools is 84 KB and the other 44 tools are 92 KB. Of the core's 84 KB, 43.5 KB is the selector in 12 tools, which 5a shrinks. So do 5a first, and measure again.
+  - The core that was measured: `browser_open`, `_close`, `_status`, `_goto`, `_back`, `_forward`, `_reload`, `_wait_for_load`, `_wait_for_url`, `_wait_for_idle`, `_html`, `_screenshot`, `_find`, `_find_all`, `_element_state`, `_click`, `_hover`, `_type`, `_press`, `_set_value`, `_clear`, `_scroll`, `_upload`, `_evaluate`, `_tab_list`, `_tab_new`, `_tab_switch`, `_tab_close`, `_frame_list`, `_get_links`.
+- **The stronger reason is safety.** An agent reads pages that it can't trust, and a page can carry instructions. These give such instructions more reach:
+  - reading local files: `browser_upload`, `browser_cookies_persist` when it loads, `tracker_blocklist` of `browser_open`;
+  - writing to a path on the host: `save_path` of `browser_screenshot`, `browser_pdf` and `browser_save_mhtml`; `save_to` of `browser_expect_register`; `browser_cookies_persist`; `browser_set_download_path`;
+  - `browser_request` (sends requests with the browser's cookies), `browser_install_chrome` (downloads a binary), `browser_evaluate_main` (runs in the page's own world), and `proxy` and `preferences` of `browser_open`.
+
+  Some of these are options of tools that belong in any core (a screenshot), so a group has to switch off an option where it is used, not only whole tools.
+- **Not measured:** whether a model chooses better among fewer tools. The list has near-duplicates (`browser_evaluate` / `browser_evaluate_main`, `browser_type` / `browser_set_value`, `browser_find` / `browser_element_state`, `browser_click` / `browser_tap` / `browser_mouse`). The eval sets in `crates/zendriver-mcp/tests/evaluations/` and `crates/zendriver-mcp/tests/evals/` could compare two lists, with tasks that don't name the tool to use.
+- **Costs:** an agent can't discover a tool that is off, so a person restarts the server with a flag; and the grouping is one more thing to keep, while the code stays the same size.
+- **Fix candidate:** rmcp 2.2.0's `ToolRouter::disable_route` removes a tool from the list and refuses a call to it, so one configuration at the shared router serves both. Stdio and HTTP build their handlers apart (`transport/http.rs`); `plugins/zendriver/.mcp.json`, the coverage ledger and the published tool counts change with the default.
+- **Decision:** which groups are on by default (the WAF solvers are what sets this server apart), the flag's name (survey: Playwright's MCP server has `--caps`), and new wording for CLAUDE.md's coverage rule: "reachable through a tool in some group".
 - **Merges to consider with it:** `browser_evaluate` and `browser_evaluate_main`; back, forward and reload; the five `browser_intercept_*` tools.
+- **Test** `mcp`, over both transports: a tool of a group that is off is absent from `tools/list`, and a direct call to it is refused.
 
 ### 5d. `css` and `text` selectors don't enter shadow roots, and `role` does
 
 - **Seen:** a button in an open shadow root isn't found by `css: "#shadowbtn"` or by `text: "Shadow button"`, and is found and clicked by `role: "button", role_name: "Shadow button"`.
-- **Why:** `css` and `text` run as script in the isolated world, and `role` asks the accessibility tree, which includes closed roots too. An agent can't predict which selector reaches what.
-- **Fix candidate:** one rule for all three. Survey first: Playwright's `css` and `text` enter open roots.
-- **Test** `chrome`: a new fixture with an open and a closed root.
+- **Why:** `css` and `text` search with `querySelectorAll` and XPath, which stop at a shadow root, and `role` asks the accessibility tree, which includes closed roots too. An agent can't predict which selector reaches what.
+- **Fix candidate:** `css` and `text` enter open roots, as Playwright's do (survey first). Keep what `role` reaches today: `crates/zendriver/tests/role_selector.rs` tests its reach into closed roots. Say what `css` and `text` do at a closed root. `text_exact` is an XPath (`text_exact_xpath`), so this replaces the code that 4a changes: do 4a first, and define the innermost match across a shadow boundary.
+- **Test** `chrome`: a new fixture with an open and a closed root, for `css`, `text`, `text_exact` and `role`, from a tab and from an element.
 
 ### 5e. One lock for the whole session
 
-- **Also in TODO.md:** "One lock serialises most tool calls". Each tool holds `state.lock()` across its CDP calls, so one slow call holds up `browser_status`. Item 2 removes the worst case; per-tab queues remove the rest.
+- **Shares with TODO.md:** "One lock serialises most tool calls". Most tools hold `state.lock()` across their CDP calls (the waits listed there release it), so one slow call holds up `browser_status`, which itself asks Chrome for the URL and the title under the lock.
+- **Fix candidate:** hold the lock only to read or change the session's state; serve `browser_status` from what the server already tracks; queue calls for each tab where their order matters. Item 2 needs the dialog tool and the status outside any such queue.
+- **Test** `mcp`: `browser_status` during a pending find on the same tab; a shutdown during a pending call.
 
 ---
 
 ## 6. Cross-site iframes must be listed and usable
 
-- **Seen:** the local page embeds the same file twice, once from `127.0.0.1` and once from `localhost` (another site, so an out-of-process iframe). `browser_frame_list` shows the main frame and the same-site iframe only. So an agent can neither see nor act in a cross-site iframe: a payment form, a consent dialog, an embedded sign-in, a challenge widget.
-- **Also in TODO.md:** "OOPIF fixes" (under P1, "Frames and elements"), and stage 2 of "One socket for every target" (under "Transport and input"). The model is decided there: a `Frame` for each out-of-process iframe, bound to that iframe's session, with elements bound to it.
-- **Test** `chrome`, on `/iframe-cross-site`: the frame is in `tab.frames()` with its URL, and a click inside it works. `mcp`: the same with `frame_id`.
+- **Seen:** `http://127.0.0.1:8765/index.html` embeds `/frame.html` twice, once from `127.0.0.1` and once from `localhost` (another site, so presumably an out-of-process iframe; its target wasn't inspected). `browser_frame_list` shows the main frame and the same-site iframe only. A selector with `frame_id` and `browser_html` with `frame_id` both need a listed frame, so the content of a cross-site iframe (a payment form, a consent dialog, an embedded sign-in, a challenge widget) is out of reach of everything but a screenshot and clicks by coordinates.
+- **Shares with TODO.md:** the first two sub-items of "OOPIF fixes" (under P1, "Frames and elements"): keep the frame's entry when the iframe becomes remote, and bind elements to the iframe's session. That item's other sub-items stay open. Stage 2 of "One socket for every target" (under "Transport and input") has the decided model.
+- **Test** `chrome`, on `/iframe-cross-site`: the frame is in `tab.frames()` with its URL and parent, and a click inside it has its effect on the page. Then navigate the child from same-site to cross-site and back, remove it, and check the list at each step; `frame/lifecycle.rs` removes an entry on every `Page.frameDetached`, whatever the reason, and `frame/oopif.rs` skips a nested remote frame whose parent was never registered. `mcp`: the same with `frame_id`.
 
 ---
 
 ## Unranked
 
-- **`browser_goto` returns on a challenge page.** On Reddit and Booking it returned after 0.3 s with a JavaScript challenge page (title `Reddit`, an empty body). The real page had replaced it a few seconds later, so the default profile passed both. The load wait did what it says, but the agent's next call sees a blank page, or the error of 1b. Research: how the other tools end a navigation wait on such a page (FlareSolverr polls for a title or a selector). 5b softens this, since the result would show an empty page.
-- **Amazon** answered a search URL with its "Something went wrong" page once and with `/checkpoint/continue` once. Not investigated; the machine's IP address may be the cause.
+- **`browser_goto` returns on a challenge page.**
+  - Reddit (`/r/rust/`): returned after 0.2–0.3 s with the title `Reddit`, and `document.body` was null. Six seconds later the tab was at the same path with `?solution=...&js_challenge=1...` and showed the subreddit.
+  - Booking (`/`): returned after 0.3–0.4 s with the title `booking.com` and an empty body. Six seconds later the tab was at `/?chal_t=...` and showed the site.
 
-## What doesn't need remodeling
+  So the default profile got past both, and the load wait ended where it says it does. But the agent's next call sees a blank page, or the error of 1b. Research: how the other tools end a navigation wait on such a page (FlareSolverr polls for a title or a selector). A result that shows an empty page (5b) would let the agent wait by itself.
+- **Amazon** answered `/s?k=usb+c+cable` with its "Sorry! Something went wrong!" page once and with a redirect to `/checkpoint/continue` once. Not investigated; the machine's IP address may be the cause.
 
-`Tab`, `Element` and the find builder keep their shape: they need the fixes of 2, 4 and 5d. The frame model is already decided (6). The remodel is the MCP surface (5a–5c).
+## What keeps its shape
+
+`Tab`, `Element` and the find builder: they need the fixes of 2, 4 and 5d. The frame model is already decided (6). The remodel is the MCP surface (5a–5c).
