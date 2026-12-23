@@ -409,6 +409,7 @@ pub struct TargetInfo {
 #[allow(clippy::panic, clippy::unwrap_used)]
 mod tests {
     use super::*;
+    use crate::error::TransportError;
     use crate::testing::MockConnection;
     use serde_json::json;
     use std::sync::Arc;
@@ -482,18 +483,27 @@ mod tests {
 
     const RELEASE: &str = "Runtime.runIfWaitingForDebugger";
 
-    /// A connection with an [`Applies`], to which Chrome has attached the
-    /// paused page `T` in the session `S`. The page was opened by another
-    /// one, which it can reach if `can_access_opener`.
-    async fn attached(can_access_opener: bool) -> (MockConnection, Connection, Arc<Applies>) {
-        let observer = Arc::new(Applies::default());
-        let (mock, conn) = MockConnection::pair_with_observers(vec![observer.clone()]);
+    /// A connection with `observer`, to which Chrome has attached the paused
+    /// page `T` in the session `S`. The page was opened by another one, which
+    /// it can reach if `can_access_opener`.
+    async fn attached_to(
+        observer: Arc<dyn TargetObserver>,
+        can_access_opener: bool,
+    ) -> (MockConnection, Connection) {
+        let (mock, conn) = MockConnection::pair_with_observers(vec![observer]);
         let target = json!({
             "targetId": "T", "type": "page", "url": "", "attached": true,
             "openerId": "O", "canAccessOpener": can_access_opener,
         });
         let params = json!({ "sessionId": "S", "targetInfo": target, "waitingForDebugger": true });
         mock.emit_event("Target.attachedToTarget", params).await;
+        (mock, conn)
+    }
+
+    /// [`attached_to`] with an [`Applies`].
+    async fn attached(can_access_opener: bool) -> (MockConnection, Connection, Arc<Applies>) {
+        let observer = Arc::new(Applies::default());
+        let (mock, conn) = attached_to(observer.clone(), can_access_opener).await;
         (mock, conn, observer)
     }
 
@@ -635,6 +645,42 @@ mod tests {
         assert_eq!(next(&mut mock).await, None);
         assert_eq!(observer.ended(), [("S".to_owned(), None)]);
         conn.shutdown();
+    }
+
+    /// Fails with the error of a session that isn't the target's.
+    struct LostAnotherSession;
+
+    #[async_trait::async_trait]
+    impl TargetObserver for LostAnotherSession {
+        async fn on_target_attached(&self, _: PausedSession<'_>) -> Result<(), ObserverError> {
+            Err(CallError::Transport(TransportError::SessionDetached).into())
+        }
+
+        fn name(&self) -> &'static str {
+            "lost another session"
+        }
+    }
+
+    /// An observer that fails because another session has ended fails the
+    /// setup like any other: the page is still there.
+    #[tokio::test]
+    async fn the_end_of_another_session_fails_the_setup() {
+        let (mut mock, conn) = attached_to(Arc::new(LostAnotherSession), true).await;
+        expect(&mut mock, "Target.closeTarget").await;
+        expect(&mut mock, RELEASE).await;
+        conn.shutdown();
+    }
+
+    /// The end of the connection isn't a failure of the setups that it ends.
+    #[tokio::test]
+    async fn a_setup_that_the_end_of_the_connection_ends_isnt_reported() {
+        for can_access_opener in [false, true] {
+            let (mut mock, conn, observer) = attached(can_access_opener).await;
+            expect(&mut mock, "First").await;
+            conn.shutdown();
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            assert_eq!(observer.ended(), [], "{can_access_opener}");
+        }
     }
 
     /// A page that closes before it has answered everything is nothing to

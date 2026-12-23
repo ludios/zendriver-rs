@@ -803,15 +803,23 @@ async fn handle_target_attached(
         };
     }
 
+    // The error alone doesn't tell: an observer may return one that is about
+    // another session, or another connection.
+    let session_ended = || {
+        connection.upgrade().is_none_or(|inner| {
+            let routes = routes::lock(&inner.routes);
+            routes.end(Some(session_id), generation).is_some()
+        })
+    };
     let outcome = match &setup {
         Ok(()) => Ok(()),
         // An ordinary end, with nothing left to detach or close: the page
         // removed the iframe, say, or the tab was closed, or the connection
-        // ended. (An observer may return the error of another connection.)
+        // ended.
         Err(SetupFailure {
             error: ObserverError::Call(CallError::Transport(error)),
             ..
-        }) if observed || matches!(error, TransportError::SessionDetached) => {
+        }) if session_ended() => {
             debug!(%session_id, %error, "the target went away during its setup");
             return;
         }
