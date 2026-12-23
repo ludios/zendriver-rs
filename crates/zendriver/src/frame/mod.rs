@@ -27,7 +27,7 @@ use tokio::sync::RwLock;
 use zendriver_transport::SessionHandle;
 
 use crate::error::{Result, ZendriverError};
-use crate::isolated_world::retry_once_on_stale_context;
+use crate::isolated_world::{is_stale_context, retry_once_on_stale_context};
 use crate::load_tracker::next_stop;
 use crate::tab::{Tab, TabInner};
 
@@ -486,11 +486,13 @@ impl Frame {
     pub async fn content(&self) -> Result<String> {
         let deadline = tokio::time::Instant::now() + ROOT_ELEMENT_WITHIN;
         loop {
-            let html: Option<String> = self
-                .evaluate("document.documentElement?.outerHTML ?? null")
-                .await?;
-            if let Some(html) = html {
-                return Ok(html);
+            let read = self.evaluate("document.documentElement?.outerHTML ?? null");
+            match read.await {
+                Ok(Some(html)) => return Ok(html),
+                Ok(None) => {}
+                // The document was replaced again.
+                Err(e) if is_stale_context(&e) => {}
+                Err(e) => return Err(e),
             }
             if tokio::time::Instant::now() >= deadline {
                 return Err(ZendriverError::Navigation(format!(
@@ -901,6 +903,32 @@ mod tests {
         conn.shutdown();
     }
 
+    /// A redirect can destroy the context of [`Frame::content`] more often
+    /// than [`Frame::evaluate`] retries. `content` goes on, within its time.
+    #[tokio::test]
+    async fn content_outlasts_repeated_stale_contexts() {
+        let (mut mock, conn) = MockConnection::pair();
+        let sess = SessionHandle::new(conn.clone(), "S1");
+        let frame = frame_on(sess, "FRAME_E");
+        let fut = tokio::spawn(async move { frame.content().await });
+        for context in 1..=2 {
+            let id_world = next_cmd(&mut mock, "Page.createIsolatedWorld").await;
+            mock.reply(id_world, json!({ "executionContextId": context }))
+                .await;
+            let id_eval = next_cmd(&mut mock, "Runtime.evaluate").await;
+            mock.reply_err(id_eval, -32000, "Cannot find context with specified id")
+                .await;
+        }
+        let id_world = next_cmd(&mut mock, "Page.createIsolatedWorld").await;
+        mock.reply(id_world, json!({ "executionContextId": 3 }))
+            .await;
+        let id_eval = next_cmd(&mut mock, "Runtime.evaluate").await;
+        let html = json!({ "result": { "value": "<html></html>", "type": "string" } });
+        mock.reply(id_eval, html).await;
+        assert_eq!(fut.await.unwrap().unwrap(), "<html></html>");
+        conn.shutdown();
+    }
+
     /// The retry is bounded at one. A context that is stale again on the
     /// second attempt surfaces the error instead of looping.
     #[tokio::test]
@@ -1045,7 +1073,7 @@ mod tests {
         }
 
         let err = fut.await.unwrap().unwrap_err();
-        assert!(crate::isolated_world::is_stale_context(&err), "{err:?}");
+        assert!(is_stale_context(&err), "{err:?}");
         assert_ne!(groups[0], groups[1]);
         conn.shutdown();
     }
