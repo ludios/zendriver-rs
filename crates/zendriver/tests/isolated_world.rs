@@ -11,6 +11,7 @@ use std::convert::Infallible;
 use std::time::Duration;
 
 use serde_json::{Value, json};
+use tokio::sync::Notify;
 use zendriver::{Browser, Frame, Tab, ZendriverError};
 use zendriver_testkit::axum::Router;
 use zendriver_testkit::axum::body::Body;
@@ -27,8 +28,8 @@ use zendriver_testkit::{
 /// test that uses this checks that one did.
 const IFRAMES: usize = 12;
 
-/// How long `/late-body` sends nothing after the headers.
-const LATE_BODY_AFTER: Duration = Duration::from_millis(500);
+/// Has `/late-body` send its body.
+static SEND_LATE_BODY: Notify = Notify::const_new();
 
 /// A page script that wraps the DOM methods and getters that element
 /// queries and actions use, so that each call of one from this page's main
@@ -78,7 +79,7 @@ const HOOKS_JS: &str = r#"<script>
 /// The response of `/late-body`.
 fn late_body() -> Html<Body> {
     Html(Body::from_stream(futures::stream::once(async {
-        tokio::time::sleep(LATE_BODY_AFTER).await;
+        SEND_LATE_BODY.notified().await;
         Ok::<_, Infallible>("<h1>Late</h1>")
     })))
 }
@@ -98,9 +99,9 @@ fn late_body() -> Html<Body> {
 ///   shadow root, and whose page-defined `focus()` and `value` forward to
 ///   that input. Its shadow root doesn't delegate focus, so the native
 ///   `focus()` leaves the element unfocused.
-/// - `/late-body`: a page whose HTML, a `<h1>Late</h1>`, comes
-///   [`LATE_BODY_AFTER`] after its headers. Chrome shows the new document
-///   once it has the headers, so until then the document is empty.
+/// - `/late-body`: a page whose HTML, a `<h1>Late</h1>`, comes only once
+///   [`SEND_LATE_BODY`] is notified. Chrome shows the new document when it
+///   has the headers, so until then the document is empty.
 async fn server() -> FixtureServer {
     let iframes = r#"<iframe src="/frame-child"></iframe>"#.repeat(IFRAMES);
     let many_frames = format!(
@@ -307,12 +308,20 @@ async fn content_waits_for_the_root_element() {
     // The document must be empty now, or this test guards nothing.
     let empty: bool = tab.evaluate("!document.documentElement").await.unwrap();
     assert!(empty, "the new document already has a root element");
-    let html = frame.content().await.unwrap();
+    let send_body = async {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        SEND_LATE_BODY.notify_one();
+    };
+    let (html, ()) = tokio::join!(frame.content(), send_body);
+    let html = html.unwrap();
     assert!(html.contains("<html"), "{html}");
 
     eval(&tab, "document.documentElement.remove()").await;
     let error = frame.content().await.unwrap_err();
-    assert!(error.to_string().contains("no root element"), "{error}");
+    assert!(
+        error.to_string().contains("doesn't have a root element"),
+        "{error}"
+    );
     browser.close().await;
 }
 

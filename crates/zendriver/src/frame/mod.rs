@@ -464,12 +464,13 @@ impl Frame {
     /// iframe this is the iframe's *own* HTML, not the parent page's.
     ///
     /// A navigation replaces the document with one that is empty until the
-    /// new page's HTML begins to arrive. This waits up to 5 s for that.
+    /// new page's HTML begins to arrive. This waits up to 5 s for that, but
+    /// not for the rest of the HTML: [`Frame::wait_for_load`] does.
     ///
     /// # Errors
     ///
     /// Those of [`Frame::evaluate`], and [`ZendriverError::Navigation`] when
-    /// the document still has no root element after the wait.
+    /// the document still doesn't have a root element after the wait.
     ///
     /// # Examples
     ///
@@ -493,7 +494,7 @@ impl Frame {
             }
             if tokio::time::Instant::now() >= deadline {
                 return Err(ZendriverError::Navigation(format!(
-                    "the document of frame {} still has no root element after {ROOT_ELEMENT_WITHIN:?}",
+                    "the document of frame {} still doesn't have a root element after {ROOT_ELEMENT_WITHIN:?}",
                     self.id()
                 )));
             }
