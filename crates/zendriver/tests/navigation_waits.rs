@@ -23,6 +23,8 @@ use std::time::{Duration, Instant};
 use serde_json::json;
 
 use zendriver::{Browser, Key, SpecialKey, Tab, ZendriverError};
+use zendriver_testkit::axum::Router;
+use zendriver_testkit::axum::routing::get;
 use zendriver_testkit::{
     FixtureServer, SITE_A, TestBrowser, assert_eventually, assert_not_before, eval,
     launch_for_test, load, wait_loaded,
@@ -302,6 +304,33 @@ async fn back_within_a_document_or_from_the_bfcache_then_wait_for_load() {
     tab.back().await.expect("back");
     tab.wait_for_load().await.expect("wait_for_load");
     assert_loaded_now(&tab, &first, "back from the bfcache").await;
+    browser.close().await;
+}
+
+/// While the page that a link leads to waits for its site, Chrome doesn't
+/// answer commands that need the page. `goto` gets the tab out of there.
+#[tokio::test]
+async fn goto_leaves_a_page_whose_navigation_waits_for_its_site() {
+    let silent = get(std::future::pending::<&'static str>);
+    let server = FixtureServer::start_with(Router::new().route("/silent", silent)).await;
+    let browser = launch().await;
+    let tab = browser.main_tab();
+    load(&tab, &server.url(SITE_A, "/plain")).await;
+    eval(&tab, "void (location.href = '/silent')").await;
+    assert_eventually(Duration::from_secs(10), "a request to the site", || async {
+        !server.requests_to("/silent").is_empty()
+    })
+    .await;
+
+    let url = server.url(SITE_A, "/slow-load");
+    let since = slow_requests(&server);
+    tokio::time::timeout(Duration::from_secs(20), tab.goto(&url))
+        .await
+        .expect("goto waits for the earlier navigation")
+        .expect("goto");
+    tab.wait_for_load().await.expect("wait_for_load");
+    let returned = Instant::now();
+    assert_waited_for(&server, &tab, &url, since, returned, "goto + wait_for_load").await;
     browser.close().await;
 }
 

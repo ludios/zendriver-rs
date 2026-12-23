@@ -11,7 +11,7 @@ Three kinds of tab, by `Target.attachedToTarget` (always with `waitingForDebugge
 Other facts:
 
 - The attach event comes before the reply to the input event that opened the tab: 180 of 180 clicks, 100 of 100 taps, 100 of 100 Enter presses. That is why `PopupExpectation::opened` needs no wait.
-- `Runtime.evaluate` in a new tab isn't answered while its first navigation waits for the site. So reading `document.readyState` can't mistake the blank document for the page.
+- While a navigation of the main frame waits for the site's response, in any tab, Chrome doesn't answer the commands that the page's process handles (`Runtime.evaluate`, `DOM.*`, `Page.enable`): `RenderFrameDevToolsAgentHost` calls `SuspendSendingMessagesToAgent` until the navigation commits. The browser process still answers its own (`Page.navigate`, `Page.captureScreenshot`, `Target.*`). So reading `document.readyState` in a new tab can't mistake the blank document for the page, and `Tab::goto` mustn't wait for `Page.enable`.
 - `window.open('')` followed by `w.location = url` is two loads: `about:blank` starts and stops loading first.
 - A tab in which a download starts stops loading after 1 to 45 ms, and closes 10 to 25 ms after that. `<a download target=_blank>` doesn't open a tab.
 - Prerendering stays off with flat sessions from the browser's session (`HasSessionsWithoutTabTargetSupport`), by Chromium's source.

@@ -1196,11 +1196,21 @@ impl Tab {
     /// # Ok(()) }
     /// ```
     pub async fn goto(&self, url: impl AsRef<str>) -> Result<()> {
-        // Enable Page domain so we get the main frame's loading events.
-        self.call("Page.enable", json!({})).await?;
-        let res = self
-            .navigate_main_frame("Page.navigate", json!({ "url": url.as_ref() }))
-            .await?;
+        // For the main frame's loading events, in case the tab is so new that
+        // the domain isn't on yet. The command goes out before the navigation,
+        // but nothing waits for the answer: while an earlier navigation waits
+        // for its site, Chrome doesn't answer commands that the page's process
+        // handles, and this one navigates away from there.
+        let enable = async {
+            let _ = self.call("Page.enable", json!({})).await;
+            std::future::pending().await
+        };
+        let params = json!({ "url": url.as_ref() });
+        let res = tokio::select! {
+            biased;
+            res = enable => res,
+            res = self.navigate_main_frame("Page.navigate", params) => res?,
+        };
         let frame_id = res.get("frameId").and_then(|v| v.as_str());
         if frame_id.is_some_and(|id| id != self.target_id()) {
             // The wait follows the frame whose id is the target id, which is
