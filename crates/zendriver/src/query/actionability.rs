@@ -146,6 +146,103 @@ pub(crate) enum Within {
     Viewport,
 }
 
+/// The function behind [`check_visible`], which says what counts as visible:
+/// `function(el, inViewport)`, where `inViewport` is whether the element must
+/// be [`Within::Viewport`].
+pub(crate) const VISIBLE_JS: &str = r#"
+function(el, inViewport) {
+    if (!el || !el.isConnected) return false;
+
+    // Platform primitive: handles `display: none`, `content-visibility`,
+    // `visibility: hidden`/`collapse` and `opacity: 0` on the element OR any
+    // ancestor — none of which the hand-rolled predecessor caught, since it
+    // only ever read the element's own computed style, and its layout probe
+    // reported a false negative for `position: fixed`.
+    // `contentVisibilityAuto` only after scrolling: before it, a
+    // `content-visibility: auto` section below the fold is skipped
+    // and would read as hidden.
+    if (!el.checkVisibility({
+        opacityProperty: true,
+        visibilityProperty: true,
+        contentVisibilityAuto: inViewport
+    })) return false;
+
+    const rect = el.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return false;
+
+    if (inViewport) {
+        // On-screen test: the bbox must overlap the viewport by at least a
+        // sliver. `getBoundingClientRect` is already viewport-relative, so
+        // the box it must be compared against is the LAYOUT viewport. Two
+        // things about reading that box are load-bearing:
+        //
+        // 1. It must never come from `window.inner*`, which a script
+        //    can redefine, while `scroll_into_view` moves the element
+        //    with Chrome's real viewport. Comparing a real-geometry
+        //    scroll against a smaller, fabricated `innerHeight` (994
+        //    against a real 1080, measured) leaves every element landing
+        //    in the band between them permanently "not visible", which
+        //    broke `focus` — and with it `type_text` / `press` /
+        //    `type_keys` — on any below-the-fold field.
+        //
+        // 2. WHICH element reports the layout viewport depends on the
+        //    rendering mode, and reading the wrong one fails silently.
+        //    Standards mode: `documentElement`. Quirks (`BackCompat`):
+        //    `documentElement.client*` reports the document's CONTENT box
+        //    and `body.client*` reports the viewport. Measured on a 6000px
+        //    doctype-less page: `documentElement.clientHeight` 6024,
+        //    `body.clientHeight` 1080. Reading `documentElement`
+        //    unconditionally therefore compares the bbox against the whole
+        //    document on any page without a doctype — a no-op that fails
+        //    open, on exactly the sloppy legacy pages most likely to be
+        //    carrying a honeypot.
+        const box = document.compatMode === 'BackCompat'
+            ? document.body
+            : document.documentElement;
+        // The `BackCompat` arm can be null: a document whose `<body>` was
+        // removed still renders elements appended to `documentElement`, and
+        // still answers `isConnected` for them (reproduced against Chrome).
+        // The fallback is `visualViewport` rather than `window.inner*`
+        // because it is the other unspoofed source, and it reads the real
+        // 1080 in both modes. It is the VISUAL viewport, which diverges
+        // from the layout viewport under pinch-zoom or an on-screen
+        // keyboard — neither reachable through this crate's emulation
+        // surface, and neither triggerable by page script.
+        const vw = box ? box.clientWidth : window.visualViewport.width;
+        const vh = box ? box.clientHeight : window.visualViewport.height;
+        if (rect.right <= 0 || rect.bottom <= 0 || rect.left >= vw || rect.top >= vh) {
+            return false;
+        }
+    }
+
+    // Effective opacity: `checkVisibility` rejects only an exact `opacity: 0`,
+    // so a near-zero honeypot (`opacity: 0.001`) sails through it. Multiply the
+    // ancestor chain the way the compositor does and reject anything below 1%.
+    // The threshold is deliberately not `> 0`: exact-zero is the case honeypots
+    // avoid precisely because it is the one everyone already checks. 1% sits well
+    // below anything a real UI renders at rest and well above the honeypot range.
+    // Done last — `getComputedStyle` per ancestor is the priciest step here.
+    // Opacity is in [0, 1], so the running product only ever decreases and
+    // cannot climb back over the threshold: once it is under, stop walking.
+    // The walk follows the flat tree, as rendering does: a slotted
+    // element's parent is its slot, and a shadow root's is its host.
+    // A `display: contents` node (every slot, by default) has no box,
+    // so its opacity doesn't apply. Page script can't see a closed
+    // shadow root's slots (`assignedSlot` is null), so the walk skips
+    // that tree's wrappers and goes straight to the host.
+    let effective = 1;
+    for (let node = el; node;
+         node = node.assignedSlot || node.parentElement || node.getRootNode().host) {
+        const computed = getComputedStyle(node);
+        const own = parseFloat(computed.opacity);
+        if (computed.display !== 'contents' && Number.isFinite(own)) effective *= own;
+        if (effective < 0.01) return false;
+    }
+
+    return true;
+}
+"#;
+
 /// `true` iff the element is rendered, and placed `within` the viewport
 /// when asked. An element is visible when all of the following hold:
 ///
@@ -184,104 +281,12 @@ pub(crate) enum Within {
 ///
 /// Live callers: the `visible_only` filter in `FindBuilder`/`FindAllBuilder`
 /// (`query::mod`) and `Element::is_visible`, with [`Within::Anywhere`]; the
-/// actionability gate ([`wait_actionable`]), with [`Within::Viewport`].
+/// actionability gate ([`wait_actionable`]), with [`Within::Viewport`]. Text
+/// queries run [`VISIBLE_JS`] in a script of their own, in `query::predicate`.
 pub(crate) async fn check_visible(el: &Element, within: Within) -> Result<bool> {
-    let js = r#"
-        function(el, inViewport) {
-            if (!el || !el.isConnected) return false;
-
-            // Platform primitive: handles `display: none`, `content-visibility`,
-            // `visibility: hidden`/`collapse` and `opacity: 0` on the element OR any
-            // ancestor — none of which the hand-rolled predecessor caught, since it
-            // only ever read the element's own computed style, and its layout probe
-            // reported a false negative for `position: fixed`.
-            // `contentVisibilityAuto` only after scrolling: before it, a
-            // `content-visibility: auto` section below the fold is skipped
-            // and would read as hidden.
-            if (!el.checkVisibility({
-                opacityProperty: true,
-                visibilityProperty: true,
-                contentVisibilityAuto: inViewport
-            })) return false;
-
-            const rect = el.getBoundingClientRect();
-            if (rect.width <= 0 || rect.height <= 0) return false;
-
-            if (inViewport) {
-                // On-screen test: the bbox must overlap the viewport by at least a
-                // sliver. `getBoundingClientRect` is already viewport-relative, so
-                // the box it must be compared against is the LAYOUT viewport. Two
-                // things about reading that box are load-bearing:
-                //
-                // 1. It must never come from `window.inner*`, which a script
-                //    can redefine, while `scroll_into_view` moves the element
-                //    with Chrome's real viewport. Comparing a real-geometry
-                //    scroll against a smaller, fabricated `innerHeight` (994
-                //    against a real 1080, measured) leaves every element landing
-                //    in the band between them permanently "not visible", which
-                //    broke `focus` — and with it `type_text` / `press` /
-                //    `type_keys` — on any below-the-fold field.
-                //
-                // 2. WHICH element reports the layout viewport depends on the
-                //    rendering mode, and reading the wrong one fails silently.
-                //    Standards mode: `documentElement`. Quirks (`BackCompat`):
-                //    `documentElement.client*` reports the document's CONTENT box
-                //    and `body.client*` reports the viewport. Measured on a 6000px
-                //    doctype-less page: `documentElement.clientHeight` 6024,
-                //    `body.clientHeight` 1080. Reading `documentElement`
-                //    unconditionally therefore compares the bbox against the whole
-                //    document on any page without a doctype — a no-op that fails
-                //    open, on exactly the sloppy legacy pages most likely to be
-                //    carrying a honeypot.
-                const box = document.compatMode === 'BackCompat'
-                    ? document.body
-                    : document.documentElement;
-                // The `BackCompat` arm can be null: a document whose `<body>` was
-                // removed still renders elements appended to `documentElement`, and
-                // still answers `isConnected` for them (reproduced against Chrome).
-                // The fallback is `visualViewport` rather than `window.inner*`
-                // because it is the other unspoofed source, and it reads the real
-                // 1080 in both modes. It is the VISUAL viewport, which diverges
-                // from the layout viewport under pinch-zoom or an on-screen
-                // keyboard — neither reachable through this crate's emulation
-                // surface, and neither triggerable by page script.
-                const vw = box ? box.clientWidth : window.visualViewport.width;
-                const vh = box ? box.clientHeight : window.visualViewport.height;
-                if (rect.right <= 0 || rect.bottom <= 0 || rect.left >= vw || rect.top >= vh) {
-                    return false;
-                }
-            }
-
-            // Effective opacity: `checkVisibility` rejects only an exact `opacity: 0`,
-            // so a near-zero honeypot (`opacity: 0.001`) sails through it. Multiply the
-            // ancestor chain the way the compositor does and reject anything below 1%.
-            // The threshold is deliberately not `> 0`: exact-zero is the case honeypots
-            // avoid precisely because it is the one everyone already checks. 1% sits well
-            // below anything a real UI renders at rest and well above the honeypot range.
-            // Done last — `getComputedStyle` per ancestor is the priciest step here.
-            // Opacity is in [0, 1], so the running product only ever decreases and
-            // cannot climb back over the threshold: once it is under, stop walking.
-            // The walk follows the flat tree, as rendering does: a slotted
-            // element's parent is its slot, and a shadow root's is its host.
-            // A `display: contents` node (every slot, by default) has no box,
-            // so its opacity doesn't apply. Page script can't see a closed
-            // shadow root's slots (`assignedSlot` is null), so the walk skips
-            // that tree's wrappers and goes straight to the host.
-            let effective = 1;
-            for (let node = el; node;
-                 node = node.assignedSlot || node.parentElement || node.getRootNode().host) {
-                const computed = getComputedStyle(node);
-                const own = parseFloat(computed.opacity);
-                if (computed.display !== 'contents' && Number.isFinite(own)) effective *= own;
-                if (effective < 0.01) return false;
-            }
-
-            return true;
-        }
-    "#;
     let in_viewport = within == Within::Viewport;
     let res = el
-        .call_on_main(js, json!([{ "value": in_viewport }]))
+        .call_on_main(VISIBLE_JS, json!([{ "value": in_viewport }]))
         .await?;
     Ok(res.get("value").and_then(|v| v.as_bool()).unwrap_or(false))
 }

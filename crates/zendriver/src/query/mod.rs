@@ -47,7 +47,7 @@
 //! | `.attr_ends_with_i(name, suf)` | same, case-insensitive — `[name$="suf" i]` |
 //! | `.has_attr(name)` | attribute is present — `[name]` |
 //! | `.attr_regex(name, pat)` | attribute value matches JS regex (post-filter; for case-insensitivity, wrap the whole pattern in `(?i:…)`) |
-//! | `.containing_text(sub)` | element text contains substring (post-filter) |
+//! | `.containing_text(sub)` | [element text](#text-queries) contains substring (post-filter) |
 //! | `.containing_text_i(sub)` | same, case-insensitive (post-filter) |
 //! | `.text_equals(exact)` | element text equals string, both folded like XPath `normalize-space()`, which keeps `&nbsp;` (post-filter) |
 //! | `.text_equals_i(exact)` | same, case-insensitive (post-filter) |
@@ -59,6 +59,25 @@
 //! `.text_matches`) are applied as a JS post-filter over the CSS candidates —
 //! so the browser does the heavy lifting and only the survivors are inspected
 //! in JS.
+//!
+//! # Text queries
+//!
+//! The text of an element is what a person reads there: its `innerText`, the
+//! value of a `<textarea>`, or the label of an `<input>` that is a button. For
+//! an element that isn't rendered, it is the `textContent`. If CSS only
+//! changes the case of the text (`text-transform`), a query matches it either
+//! way: as shown, and as written in the page.
+//!
+//! An element contains the text of its descendants, so its ancestors match
+//! along with it. The text selectors, and predicates that include a text
+//! predicate, give only the innermost matches: for the text `OK`,
+//! `<div><b>OK</b></div>` gives the `<b>`. An invisible match doesn't stand in
+//! for a visible ancestor that shows the text itself. To get an ancestor
+//! instead, name it: `.tag("div").containing_text("OK")` gives the `<div>`.
+//!
+//! What no person reads (`<head>`, `<script>`, `<style>` and `<noscript>`) is
+//! found only by predicates that also name it by a tag or an attribute:
+//! `.tag("script").containing_text("apiKey")`.
 //!
 //! **Mixing rule:** predicate methods cannot be combined with single-selector
 //! methods (`.css()`, `.xpath()`, `.text*()`, `.role*()`). Using both on one
@@ -276,7 +295,9 @@ macro_rules! predicate_methods {
                 .push(AttrPred::Regex(name.into(), pattern.into()));
             self
         }
-        /// Match elements whose text contains `sub` (post-filter).
+        /// Match elements whose text contains `sub` (post-filter). Like every
+        /// text predicate, this gives only the innermost matches: see
+        /// [text queries](crate::query#text-queries).
         #[must_use]
         pub fn containing_text(mut self, sub: &str) -> Self {
             self.predicates
@@ -292,12 +313,11 @@ macro_rules! predicate_methods {
                 .push(TextPred::Contains(sub.into(), true));
             self
         }
-        /// Match elements whose text equals `exact` (post-filter). The text
-        /// is the element's `innerText`, or its `textContent` when
-        /// `innerText` is empty. Both are folded the way XPath
-        /// `normalize-space()` folds them: each run of U+0020 spaces, tabs,
-        /// CRs, and LFs becomes one U+0020 space, and a space at the start
-        /// and one at the end are dropped. Other characters are kept, U+00A0
+        /// Match elements whose text equals `exact` (post-filter). Both are
+        /// folded the way XPath `normalize-space()` folds them: each run of
+        /// U+0020 spaces, tabs, CRs, and LFs becomes one U+0020 space, and a
+        /// space at the start and one at the end are dropped. Other characters
+        /// are kept, U+00A0
         /// (`&nbsp;`) included, so `text_equals("OK")` doesn't match
         /// `<b>&nbsp;OK</b>`: for that, put U+00A0 itself in `exact`
         /// (`text_equals("\u{a0}OK")`), or match a substring with
@@ -322,9 +342,10 @@ macro_rules! predicate_methods {
         /// (Chrome 125 or newer); JS rejects Rust's `(?i)` prefix.
         #[must_use]
         pub fn text_matches(mut self, pattern: &str) -> Self {
-            self.predicates
-                .texts
-                .push(TextPred::Matches(pattern.into()));
+            self.predicates.texts.push(TextPred::Matches {
+                pattern: pattern.into(),
+                flags: String::new(),
+            });
             self
         }
     };
@@ -585,11 +606,9 @@ impl<'scope> FindBuilder<'scope> {
         self
     }
 
-    /// Case-insensitive substring text match.
-    ///
-    /// Walks the subtree filtering elements whose `innerText` (or
-    /// `textContent` for hidden nodes) contains `needle` after lower-casing
-    /// both sides.
+    /// Case-insensitive substring text match: the innermost elements whose
+    /// text contains `needle`, after lower-casing both. See
+    /// [text queries](crate::query#text-queries).
     ///
     /// # Examples
     ///
@@ -610,13 +629,14 @@ impl<'scope> FindBuilder<'scope> {
         self
     }
 
-    /// Whitespace-collapsed exact text match.
+    /// Whitespace-collapsed exact text match: the innermost elements whose
+    /// text is `needle`. See [text queries](crate::query#text-queries).
     ///
-    /// Uses XPath `normalize-space(.)=<needle>`, with the needle folded the
-    /// same way: each run of U+0020 spaces, tabs, CRs, and LFs becomes one
-    /// U+0020 space, and a space at the start and one at the end are
-    /// dropped. Other characters are kept, U+00A0 (`&nbsp;`) included, so
-    /// `text_exact("OK")` doesn't match `<b>&nbsp;OK</b>`.
+    /// Both are folded the way XPath `normalize-space()` folds them: each run
+    /// of U+0020 spaces, tabs, CRs, and LFs becomes one U+0020 space, and a
+    /// space at the start and one at the end are dropped. Other characters are
+    /// kept, U+00A0 (`&nbsp;`) included, so `text_exact("OK")` doesn't match
+    /// `<b>&nbsp;OK</b>`.
     ///
     /// # Examples
     ///
@@ -637,10 +657,8 @@ impl<'scope> FindBuilder<'scope> {
         self
     }
 
-    /// Text regex match: match each element whose text matches `pattern`,
-    /// unless a descendant's text matches too (so for the pattern `OK`,
-    /// `<div><b>OK</b></div>` gives only the `<b>`). An element's text is
-    /// its `innerText` (or `textContent` for hidden nodes).
+    /// Text regex match: the innermost elements whose text matches `pattern`.
+    /// See [text queries](crate::query#text-queries).
     ///
     /// `pattern` is in JavaScript `RegExp` syntax, not Rust `regex` syntax,
     /// because the page runs it as `new RegExp(pattern, "")`. So lookbehind
@@ -2526,7 +2544,7 @@ mod tests {
             assert_eq!(b.predicates.attrs.len(), 4);
             assert_eq!(b.predicates.texts.len(), 3);
             assert!(matches!(b.predicates.attrs[0], AttrPred::Exact(_, _, _)));
-            assert!(matches!(b.predicates.texts[2], TextPred::Matches(_)));
+            assert!(matches!(b.predicates.texts[2], TextPred::Matches { .. }));
         }
 
         #[test]

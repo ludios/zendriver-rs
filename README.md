@@ -29,6 +29,7 @@ What the fork does better than upstream (compared with upstream's `main` of 2026
   - `role()` asks Chrome's accessibility tree, so it finds implicit roles and elements in shadow roots. Upstream's finds only `role="…"` attributes: 0 of 32 ordinary links on a test page.
   - The hit test before a click sees into shadow roots, and sees an overlay that covers an iframe.
   - `visible_only` keeps elements below the fold, which upstream's (and so its MCP `browser_click`) can't find.
+  - A text query gives the innermost elements that show the text, and skips `<title>`, `<script>` and `<style>`. Upstream's `text_exact` gives a wrapper first (a wide table cell, whose middle isn't on its link), and its `text` may give the page's `<title>`.
   - An invalid selector or regex fails at once with `JsException`. Upstream polls until the timeout and reports `ElementNotFound`.
   - For an iframe in the page's process, `Frame::evaluate_main` runs in the iframe's own main world. Upstream's runs in the top page.
 - **Typing and filling tell the truth.** In upstream, `type_text` into an element that doesn't take the focus succeeds, and the text goes to whichever field had the focus. Here it fails with `NotFillable` before it types, and so it does on a read-only field or a button. `set_value` works on a `<select>`, and an option or a value that the field wouldn't take is an error. Emoji of several code points (👩‍💻, 🇯🇵) are typed whole; upstream's typing stops at them with an error. New: `Element::select_options`, and `browser_select_option` in the MCP server.

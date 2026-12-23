@@ -626,6 +626,31 @@ async fn select_option_chooses_by_value_or_label() {
     assert_eq!(evaluate(&server, "fruit.value").await, "apple");
 }
 
+/// A click on a text goes to the link that has it, not to the middle of the
+/// wide table cell around that.
+#[tokio::test]
+async fn click_by_text_follows_the_link_in_a_table_cell() {
+    let fixtures = FixtureServer::start().await;
+    let mut server = McpServer::start(Transport::Stdio).await;
+    server
+        .open_at(json!({}), &fixtures.url("127.0.0.1", "/table-link"))
+        .await;
+    let all = server
+        .call("browser_find_all", json!({ "text_exact": "README.md" }))
+        .await;
+    let ids: Vec<&Value> = all["elements"]
+        .as_array()
+        .expect("elements")
+        .iter()
+        .map(|element| &element["attrs"]["id"])
+        .collect();
+    assert_eq!(ids, ["readme-link"]);
+
+    let click = json!({ "text_exact": "README.md", "wait_for_navigation": true });
+    server.call("browser_click", click).await;
+    assert_eq!(evaluate(&server, "document.title").await, "README");
+}
+
 /// `browser_expect_await` says how long it waited for an expectation that
 /// nothing met.
 #[cfg(feature = "expect")]

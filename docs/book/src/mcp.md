@@ -110,6 +110,8 @@ text | text_exact | text_regex | role`, or bs4-like predicate mode (`tag`
 `nth / visible_only / timeout_ms / frame_id`. In predicate mode, `text` /
 `text_exact` double as `containing_text` / `text_equals` post-filters;
 `text_case_insensitive: bool` makes either comparison case-insensitive.
+A text selector gives only the innermost elements with the text: the link,
+not the table cell around it. To get the cell, add `tag: "td"`.
 `AttrPredicate.case_insensitive` does the same for `eq | contains |
 starts_with | ends_with`. It is rejected for `has`, which has no value to
 fold case on, and for `regex`, whose pattern is made case-insensitive by

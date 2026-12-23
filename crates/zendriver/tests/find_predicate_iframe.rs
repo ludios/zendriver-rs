@@ -280,11 +280,6 @@ async fn predicate_finds_with_case_insensitive_attr_and_text() {
         .expect("attr_regex(\"class\", \"(?i:^primary$)\") must match class=\"Primary\"");
     assert_eq!(div.inner_text().await.unwrap(), "box");
 
-    // `.tag("span")` narrows the CSS candidate set so the JS text
-    // post-filter doesn't also match ancestors (`<html>`/`<body>`) whose
-    // `innerText` includes the span's text — the same document-order
-    // ambiguity `text_regex_resolves_to_innermost_leaf_not_ancestor` above
-    // guards against.
     let span = tab
         .find()
         .tag("span")

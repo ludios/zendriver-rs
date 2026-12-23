@@ -61,6 +61,9 @@ pub struct AttrPredicate {
 /// with `text`/`text_exact`/`text_regex` (AND-ed). They are mutually exclusive
 /// with `css`, `xpath`, and `role`.
 ///
+/// Text matches only the innermost element that has it: the link, not the
+/// table cell around it.
+///
 /// `role_name` is an optional modifier on `role`.
 /// Other fields are tuning knobs with defaults that match the lib's
 /// `FindBuilder` defaults.

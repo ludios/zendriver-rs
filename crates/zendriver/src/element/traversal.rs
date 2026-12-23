@@ -297,10 +297,9 @@ mod tests {
         );
         let decl = sent["params"]["functionDeclaration"].as_str().unwrap();
         assert!(
-            decl.contains("this.querySelectorAll"),
+            decl.contains(r#"this.querySelectorAll("button")"#),
             "element-scoped CSS must use this.querySelectorAll, got: {decl}"
         );
-        assert_eq!(sent["params"]["arguments"][0]["value"], "button");
         mock.reply(
             id_q,
             json!({ "result": { "objectId": "RArr", "type": "object", "subtype": "array" } }),

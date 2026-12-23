@@ -692,27 +692,8 @@ async fn type_text_types_whitespace_instead_of_dropping_it() {
     browser.close().await.unwrap();
 }
 
-/// A text needle carrying a quote has to build an XPath that *evaluates*.
-///
-/// `text_exact` compiles to `//*[normalize-space(.)=<needle>]`, and the needle
-/// used to be quoted by taking `JSON.stringify(n)` and swapping every double
-/// quote for a single one. That is not an escaping strategy — it only moves
-/// which character breaks you. `text_exact("it's")` produced
-/// `//*[normalize-space(.)='it's']`, whose string literal ends at the third
-/// quote, so `document.evaluate` threw a `SyntaxError` and the caller got a
-/// `JsException` instead of a match or an empty result. The double-quote case
-/// was equally broken by the opposite route: `JSON.stringify` escapes an
-/// embedded `"` as `\"`, the swap turns that into `\'`, and XPath 1.0 has no
-/// backslash escapes at all.
-///
-/// XPath 1.0 also has no way to write a literal containing both quote kinds,
-/// which is why the builder falls back to `concat()` there.
-///
-/// This is a real browser deliberately. The unit tests pin the *string* the
-/// builder emits, which proves the shape and nothing about whether Chrome's
-/// XPath engine accepts it — the exact gap that let the broken quoting ship.
-/// Apostrophes are ordinary in button and link text, so this is a common
-/// needle, not an exotic one.
+/// A text needle carrying a quote reaches the page as a value, not as part of
+/// the code of the query: `text_exact("it's")` finds the button that says so.
 #[tokio::test]
 #[serial]
 async fn text_exact_matches_needles_carrying_either_quote_kind() {
@@ -743,9 +724,7 @@ async fn text_exact_matches_needles_carrying_either_quote_kind() {
             .text_exact(needle)
             .one()
             .await
-            .unwrap_or_else(|e| {
-                panic!("text_exact({needle:?}) must build a valid XPath, got: {e}")
-            });
+            .unwrap_or_else(|e| panic!("text_exact({needle:?}) must find its button, got: {e}"));
         assert_eq!(
             el.attr("id").await.unwrap().as_deref(),
             Some(expected_id),
@@ -766,19 +745,8 @@ async fn text_exact_matches_needles_carrying_either_quote_kind() {
     browser.close().await.unwrap();
 }
 
-/// Scoping `text_exact` to an element has to keep the search inside it.
-///
-/// The expression is evaluated with the element as `document.evaluate`'s
-/// context node, which reads like scoping and is not: `//*[…]` is anchored at
-/// the document root regardless of context node, so every match on the page
-/// comes back. `best_match` then sorts candidates by `|len(text) - len(needle)|`,
-/// they all tie because they all fold to the same text, and `.one()` returns
-/// whichever sorted first — on this fixture a foreign `div`, not even a
-/// button. Nothing raises, so the click just lands on the wrong row.
-///
-/// The unit tests cannot see this. They pin the emitted string, and the string
-/// is valid XPath either way; only evaluating it against a real DOM shows
-/// which nodes it reaches.
+/// Scoping `text_exact` to an element has to keep the search inside it, also
+/// when an element before it has the same text.
 #[tokio::test]
 #[serial]
 async fn element_scoped_text_exact_stays_inside_its_own_subtree() {
@@ -799,10 +767,10 @@ async fn element_scoped_text_exact_stays_inside_its_own_subtree() {
 
     // The fixture only traps anything while both cards carry the same text.
     let hits = tab.find_all().text_exact("Cancel").many().await.unwrap();
-    assert!(
-        hits.len() >= 4,
-        "the document-wide query must see both cards and both buttons, got {}",
-        hits.len()
+    assert_eq!(
+        hits.len(),
+        2,
+        "the document-wide query must see both buttons"
     );
 
     let card = tab.find().css("#card2").one().await.unwrap();

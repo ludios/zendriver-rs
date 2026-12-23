@@ -96,8 +96,10 @@ let h1 = tab.find().css("h1").one().await?;
 chain encodes both the selector and any modifiers:
 
 - `.css("h1")` — CSS selector (the most common selector kind).
-- `.text("Submit")` — text-content matcher (anchor-style "find by
-  visible text").
+- `.text("Submit")` — the innermost elements whose text contains this,
+  ignoring case. `.text_exact("Submit")` wants the whole text, and
+  `.text_regex(r"^Submit")` a match of a JavaScript regex. All three skip
+  `<script>`, `<style>` and `<head>`.
 - `.xpath("//div[@id='main']")` — XPath escape hatch.
 - `.role(AriaRole::Button)` — the role that Chrome's accessibility tree
   computes, implicit (`<button>`) or explicit (`role="button"`);
@@ -114,6 +116,7 @@ chain encodes both the selector and any modifiers:
   `class="Primary"` too. For `attr_regex` and `text_matches`, wrap the whole
   pattern in a `(?i:…)` group (Chrome 125 or newer); JavaScript rejects a
   bare `(?i)` prefix.
+  With a text predicate, only the innermost of the matching elements count.
   Predicate methods can't be mixed with the single-selector methods above on
   one query (doing so errors with `ConflictingSelectors`).
 - `.nth(2)` — pick the 2nd match.

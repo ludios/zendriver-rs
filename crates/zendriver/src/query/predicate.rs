@@ -1,8 +1,12 @@
 //! bs4-like combinable predicate matchers. A `PredicateSet` compiles to a
-//! CSS selector (structural parts) + a JS post-filter function (regex/text).
-//! Pure — no CDP, fully unit-testable.
+//! CSS selector (structural parts) + a JS post-filter function (regex/text),
+//! and those to one page function. The text selectors (`text`, `text_exact`,
+//! `text_regex`) are predicate sets with one text predicate.
+//! Pure — no CDP; `tests/text_queries.rs` runs the page function in Chrome.
 
 use serde_json::json;
+
+use crate::query::actionability::VISIBLE_JS;
 
 #[derive(Debug, Clone, Default)]
 pub(crate) struct PredicateSet {
@@ -25,61 +29,114 @@ pub(crate) enum AttrPred {
     Regex(String, String), // (name, pattern) — JS post-filter, not CSS
 }
 
+/// A condition on an element's text. What that is, says [`TEXT_JS`].
 #[derive(Debug, Clone)]
 pub(crate) enum TextPred {
+    /// The text contains this string; ignoring case, if the `bool` is set.
     Contains(String, bool),
-    /// Exact text match under XPath `normalize-space()` semantics — see
-    /// [`normalize_space`]. Both sides are folded by that rule.
-    ///
-    /// This is *not* fully equivalent to the `text_exact` selector kind,
-    /// which compiles to XPath `//*[normalize-space(.)=<needle>]`. The two
-    /// agree on whitespace folding and disagree on what they fold: XPath's
-    /// `normalize-space(.)` reads the node's string-value, the
-    /// concatenation of every descendant text node, while this filter reads
-    /// `el.innerText || el.textContent`, which is rendered text. For
-    /// `<div>a<span style="display:none">b</span></div>` XPath sees `"ab"`
-    /// and this sees `"a"`, so the two kinds match different elements.
-    /// Block boundaries differ too, and because `innerText` falls back to
-    /// `textContent` whenever it is empty, the divergence is
-    /// state-dependent rather than purely markup-dependent.
-    ///
-    /// Switching between the two selector kinds can therefore change the
-    /// match set. The source string is pinned by
-    /// `equals_filter_reads_inner_text_with_a_text_content_fallback`.
+    /// The text is this string; ignoring case, if the `bool` is set. Both
+    /// sides are folded by [`normalize_space`].
     Equals(String, bool),
-    Matches(String), // regex pattern
+    /// The text matches `new RegExp(pattern, flags)`.
+    Matches { pattern: String, flags: String },
 }
 
-/// JS tail that applies [`normalize_space`]'s rule to the page-side text —
-/// appended to `TXT` in [`PredicateSet::to_js_filter`].
+/// What a query with text predicates needs in the page: `candidates` are the
+/// elements to choose from, in document order, and `passes(el)` says whether
+/// one of them passes all predicates, asking `reads(el, test)` for the ones on
+/// its text. Returns the innermost matches, in document order: an element
+/// contains the text of its descendants, so its ancestors match along with it.
 ///
-/// The edge strip is `replace(/^ | $/g,"")`, not `trim()`. `trim()` removes
-/// the whole ECMAScript `WhiteSpace` + `LineTerminator` class, which
-/// includes U+00A0, U+FEFF, VT, FF and every Unicode space separator —
-/// none of which XPath `normalize-space()` touches. Since the collapse
-/// above has already reduced any leading or trailing run to exactly one
-/// space, stripping that single space is byte-for-byte what
-/// [`normalize_space`] does to the needle.
-const JS_NORMALIZE_SPACE: &str = r#".replace(/[ \t\r\n]+/g," ").replace(/^ | $/g,"")"#;
+/// An invisible match (as [`VISIBLE_JS`] defines it) leaves its visible
+/// ancestors in, if they still match without the text that is invisible.
+/// Otherwise a button with an invisible tooltip of the same text would be
+/// found by nobody who asks for visible elements only.
+///
+/// To make text queries enter shadow roots, collect the candidates from them
+/// too, and have `parentElement` go on from a shadow root to its host.
+const TEXT_JS: &str = r#"
+    // Elements whose text no person reads. (`<noscript>` holds its markup as
+    // text while scripts are enabled.)
+    const NOT_PROSE = 'head, script, style, noscript';
+    // Not `el.closest` and so on: a form's control of that name hides them.
+    const { closest, matches, querySelector } = Element.prototype;
+    // Elements that show their value.
+    const VALUE_SHOWN = 'textarea, input:is([type=button], [type=reset], [type=submit])';
+    // The ancestors of the matches found so far.
+    const aboveVisible = new Set(), aboveInvisible = new Set();
+
+    const tidy = text => text.replace(/[ \t\r\n]+/g, ' ').replace(/^ | $/g, '');
+    const textNodes = el => {
+        const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+        const nodes = [];
+        while (walker.nextNode()) nodes.push(walker.currentNode);
+        return nodes;
+    };
+    // The text in the DOM, rendered or not, but not that of the elements above.
+    const domText = el => {
+        if (closest.call(el, NOT_PROSE) || !querySelector.call(el, NOT_PROSE)) {
+            return el.textContent;
+        }
+        return textNodes(el).filter(n => !closest.call(n.parentElement, NOT_PROSE))
+            .map(n => n.data).join('');
+    };
+    // The text that a person reads in the element, or would read in one that
+    // isn't rendered. (An SVG element has no `innerText`.)
+    const textOf = el => {
+        if (matches.call(el, VALUE_SHOWN)) {
+            return el.value;
+        }
+        const shown = el.innerText ?? domText(el);
+        if (shown ? shown !== el.textContent : !el.textContent || isVisible(el)) return shown;
+        return domText(el);
+    };
+    // The texts of the visible descendants. (`innerText` has those of
+    // transparent ones too.)
+    const visibleTexts = el => textNodes(el).filter(node => {
+        let box = node.parentElement;
+        while (box !== el && getComputedStyle(box).display === 'contents') box = box.parentElement;
+        return isVisible(box);
+    }).map(n => n.data);
+    // Whether `el`'s text passes `test`, either as a person reads it, or as the
+    // page wrote it if CSS only changes its case (`text-transform`).
+    const reads = (el, test) => {
+        if (aboveInvisible.has(el) && isVisible(el)) {
+            // They may be in one word, or in blocks of their own.
+            const texts = visibleTexts(el);
+            return test(tidy(texts.join(''))) || test(tidy(texts.join(' ')));
+        }
+        const text = textOf(el);
+        const letters = s => s.replace(/\s+/g, '').toUpperCase();
+        return test(text)
+            || test(el.textContent) && letters(el.textContent) === letters(text);
+    };
+
+    const innermost = (candidates, passes) => {
+        const found = [];
+        // Backwards, so that descendants come before their ancestors.
+        for (const el of [...candidates].reverse()) {
+            if (aboveVisible.has(el) || !passes(el)) continue;
+            const visible = isVisible(el);
+            if (!visible && aboveInvisible.has(el)) continue;
+            found.push(el);
+            const above = visible ? aboveVisible : aboveInvisible;
+            for (let up = el.parentElement; up && !above.has(up); up = up.parentElement) {
+                above.add(up);
+            }
+        }
+        return found.reverse();
+    };
+"#;
 
 /// XPath `normalize-space()` semantics: collapse every run of XML
 /// whitespace (space, tab, CR, LF) to a single space, then strip a
 /// leading/trailing one.
 ///
-/// Applied to the *needle* at compile time and mirrored on the page-side
-/// text by [`JS_NORMALIZE_SPACE`], so both operands of a `text_equals`
-/// compare are folded by the same rule. Before this, the JS post-filter
-/// only `trim()`ed while the `text_exact` selector compiled to XPath
-/// `normalize-space(.)`, so `<b>Hello   world</b>` matched one and not the
-/// other.
-///
-/// Deliberately limited to the four XML whitespace characters rather than
-/// the broader JS `\s` / Rust `char::is_whitespace` class: `normalize-space()`
-/// leaves `&nbsp;` (U+00A0) and other Unicode spaces alone, and widening the
-/// class here would re-introduce on `&nbsp;` exactly the divergence this
-/// normalization exists to remove. The page side has to match that
-/// restraint at the edges as well as in the interior, which is why
-/// [`JS_NORMALIZE_SPACE`] cannot use `trim()`.
+/// Applied to the *needle* at compile time and mirrored on the page-side text
+/// by `tidy` in [`TEXT_JS`], so both operands of a [`TextPred::Equals`] are
+/// folded by the same rule. `tidy` strips at most one space from each edge,
+/// not `trim()`, which would also remove `&nbsp;` (U+00A0) and the other
+/// Unicode spaces that this rule leaves alone.
 pub(crate) fn normalize_space(s: &str) -> String {
     s.split([' ', '\t', '\r', '\n'])
         .filter(|part| !part.is_empty())
@@ -137,6 +194,11 @@ impl PredicateSet {
                 AttrPred::Regex(..) => {}
             }
         }
+        if self.tag.is_none() && self.attrs.is_empty() && !self.texts.is_empty() {
+            // The elements whose text no person reads (see [`TEXT_JS`]) count
+            // only for a caller who asks for them, with `.tag("script")` say.
+            s.push_str("*:not(head, head *, script, style, noscript)");
+        }
         if s.is_empty() { "*".to_string() } else { s }
     }
 
@@ -145,67 +207,82 @@ impl PredicateSet {
     /// `None` when there are no post-filters.
     ///
     /// The function returns whether its one argument, an element, passes
-    /// every post-filter. Each regex predicate's `RegExp` is built once, when
-    /// the expression is evaluated: before `filter` runs, so an invalid
-    /// pattern throws its `SyntaxError` even when no candidate would reach
-    /// that predicate.
+    /// every post-filter. It reads the text through [`TEXT_JS`]. Each regex
+    /// predicate's `RegExp` is built once, when the expression is evaluated:
+    /// before any candidate is tested, so an invalid pattern throws its
+    /// `SyntaxError` even when no candidate would reach that predicate.
     ///
-    /// [`TextPred::Equals`] normalizes both operands per [`normalize_space`];
-    /// [`TextPred::Contains`] and [`TextPred::Matches`] run against the raw
-    /// text, since a substring or regex needle may legitimately carry its own
-    /// whitespace.
+    /// Only [`TextPred::Equals`] normalizes whitespace (see
+    /// [`normalize_space`]), since a substring or regex needle may
+    /// legitimately carry its own.
     pub(crate) fn to_js_filter(&self) -> Option<String> {
-        const TXT: &str = r#"(el.innerText||el.textContent||"")"#;
-        // The JSON-quoted pattern of `r0`, `r1`, … in order.
+        // `new RegExp` for `r0`, `r1`, … in order.
         let mut regexes: Vec<String> = Vec::new();
         let mut checks: Vec<String> = Vec::new();
         for a in &self.attrs {
             if let AttrPred::Regex(n, p) = a {
-                checks.push(format!(
-                    "r{}.test(el.getAttribute({})||\"\")",
-                    regexes.len(),
-                    q(n)
-                ));
-                regexes.push(q(p));
+                let i = regexes.len();
+                checks.push(format!("r{i}.test(el.getAttribute({})||\"\")", q(n)));
+                regexes.push(format!("r{i}=new RegExp({})", q(p)));
             }
         }
         for t in &self.texts {
-            match t {
-                TextPred::Contains(s, false) => checks.push(format!("{TXT}.includes({})", q(s))),
-                TextPred::Contains(s, true) => checks.push(format!(
-                    "{TXT}.toLowerCase().includes({})",
-                    q(&s.to_lowercase())
-                )),
-                TextPred::Equals(s, false) => checks.push(format!(
-                    "{TXT}{JS_NORMALIZE_SPACE}==={}",
-                    q(&normalize_space(s))
-                )),
-                TextPred::Equals(s, true) => checks.push(format!(
-                    "{TXT}{JS_NORMALIZE_SPACE}.toLowerCase()==={}",
-                    q(&normalize_space(&s.to_lowercase()))
-                )),
-                TextPred::Matches(p) => {
-                    checks.push(format!("r{}.test({TXT})", regexes.len()));
-                    regexes.push(q(p));
+            let test = match t {
+                TextPred::Contains(s, false) => format!("t.includes({})", q(s)),
+                TextPred::Contains(s, true) => {
+                    format!("t.toLowerCase().includes({})", q(&s.to_lowercase()))
                 }
-            }
+                TextPred::Equals(s, false) => format!("tidy(t)==={}", q(&normalize_space(s))),
+                TextPred::Equals(s, true) => {
+                    let folded = normalize_space(&s.to_lowercase());
+                    format!("tidy(t).toLowerCase()==={}", q(&folded))
+                }
+                TextPred::Matches { pattern, flags } => {
+                    // A `g` or `y` flag makes `test` start at, and then move,
+                    // the `lastIndex`.
+                    let i = regexes.len();
+                    regexes.push(format!("r{i}=new RegExp({},{})", q(pattern), q(flags)));
+                    format!("(r{i}.lastIndex=0,r{i}.test(t))")
+                }
+            };
+            checks.push(format!("reads(el,t=>{test})"));
         }
         if checks.is_empty() {
             return None;
         }
-        let function = format!("function(el){{return {};}}", checks.join("&&"));
+        let function = format!("el=>{}", checks.join("&&"));
         if regexes.is_empty() {
             return Some(function);
         }
-        let decls: Vec<String> = regexes
-            .iter()
-            .enumerate()
-            .map(|(i, p)| format!("r{i}=new RegExp({p})"))
-            .collect();
         Some(format!(
-            "(function(){{var {};return {function};}})()",
-            decls.join(",")
+            "(()=>{{const {};return {function};}})()",
+            regexes.join(",")
         ))
+    }
+
+    /// The whole query → a JS expression for the array of the descendants of
+    /// `root` that pass every predicate, in document order. If there are text
+    /// predicates, these are only the innermost ones (see [`TEXT_JS`]).
+    ///
+    /// `root` is the JS expression for the document or element to search.
+    /// `best_len`, which only a query with text predicates can have, sorts the
+    /// elements by how close the length of their text is to it.
+    pub(crate) fn to_js_query(&self, root: &str, best_len: Option<usize>) -> String {
+        let candidates = format!("{root}.querySelectorAll({})", q(&self.to_css_selector()));
+        let Some(filter) = self.to_js_filter() else {
+            return format!("Array.from({candidates})");
+        };
+        if self.texts.is_empty() {
+            return format!("Array.from({candidates}).filter({filter})");
+        }
+        let mut sort = String::new();
+        if let Some(n) = best_len {
+            let distance = |el| format!("Math.abs(textOf({el}).length-{n})");
+            sort = format!(".sort((a,b)=>{}-{})", distance("a"), distance("b"));
+        }
+        format!(
+            "(()=>{{const isVisible={VISIBLE_JS};{TEXT_JS}return innermost({candidates},{filter}){sort};}})()"
+        )
     }
 }
 
@@ -252,38 +329,51 @@ mod tests {
         assert_eq!(PredicateSet::default().to_js_filter(), None);
     }
 
+    /// Only `Equals` folds whitespace, and each `RegExp` is built once, before
+    /// the per-element function. (`tests/text_queries.rs` runs the filters.)
     #[test]
-    fn regex_and_text_compile_to_js_checks() {
+    fn post_filters_compile_to_one_js_function() {
         let p = PredicateSet {
             tag: None,
             attrs: vec![AttrPred::Regex("href".into(), r"\d+".into())],
             texts: vec![
-                TextPred::Contains("Buy".into(), false),
-                TextPred::Equals("OK".into(), false),
-                TextPred::Matches(r"^\$".into()),
+                TextPred::Contains("Buy  Now".into(), false),
+                TextPred::Contains("Buy  Now".into(), true),
+                TextPred::Equals(" Hello \n World ".into(), false),
+                TextPred::Equals(" Hello \n World ".into(), true),
+                TextPred::Matches {
+                    pattern: r"^\$".into(),
+                    flags: "g".into(),
+                },
             ],
         };
-        let f = p.to_js_filter().expect("has post-filters");
-        assert!(
-            f.starts_with(r#"(function(){var r0=new RegExp("\\d+"),r1=new RegExp("^\\$");"#),
-            "each RegExp is built once, before the per-element function: {f}"
+        let checks = [
+            r#"r0.test(el.getAttribute("href")||"")"#,
+            r#"reads(el,t=>t.includes("Buy  Now"))"#,
+            r#"reads(el,t=>t.toLowerCase().includes("buy  now"))"#,
+            r#"reads(el,t=>tidy(t)==="Hello World")"#,
+            r#"reads(el,t=>tidy(t).toLowerCase()==="hello world")"#,
+            "reads(el,t=>(r1.lastIndex=0,r1.test(t)))",
+        ];
+        assert_eq!(
+            p.to_js_filter().expect("has post-filters"),
+            format!(
+                r#"(()=>{{const r0=new RegExp("\\d+"),r1=new RegExp("^\\$","g");return el=>{};}})()"#,
+                checks.join("&&")
+            )
         );
-        assert!(f.contains(r#"r0.test(el.getAttribute("href")||"")"#), "{f}");
-        assert!(
-            f.contains(r#"(el.innerText||el.textContent||"").includes("Buy")"#),
-            "{f}"
-        );
-        assert!(
-            f.contains(
-                r#"(el.innerText||el.textContent||"").replace(/[ \t\r\n]+/g," ").replace(/^ | $/g,"")==="OK""#
-            ),
-            "{f}"
-        );
-        assert!(
-            f.contains(r#"r1.test((el.innerText||el.textContent||""))"#),
-            "{f}"
-        );
-        assert!(f.contains("&&"), "checks are AND-joined: {f}");
+    }
+
+    /// Scripts and the like count only when the caller names the element.
+    #[test]
+    fn a_text_predicate_alone_leaves_out_scripts() {
+        let mut p = PredicateSet {
+            texts: vec![TextPred::Contains("x".into(), false)],
+            ..Default::default()
+        };
+        assert!(p.to_css_selector().starts_with("*:not("));
+        p.tag = Some("script".into());
+        assert_eq!(p.to_css_selector(), "script");
     }
 
     // --- case-insensitive predicate matchers (Phase 3, item 1) ------------
@@ -329,62 +419,7 @@ mod tests {
         );
     }
 
-    #[test]
-    fn containing_text_i_lowercases_both_sides_in_js_filter() {
-        let p = PredicateSet {
-            tag: None,
-            attrs: vec![],
-            texts: vec![TextPred::Contains("Foo".into(), true)],
-        };
-        let f = p.to_js_filter().expect("has post-filters");
-        assert!(
-            f.contains(r#"(el.innerText||el.textContent||"").toLowerCase().includes("foo")"#),
-            "{f}"
-        );
-    }
-
-    #[test]
-    fn text_equals_i_lowercases_both_sides_in_js_filter() {
-        let p = PredicateSet {
-            tag: None,
-            attrs: vec![],
-            texts: vec![TextPred::Equals("Foo".into(), true)],
-        };
-        let f = p.to_js_filter().expect("has post-filters");
-        assert!(
-            f.contains(
-                r#"(el.innerText||el.textContent||"").replace(/[ \t\r\n]+/g," ").replace(/^ | $/g,"").toLowerCase()==="foo""#
-            ),
-            "{f}"
-        );
-    }
-
-    #[test]
-    fn non_ci_text_variants_never_lowercase() {
-        let p = PredicateSet {
-            tag: None,
-            attrs: vec![],
-            texts: vec![
-                TextPred::Contains("Buy".into(), false),
-                TextPred::Equals("OK".into(), false),
-            ],
-        };
-        let f = p.to_js_filter().expect("has post-filters");
-        assert!(
-            f.contains(r#"(el.innerText||el.textContent||"").includes("Buy")"#),
-            "{f}"
-        );
-        assert!(
-            f.contains(
-                r#"(el.innerText||el.textContent||"").replace(/[ \t\r\n]+/g," ").replace(/^ | $/g,"")==="OK""#
-            ),
-            "{f}"
-        );
-        // Never lowercased when the flag is off.
-        assert!(!f.contains("toLowerCase"), "{f}");
-    }
-
-    // --- normalize-space unification (text_equals ↔ text_exact) -----------
+    // --- normalize-space ---------------------------------------------------
 
     #[test]
     fn normalize_space_collapses_interior_runs_and_strips_edges() {
@@ -396,141 +431,18 @@ mod tests {
 
     #[test]
     fn normalize_space_leaves_nbsp_alone_like_xpath() {
-        // XPath `normalize-space()` only folds space/tab/CR/LF. Folding
-        // U+00A0 here would make `text_equals` disagree with `text_exact`
-        // on `&nbsp;` markup — the exact bug this normalization fixes.
+        // XPath `normalize-space()` only folds space/tab/CR/LF.
         assert_eq!(normalize_space("a\u{a0}\u{a0}b"), "a\u{a0}\u{a0}b");
     }
 
     #[test]
     fn normalize_space_keeps_nbsp_and_bom_at_the_edges() {
-        // The needle side has to preserve these, because XPath
-        // `normalize-space()` does. The page side must therefore preserve
-        // them too — see `js_normalize_space_edge_strip_is_not_trim`.
+        // `tidy` in `TEXT_JS` does the same, so it can't use `trim()`.
         assert_eq!(normalize_space("\u{a0}OK"), "\u{a0}OK");
         assert_eq!(normalize_space("OK\u{a0}"), "OK\u{a0}");
         assert_eq!(normalize_space("\u{feff}a"), "\u{feff}a");
         // A real XML-whitespace edge still goes, including when it sits
         // outside the preserved character.
         assert_eq!(normalize_space("  \u{a0}OK  "), "\u{a0}OK");
-    }
-
-    #[test]
-    fn js_normalize_space_edge_strip_is_not_trim() {
-        // `trim()` removes the whole ECMAScript WhiteSpace class — U+00A0,
-        // U+FEFF, VT, FF, every Unicode space separator — none of which
-        // XPath `normalize-space()` touches. Verified against V8: input
-        // codepoints `a0,4f,4b` come back `4f,4b` under `trim()` and
-        // unchanged under the edge strip. With `trim()` on the page side,
-        // `<b>&nbsp;OK</b>` matched `text_exact("\u{a0}OK")` but not
-        // `text_equals("\u{a0}OK")` — the same divergence this
-        // normalization exists to remove, displaced from interior runs to
-        // the edges.
-        let p = PredicateSet {
-            tag: None,
-            attrs: vec![],
-            texts: vec![TextPred::Equals("OK".into(), false)],
-        };
-        let f = p.to_js_filter().expect("has post-filters");
-        assert!(
-            !f.contains(".trim()"),
-            "the page-side fold must not use trim(), got: {f}"
-        );
-        assert!(
-            f.contains(r#".replace(/^ | $/g,"")"#),
-            "the page-side fold must strip exactly one collapsed edge space, got: {f}"
-        );
-    }
-
-    #[test]
-    fn equals_filter_reads_inner_text_with_a_text_content_fallback() {
-        // Pinned deliberately: this is the string that makes `text_equals`
-        // diverge from `text_exact` on hidden-descendant markup, and
-        // `TextPred::Equals`'s rustdoc documents that divergence in terms
-        // of exactly this source. Changing one without the other puts the
-        // doc back into the lying state the review caught.
-        let p = PredicateSet {
-            tag: None,
-            attrs: vec![],
-            texts: vec![TextPred::Equals("OK".into(), false)],
-        };
-        let f = p.to_js_filter().expect("has post-filters");
-        assert!(
-            f.contains(r#"(el.innerText||el.textContent||"")"#),
-            "Equals reads rendered innerText with a textContent fallback, got: {f}"
-        );
-    }
-
-    #[test]
-    fn text_equals_normalizes_the_needle_at_compile_time() {
-        // `<b>Hello   world</b>` matches XPath `normalize-space(.)="Hello
-        // world"`, so the JS post-filter must compare against the collapsed
-        // needle too — otherwise a needle typed with interior runs could
-        // never match anything.
-        let p = PredicateSet {
-            tag: None,
-            attrs: vec![],
-            texts: vec![TextPred::Equals("Hello   world".into(), false)],
-        };
-        let f = p.to_js_filter().expect("has post-filters");
-        assert!(f.contains(r#"==="Hello world""#), "{f}");
-        assert!(!f.contains(r#"==="Hello   world""#), "{f}");
-    }
-
-    #[test]
-    fn text_equals_normalizes_the_page_text_side_too() {
-        // Needle-side normalization alone is not enough: `<b>Hello   world</b>`
-        // must also collapse before the compare, or the two sides still
-        // disagree on the same markup.
-        let p = PredicateSet {
-            tag: None,
-            attrs: vec![],
-            texts: vec![TextPred::Equals("Hello world".into(), false)],
-        };
-        let f = p.to_js_filter().expect("has post-filters");
-        assert!(
-            f.contains(r#".replace(/[ \t\r\n]+/g," ").replace(/^ | $/g,"")"#),
-            "{f}"
-        );
-    }
-
-    #[test]
-    fn text_equals_i_normalizes_both_sides_before_lowercasing() {
-        let p = PredicateSet {
-            tag: None,
-            attrs: vec![],
-            texts: vec![TextPred::Equals("  Hello \n WORLD ".into(), true)],
-        };
-        let f = p.to_js_filter().expect("has post-filters");
-        assert!(
-            f.contains(
-                r#"(el.innerText||el.textContent||"").replace(/[ \t\r\n]+/g," ").replace(/^ | $/g,"").toLowerCase()==="hello world""#
-            ),
-            "{f}"
-        );
-    }
-
-    #[test]
-    fn contains_and_matches_keep_raw_text() {
-        // Only `Equals` normalizes — a substring/regex needle may carry
-        // meaningful whitespace of its own.
-        let p = PredicateSet {
-            tag: None,
-            attrs: vec![],
-            texts: vec![
-                TextPred::Contains("Buy  now".into(), false),
-                TextPred::Matches(r"a\s+b".into()),
-            ],
-        };
-        let f = p.to_js_filter().expect("has post-filters");
-        assert!(
-            f.contains(r#"(el.innerText||el.textContent||"").includes("Buy  now")"#),
-            "{f}"
-        );
-        assert!(f.contains(r#"var r0=new RegExp("a\\s+b");"#), "{f}");
-        assert!(
-            f.contains(r#"r0.test((el.innerText||el.textContent||""))"#),
-            "{f}"
-        );
     }
 }

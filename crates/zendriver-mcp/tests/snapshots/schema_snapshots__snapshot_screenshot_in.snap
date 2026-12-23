@@ -96,7 +96,7 @@ $defs:
         type: string
         const: webp
   Selector:
-    description: "Selector arg struct on every find / action tool.\n\nCaller supplies **exactly one** of the following selector kinds:\n- single-selector mode: `css`, `xpath`, `text`, `text_exact`, `text_regex`, or `role`\n- predicate mode: any combination of `tag`, `attrs`, `text`, `text_exact`, `text_regex`\n\nIn predicate mode, `tag` and `attrs` are combinable with each other and\nwith `text`/`text_exact`/`text_regex` (AND-ed). They are mutually exclusive\nwith `css`, `xpath`, and `role`.\n\n`role_name` is an optional modifier on `role`.\nOther fields are tuning knobs with defaults that match the lib's\n`FindBuilder` defaults."
+    description: "Selector arg struct on every find / action tool.\n\nCaller supplies **exactly one** of the following selector kinds:\n- single-selector mode: `css`, `xpath`, `text`, `text_exact`, `text_regex`, or `role`\n- predicate mode: any combination of `tag`, `attrs`, `text`, `text_exact`, `text_regex`\n\nIn predicate mode, `tag` and `attrs` are combinable with each other and\nwith `text`/`text_exact`/`text_regex` (AND-ed). They are mutually exclusive\nwith `css`, `xpath`, and `role`.\n\nText matches only the innermost element that has it: the link, not the\ntable cell around it.\n\n`role_name` is an optional modifier on `role`.\nOther fields are tuning knobs with defaults that match the lib's\n`FindBuilder` defaults."
     type: object
     properties:
       attrs:

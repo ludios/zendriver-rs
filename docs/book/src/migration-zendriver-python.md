@@ -23,7 +23,7 @@ alias.
 | Persistent profile | `await zd.start(user_data_dir="path")` | `Browser::builder().user_data_dir("path").launch().await?` |
 | Navigate (first tab) | `tab = await browser.get(url)` | `let tab = browser.main_tab(); tab.goto(url).await?;` |
 | Open new tab | `tab = await browser.get(url, new_tab=True)` | `let tab = browser.new_tab_at(url).await?;` |
-| Find by text | `await tab.find("Submit", best_match=True)` | `tab.find().text("Submit").one().await?` |
+| Find by text | `await tab.find("Submit", best_match=True)` | `tab.find().text("Submit").best_match().one().await?` |
 | Find by CSS (one) | `await tab.select("button.go")` | `tab.find().css("button.go").one().await?` |
 | Find by CSS (many) | `await tab.select_all("li")` | `tab.find_all().css("li").many().await?` |
 | Find by XPath | `await tab.xpath("//button")` | `tab.find().xpath("//button").one().await?` |
@@ -115,7 +115,7 @@ helpers above.
 Python's `start(headless=True, sandbox=False, user_data_dir=...)` becomes
 `Browser::builder().headless(true).arg("--no-sandbox").user_data_dir(...).launch().await?`.
 Same for query options (`tab.find("x", best_match=True, timeout=10)` →
-`tab.find().text("x").timeout(Duration::from_secs(10)).one().await?`).
+`tab.find().text("x").best_match().timeout(Duration::from_secs(10)).one().await?`).
 The compiler catches typos that would silently default in Python.
 
 ### Isolated-world JS is the default
@@ -203,9 +203,6 @@ Rust port:
   (or `browser.new_tab_at(url).await?` for the equivalent of
   `new_tab=True`). The split is intentional — `main_tab()` is sync, so
   binding it doesn't add a turn to your code.
-- **`page.find(text, best_match=True)` fuzzy matching.** Rust's
-  `.text(...)` is a substring match. For "closest match" semantics,
-  use `text_regex(...)` with a permissive regex.
 
 If you hit a gap that blocks your migration, please file an issue at
 <https://github.com/TurtIeSocks/zendriver-rs/issues> — pre-1.0 prioritization
