@@ -415,9 +415,9 @@ value that contradicts the other.
 **The tables are generated, never hand-edited.**
 `crates/zendriver-stealth/src/gpu/tiers.rs` is produced by the `gpu-tier-gen`
 crate from committed probe captures
-(`crates/zendriver-stealth/data/gpu-tiers/*.json`); a CI step regenerates it
-and fails the build on any diff, so the shipped file can never drift from
-its source captures.
+(`crates/zendriver-stealth/data/gpu-tiers/*.json`); a unit test regenerates it
+and fails on any diff, so the shipped file can't drift from its source
+captures.
 
 ### What the tier tables buy, and what they do not
 

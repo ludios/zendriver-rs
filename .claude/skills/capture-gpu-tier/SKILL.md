@@ -113,7 +113,7 @@ invisible in the JSON.
 
 **Never hand-write or edit a tier's values.** A wrong value is more detectable
 than no spoof at all, and `tiers.rs` carries a `DO NOT EDIT` header enforced by
-a CI regeneration check. The only way to add a tier is to run this skill on
+a unit test of `gpu-tier-gen` that regenerates it. The only way to add a tier is to run this skill on
 hardware that actually has that backend.
 
 ## When a tier is missing
@@ -307,7 +307,7 @@ real GPU: a `Native` launch on a GPU-less host fails rather than falling back.
 - **Do not capture on a GPU-less host or a VM without passthrough.** You get
   SwiftShader's numbers under a hardware renderer name, which is worse than
   having no tier: it looks captured but describes a different backend.
-- **Do not edit `tiers.rs`.** CI regenerates it and fails on any diff.
+- **Do not edit `tiers.rs`.** A unit test regenerates it and fails on any diff.
 - **Do not invent values for a tier you cannot probe.** The whole design rests
   on every number having been measured somewhere.
 - **Do not reuse a tier name across backends.** The name is the join key
