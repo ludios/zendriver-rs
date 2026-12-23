@@ -8,7 +8,7 @@ description: "Output of `browser_handle_dialog`."
 type: object
 properties:
   dialog:
-    description: "The dialog that the page opened next, if it opened one at once. It\nneeds an answer too."
+    description: "The dialog that the page opened next, if it did so within about 2\nseconds. It needs an answer too."
     anyOf:
       - $ref: "#/$defs/OpenDialog"
       - type: "null"
@@ -23,7 +23,7 @@ $defs:
     type: object
     properties:
       default_prompt:
-        description: "The text that a `prompt` is prefilled with, if there is any."
+        description: "The text that a `prompt` is prefilled with, if there is any; cut if it\nis very long."
         type:
           - string
           - "null"

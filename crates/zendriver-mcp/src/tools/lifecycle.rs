@@ -585,7 +585,8 @@ pub struct StatusOutput {
     pub open: bool,
     /// Number of live tabs (0 when no browser is open).
     pub tab_count: usize,
-    /// `id` / `url` / `title` of the currently-focused tab, or `null`.
+    /// `id` / `url` / `title` (and the open `dialog`, if any) of the
+    /// currently-focused tab, or `null`.
     pub current_tab: Option<TabSummary>,
     /// Chrome DevTools inspector URL for the focused tab, when one is open.
     #[serde(skip_serializing_if = "Option::is_none")]

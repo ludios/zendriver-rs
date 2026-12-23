@@ -33,15 +33,13 @@ use std::time::Duration;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
-use zendriver::{
-    ClickOptions, Key, KeySequence, MouseButton, NavigationExpectation, SpecialKey, ZendriverError,
-};
+use zendriver::{ClickOptions, Key, KeySequence, MouseButton, NavigationExpectation, SpecialKey};
 
 use crate::errors::McpServerError;
 use crate::selectors::Selector;
 use crate::state::SessionState;
 use crate::tools::common::{ModifierArg, current_tab, modifiers_to_bits};
-use crate::tools::dialogs::OpenDialog;
+use crate::tools::dialogs::{OpenDialog, unless_dialog};
 use crate::tools::find::resolve;
 
 // ---------- shared output ------------------------------------------------
@@ -202,10 +200,7 @@ fn arm_navigation(
 /// page opens a dialog, which the tool's result then reports.
 async fn await_navigation(armed: Option<NavigationExpectation>) -> Result<(), McpServerError> {
     if let Some(navigation) = armed {
-        match navigation.await {
-            Ok(_) | Err(ZendriverError::DialogOpen { .. }) => {}
-            Err(e) => return Err(e.into()),
-        }
+        unless_dialog(navigation.await.map(drop))?;
     }
     Ok(())
 }

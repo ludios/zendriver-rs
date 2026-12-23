@@ -14,6 +14,7 @@ use crate::errors::McpServerError;
 use crate::state::SessionState;
 use crate::tools::actions::AckOutput;
 use crate::tools::common::{EmptyInput, current_tab, lookup_frame};
+use crate::tools::dialogs::unless_dialog;
 
 /// Per-frame projection returned by `browser_frame_list`.
 ///
@@ -98,7 +99,7 @@ pub async fn frame_goto(
     let tab = current_tab(&s).await?;
     let frame = lookup_frame(&tab, &input.frame_id).await?;
     frame.goto(&input.url).await?;
-    frame.wait_for_load().await?;
+    unless_dialog(frame.wait_for_load().await)?;
     Ok(AckOutput::on(&tab))
 }
 

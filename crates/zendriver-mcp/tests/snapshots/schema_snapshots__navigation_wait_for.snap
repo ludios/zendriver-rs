@@ -4,7 +4,7 @@ expression: "schema_for! (tools::navigation::WaitFor)"
 ---
 $schema: "https://json-schema.org/draft/2020-12/schema"
 title: WaitFor
-description: "Wait strategy options for `browser_goto`, `browser_back`,\n`browser_forward` and `browser_reload`."
+description: "Wait strategy options for `browser_goto`, `browser_back`,\n`browser_forward` and `browser_reload`. A JavaScript dialog that the page\nopens ends the wait early; the result's `dialog` describes it."
 oneOf:
   - description: "Wait for the page to finish loading (its `load` event, or the end of\na navigation that has none, like a back-forward-cache restore)."
     type: string

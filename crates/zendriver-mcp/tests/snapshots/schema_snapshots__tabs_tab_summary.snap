@@ -35,7 +35,7 @@ $defs:
     type: object
     properties:
       default_prompt:
-        description: "The text that a `prompt` is prefilled with, if there is any."
+        description: "The text that a `prompt` is prefilled with, if there is any; cut if it\nis very long."
         type:
           - string
           - "null"

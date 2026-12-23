@@ -117,7 +117,7 @@ impl ZendriverServer {
     /// Answer the JavaScript dialog that is open on the current tab.
     #[tool(
         name = "browser_handle_dialog",
-        description = "Answer the JavaScript dialog (alert / confirm / prompt) that is open on the current tab. While one is open, the page stands still and the tools that need the page fail, naming the dialog. The results of actions such as `browser_click`, and `browser_status`, report an open dialog as `dialog`. `accept: true` presses OK (a prompt submits `prompt_text`, or its default text without it), `accept: false` presses Cancel. Returns the dialog that was `handled`, and as `dialog` the next one, if the page opened another at once. A beforeunload dialog (\"Leave site?\") is accepted by itself, so that navigation goes on."
+        description = "Answer the JavaScript dialog (alert / confirm / prompt) that is open on the current tab. While one is open, the page stands still and the tools that need the page fail, naming the dialog. The results of actions such as `browser_click`, and `browser_status`, report an open dialog as `dialog`. `accept: true` presses OK (a prompt submits `prompt_text`, or its default text without it), `accept: false` presses Cancel. Returns the dialog that was `handled`, and as `dialog` the next one, if the page opened another within about 2 seconds. A beforeunload dialog (\"Leave site?\") is accepted by itself, so that navigation goes on, unless `browser_expect_register` was told to answer it."
     )]
     pub async fn browser_handle_dialog(
         &self,
@@ -389,7 +389,7 @@ impl ZendriverServer {
     /// with `wait_for_navigation`, wait for the page it leads to.
     #[tool(
         name = "browser_click",
-        description = "Click an element (realistic Bezier-path cursor + full actionability gate). Set `button` to `middle` / `right` for non-primary buttons or `click_count: 2` for a double-click. `wait_for_navigation: true` waits (up to `navigation_timeout_ms`) for the next navigation after the click, so the reply comes once the new document has loaded; a `pushState` or fragment change ends the wait at once."
+        description = "Click an element (realistic Bezier-path cursor + full actionability gate). Set `button` to `middle` / `right` for non-primary buttons or `click_count: 2` for a double-click. `wait_for_navigation: true` waits (up to `navigation_timeout_ms`) for the next navigation after the click, so the reply comes once the new document has loaded; a `pushState` or fragment change ends the wait at once, and so does a JavaScript dialog, which the result's `dialog` describes."
     )]
     pub async fn browser_click(
         &self,
@@ -440,7 +440,7 @@ impl ZendriverServer {
     /// `wait_for_navigation`, wait for the page it leads to.
     #[tool(
         name = "browser_press",
-        description = "Focus an element + dispatch a single keystroke. `key` accepts a special-key name (Enter, Tab, Escape, Backspace, Delete, ArrowUp/Down/Left/Right, Space, Home, End, PageUp, PageDown, F1..F12, etc., case-insensitive) OR a single character (typed as `Key::Char`). `modifiers` (e.g. `[\"ctrl\"]`) holds modifier keys for a chord. `wait_for_navigation: true` waits (up to `navigation_timeout_ms`) for the next navigation after the key press (Enter in a form), so the reply comes once the new document has loaded; a `pushState` or fragment change ends the wait at once. For multi-step shortcuts use `browser_key_sequence`."
+        description = "Focus an element + dispatch a single keystroke. `key` accepts a special-key name (Enter, Tab, Escape, Backspace, Delete, ArrowUp/Down/Left/Right, Space, Home, End, PageUp, PageDown, F1..F12, etc., case-insensitive) OR a single character (typed as `Key::Char`). `modifiers` (e.g. `[\"ctrl\"]`) holds modifier keys for a chord. `wait_for_navigation: true` waits (up to `navigation_timeout_ms`) for the next navigation after the key press (Enter in a form), so the reply comes once the new document has loaded; a `pushState` or fragment change ends the wait at once, and so does a JavaScript dialog, which the result's `dialog` describes. For multi-step shortcuts use `browser_key_sequence`."
     )]
     pub async fn browser_press(
         &self,
@@ -969,7 +969,7 @@ impl ZendriverServer {
     /// Register a one-shot expectation against the current tab.
     #[tool(
         name = "browser_expect_register",
-        description = "Register a one-shot expectation against the current tab. `kind` selects `request` / `response` / `dialog` / `download`. `matcher.url_substr` / `matcher.url_regex` filter request and response by URL (regex wins if both set; default matches every URL). `dialog` and `download` ignore matcher fields entirely. `pre_await_timeout_ms` (default 60_000 = 60s) is the inner timeout applied to the lib's `.timeout(d)` so the user has time to trigger the action between `_register` and `_await`. Drive params (decided here because the matched handle is consumed by the spawned task): `dialog_action` (`accept`/`dismiss`, plus `dialog_prompt_text` for prompts) answers the dialog as soon as it opens, so the page's blocking call returns (without it, the dialog stays open for `browser_handle_dialog`); `fetch_body: true` inlines the response body as `body_base64`; `save_to: <path>` copies a completed download to the MCP host. Returns `{ expectation_id }` — pass to `browser_expect_await` or `browser_expect_cancel`."
+        description = "Register a one-shot expectation against the current tab. `kind` selects `request` / `response` / `dialog` / `download` / `file_chooser`. `matcher.url_substr` / `matcher.url_regex` filter request and response by URL (regex wins if both set; default matches every URL). `dialog` and `download` ignore matcher fields entirely. `pre_await_timeout_ms` (default 60_000 = 60s) is the inner timeout applied to the lib's `.timeout(d)` so the user has time to trigger the action between `_register` and `_await`. Drive params (decided here because the matched handle is consumed by the spawned task): `dialog_action` (`accept`/`dismiss`, plus `dialog_prompt_text` for prompts) answers the dialog as soon as it opens, so the page's blocking call returns (without it, the dialog stays open for `browser_handle_dialog`); `fetch_body: true` inlines the response body as `body_base64`; `save_to: <path>` copies a completed download to the MCP host. Returns `{ expectation_id }` — pass to `browser_expect_await` or `browser_expect_cancel`."
     )]
     pub async fn browser_expect_register(
         &self,

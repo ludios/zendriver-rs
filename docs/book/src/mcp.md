@@ -135,14 +135,17 @@ and navigation, so pass a `selector` for the part you want, or read the
 page's text with `browser_evaluate` and `document.body.innerText`.
 
 A page that shows a JavaScript dialog (`alert`, `confirm` or `prompt`) stands
-still until the dialog is answered. No tool hangs on one: an action, such as
-the `browser_click` that opened it, succeeds and describes the dialog in its
-result's `dialog` field, as do the navigation tools, `browser_status` and
-`browser_tab_list`; and a tool that needs the page fails at once, with an error
-that quotes the dialog's message. `browser_handle_dialog` answers the dialog of
+still until the dialog is answered. The tools don't wait for that. A click or
+key press that opens the dialog succeeds and describes it in the `dialog` field
+of its result, as do the navigation tools, `browser_status` and
+`browser_tab_list`. A tool that needs the page fails at once, with an error
+that quotes the dialog's message; so does one whose script opens the dialog,
+such as `browser_set_value` on a field whose `change` handler asks something,
+although it has had its effect. `browser_handle_dialog` answers the dialog of
 the current tab: `accept: true` presses OK (with `prompt_text` for a `prompt`),
 `accept: false` presses Cancel. A `beforeunload` dialog ("Leave site?") is
-accepted by itself, so that the navigation goes on. To answer a dialog the
+accepted by itself, so that the navigation goes on, unless
+`browser_expect_register` was told to answer it. To answer a dialog the
 moment it opens, for example so that `browser_evaluate_main` can return what
 `confirm()` returned, register `browser_expect_register` with `kind: "dialog"`
 and a `dialog_action` first. See [Dialogs](./expect.md#dialogs) for the rules

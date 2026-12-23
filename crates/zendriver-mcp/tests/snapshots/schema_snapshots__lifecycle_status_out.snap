@@ -8,7 +8,7 @@ description: "Output of `browser_status`."
 type: object
 properties:
   current_tab:
-    description: "`id` / `url` / `title` of the currently-focused tab, or `null`."
+    description: "`id` / `url` / `title` (and the open `dialog`, if any) of the\ncurrently-focused tab, or `null`."
     anyOf:
       - $ref: "#/$defs/TabSummary"
       - type: "null"
@@ -38,7 +38,7 @@ $defs:
     type: object
     properties:
       default_prompt:
-        description: "The text that a `prompt` is prefilled with, if there is any."
+        description: "The text that a `prompt` is prefilled with, if there is any; cut if it\nis very long."
         type:
           - string
           - "null"

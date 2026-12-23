@@ -61,6 +61,10 @@ use zendriver::{
 use crate::errors::McpServerError;
 use crate::state::{ExpectationHandle, ExpectationId, SessionState};
 use crate::tools::common::current_tab;
+use crate::tools::dialogs::OpenDialog;
+
+/// How often to look again whether a dialog has been answered.
+const DIALOG_POLL: Duration = Duration::from_millis(100);
 
 // ---------- shared types --------------------------------------------------
 
@@ -100,8 +104,9 @@ impl ExpectKind {
 /// Applied by the spawned task the instant the dialog opens — so the page's
 /// blocking `alert()` / `confirm()` / `prompt()` call returns promptly and
 /// the matched event carries the chosen action. Without `dialog_action`, the
-/// dialog stays open, as if nothing had been registered, until
-/// `browser_handle_dialog` answers it.
+/// expectation only reports the dialog that is open or opens next, which
+/// stays open until `browser_handle_dialog` answers it. (A `beforeunload` is
+/// accepted then, without being reported.)
 #[derive(Debug, Clone, Copy, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum DialogAction {
@@ -270,10 +275,14 @@ pub async fn register(
             })
         }
         ExpectKind::Dialog => {
-            let exp = tab.expect_dialog().timeout(pre_await);
+            let expected = dialog_action.map(|_| tab.expect_dialog().timeout(pre_await));
             tokio::spawn(async move {
-                let msg = match exp.matched().await {
-                    Ok(m) => dialog_to_json(m, dialog_action, dialog_prompt).await,
+                let dialog = match expected {
+                    Some(expected) => expected.await,
+                    None => see_dialog(&tab, pre_await).await,
+                };
+                let msg = match dialog {
+                    Ok(dialog) => drive_dialog(dialog, dialog_action, dialog_prompt).await,
                     Err(e) => Err(e),
                 };
                 let _ = tx.send(msg);
@@ -398,8 +407,9 @@ pub async fn await_expectation(
             // Spawned task produced an error — lib-level failure or inner
             // pre_await_timeout fired.
             Err(McpServerError::Failed(format!(
-                "Expectation `{}` failed: {err}",
-                input.expectation_id
+                "Expectation `{}` failed: {}",
+                input.expectation_id,
+                McpServerError::from(err)
             )))
         }
         Ok(Ok(Ok(event))) => Ok(AwaitOutput {
@@ -477,48 +487,64 @@ async fn response_to_json(m: MatchedResponse, fetch_body: bool) -> Result<Value,
         "request_id": m.request_id,
     });
     if fetch_body {
-        let bytes = m.body().await?;
+        // The agent may only now be answering a dialog that the page opened
+        // when it got the response; Chrome keeps the body meanwhile.
+        let bytes = loop {
+            match m.body().await {
+                Err(ZendriverError::DialogOpen { .. }) => tokio::time::sleep(DIALOG_POLL).await,
+                body => break body?,
+            }
+        };
         v["body_len"] = json!(bytes.len());
         v["body_base64"] = json!(BASE64.encode(&bytes));
     }
     Ok(v)
 }
 
-/// Flatten a [`Dialog`] to a wire JSON object, driving the dialog (`accept` /
-/// `dismiss`) when `action` is set.
+/// Wait for at most `within` until `tab` shows a dialog, and return it.
 ///
-/// Fields are captured by reference first so the handle stays intact for the
-/// consuming `accept`/`dismiss` call. With no `action`, the handle is merely
-/// dropped here, which leaves the dialog open and makes [`zendriver::Tab::dialog`]
-/// return it.
-async fn dialog_to_json(
-    m: Dialog,
+/// [`zendriver::Tab::expect_dialog`] would promise to answer the dialog,
+/// which hides it from the other tools, `browser_handle_dialog` among them.
+async fn see_dialog(tab: &zendriver::Tab, within: Duration) -> Result<Dialog, ZendriverError> {
+    let seen = async {
+        loop {
+            tab.session().wait_for_dialog(None).await;
+            if let Some(dialog) = tab.dialog() {
+                return dialog;
+            }
+        }
+    };
+    tokio::time::timeout(within, seen)
+        .await
+        .map_err(|_| ZendriverError::Timeout(within))
+}
+
+/// Answer `dialog` as `action` says, a prompt with the text `prompt`, and
+/// return the dialog as a wire JSON object. Without an `action`, the dialog
+/// stays open.
+async fn drive_dialog(
+    dialog: Dialog,
     action: Option<DialogAction>,
     prompt: Option<String>,
 ) -> Result<Value, ZendriverError> {
-    let dialog_type = m.dialog_type.as_str();
-    let message = m.message.clone();
-    let default_prompt = m.default_prompt.clone();
-    let url = m.url.clone();
+    let shown = OpenDialog::from(&dialog);
+    let url = dialog.url.clone();
     let driven = match action {
         Some(DialogAction::Accept) => {
-            m.accept(prompt).await?;
+            dialog.accept(prompt).await?;
             "accept"
         }
         Some(DialogAction::Dismiss) => {
-            m.dismiss().await?;
+            dialog.dismiss().await?;
             "dismiss"
         }
-        None => {
-            drop(m);
-            "default"
-        }
+        None => "default",
     };
     Ok(json!({
         "kind": "dialog",
-        "dialog_type": dialog_type,
-        "message": message,
-        "default_prompt": default_prompt,
+        "dialog_type": shown.dialog_type,
+        "message": shown.message,
+        "default_prompt": shown.default_prompt,
         "url": url,
         "driven": driven,
     }))

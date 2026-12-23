@@ -57,7 +57,7 @@ pub struct FooInput {
     pub speed: Option<i64>,
 }
 
-// Fire-and-forget? Reuse `crate::tools::actions::AckOutput { ok: bool }` — do NOT
+// Fire-and-forget? Reuse `crate::tools::actions::AckOutput` — do NOT
 // invent a new output type. Returning data? Define a `#[derive(Debug, Serialize, JsonSchema)]`
 // output and use `#[serde(skip_serializing_if = "Option::is_none")]` on optional fields.
 
@@ -70,7 +70,7 @@ pub async fn foo(state: Arc<Mutex<SessionState>>, input: FooInput)
     // `McpServerError::InvalidInput(text)`, never an `rmcp::ErrorData`: that would be a
     // JSON-RPC error, which the agent may not see.
     tab.some_api(input.bar).await?;
-    Ok(crate::tools::actions::AckOutput { ok: true })
+    Ok(crate::tools::actions::AckOutput::on(&tab)) // also reports an open JavaScript dialog
 }
 
 #[cfg(test)] // REQUIRED no-browser test — unit tests have no Chrome
@@ -139,7 +139,7 @@ Run together: `cargo fmt --all`, then `cargo clippy --workspace --all-targets --
 |---------|-----|
 | Skipped snapshot regen — "the lib tests passed" | `--lib` never runs it. Run the `--all-features` snapshot test + commit `.snap`. |
 | Skipped ledger entry | Only `tests/public_api.rs` notices. Add `covered`/`excluded` for the exposed symbol now. |
-| New output struct for a fire-and-forget tool | Reuse `actions::AckOutput { ok }`. |
+| New output struct for a fire-and-forget tool | Reuse `actions::AckOutput::on(&tab)`. |
 | Forgot `#[serde(deny_unknown_fields)]` | Every input struct has it. |
 | Dropped the `Parameters(..)` wrapper in the `#[tool]` method | Signature is `Parameters(input): Parameters<T>`. |
 | New feature router not summed | Add the `#[cfg] router + Self::<feat>_tool_router()` line in `combined_tool_router()`. |

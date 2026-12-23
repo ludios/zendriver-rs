@@ -11,15 +11,13 @@ use std::time::Duration;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
-use zendriver::{
-    IdleLossPolicy, IdleOptions, ReadyState, ReloadOptions, UrlMatcher, ZendriverError,
-};
+use zendriver::{IdleLossPolicy, IdleOptions, ReadyState, ReloadOptions, UrlMatcher};
 
 use crate::errors::McpServerError;
 use crate::state::SessionState;
 use crate::tools::actions::AckOutput;
 use crate::tools::common::{EmptyInput, current_tab, lookup_frame};
-use crate::tools::dialogs::OpenDialog;
+use crate::tools::dialogs::{OpenDialog, unless_dialog};
 
 // ---------- shared types --------------------------------------------------
 
@@ -60,7 +58,8 @@ pub struct GotoInput {
 }
 
 /// Wait strategy options for `browser_goto`, `browser_back`,
-/// `browser_forward` and `browser_reload`.
+/// `browser_forward` and `browser_reload`. A JavaScript dialog that the page
+/// opens ends the wait early; the result's `dialog` describes it.
 #[derive(Debug, Clone, Copy, Default, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum WaitFor {
@@ -92,10 +91,8 @@ async fn waited_output(
         }
         WaitFor::None => Ok(()),
     };
-    match waited {
-        Ok(()) | Err(ZendriverError::DialogOpen { .. }) => Ok(nav_output(tab).await),
-        Err(e) => Err(e.into()),
-    }
+    unless_dialog(waited)?;
+    Ok(nav_output(tab).await)
 }
 
 /// Navigate the current tab to a URL.

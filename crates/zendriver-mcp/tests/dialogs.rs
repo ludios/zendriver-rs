@@ -1,5 +1,5 @@
 //! JavaScript dialogs through the tools, against real Chrome: a result names
-//! the open dialog, `browser_handle_dialog` answers it, and no call hangs.
+//! the open dialog, `browser_handle_dialog` answers it, and a call never hangs.
 //!
 //! All but the last test also run in a build without the `expect` feature:
 //!
@@ -131,7 +131,10 @@ async fn an_action_reports_the_dialog_that_it_opens_and_the_tool_answers_it() {
     let error = try_call(&server, "browser_handle_dialog", json!({ "accept": true }))
         .await
         .expect_err("no dialog is open");
-    assert!(error.contains("No JavaScript dialog is open"), "{error}");
+    assert!(
+        error.contains("doesn't show a JavaScript dialog"),
+        "{error}"
+    );
 }
 
 /// The page opens a dialog while it loads, and two in a row from a timer.
@@ -140,13 +143,23 @@ async fn dialogs_that_no_action_opened_are_reported_too() {
     let fixtures = FixtureServer::start().await;
     let server = open(&fixtures, "/plain").await;
     let url = fixtures.url("127.0.0.1", "/dialogs?during_load=1");
-    let reached = call(&server, "browser_goto", json!({ "url": url })).await;
+    let frames = call(&server, "browser_frame_list", json!({})).await;
+    let frame = &frames["frames"][0]["id"];
     let loading = json!({ "dialog_type": "alert", "message": "Loading" });
-    assert_eq!(reached["url"], url);
-    assert_eq!(reached["dialog"], loading);
     let accept = json!({ "accept": true });
-    call(&server, "browser_handle_dialog", accept.clone()).await;
-    call(&server, "browser_wait_for_load", json!({})).await;
+    for (tool, arguments) in [
+        ("browser_goto", json!({ "url": url })),
+        ("browser_goto", json!({ "url": url, "wait_for": "idle" })),
+        (
+            "browser_frame_goto",
+            json!({ "url": url, "frame_id": frame }),
+        ),
+    ] {
+        let reached = call(&server, tool, arguments).await;
+        assert_eq!(reached["dialog"], loading, "{tool}");
+        call(&server, "browser_handle_dialog", accept.clone()).await;
+        call(&server, "browser_wait_for_load", json!({})).await;
+    }
 
     let two = "void setTimeout(() => { alert('One'); alert('Two'); show('both'); })";
     call(
@@ -200,15 +213,33 @@ async fn an_expectation_answers_a_dialog_only_if_told_to() {
 
     let click = json!({ "css": "#prompt" });
     let expectation = register(json!({ "kind": "dialog", "dialog_action": "accept" })).await;
-    call(&server, "browser_click", click.clone()).await;
+    call(&server, "browser_click", click).await;
     call(&server, "browser_expect_await", expectation).await;
     assert_eq!(answer(&server).await, r#""Anonymous""#);
 
     let expectation = register(json!({ "kind": "dialog" })).await;
-    call(&server, "browser_click", click).await;
+    let press = json!({ "css": "#prompt", "key": "Enter" });
+    let pressed = call(&server, "browser_press", press).await;
+    assert_eq!(pressed["dialog"]["message"], "Your name?");
     let matched = call(&server, "browser_expect_await", expectation).await;
     assert_eq!(matched["event"]["message"], "Your name?");
     let bob = json!({ "accept": true, "prompt_text": "Bob" });
     call(&server, "browser_handle_dialog", bob).await;
     assert_eq!(answer(&server).await, r#""Bob""#);
+
+    // A page may open a dialog when it gets a response whose body the
+    // expectation is to fetch.
+    let matcher = json!({ "url_substr": "/plain" });
+    let response = json!({ "kind": "response", "matcher": matcher, "fetch_body": true });
+    let expectation = register(response).await;
+    let script = "void fetch('/plain').then(r => r.text()).then(() => alert('Got it'))";
+    let script = json!({ "expression": script });
+    call(&server, "browser_evaluate_main", script).await;
+    let alert = register(json!({ "kind": "dialog" })).await;
+    let shown = call(&server, "browser_expect_await", alert).await;
+    assert_eq!(shown["event"]["message"], "Got it");
+    let accept = json!({ "accept": true });
+    call(&server, "browser_handle_dialog", accept).await;
+    let matched = call(&server, "browser_expect_await", expectation).await;
+    assert!(matched["event"]["body_len"].as_u64() > Some(0));
 }

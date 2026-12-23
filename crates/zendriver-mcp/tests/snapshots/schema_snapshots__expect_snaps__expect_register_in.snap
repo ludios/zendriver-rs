@@ -51,7 +51,7 @@ required:
   - kind
 $defs:
   DialogAction:
-    description: "How to drive a matched JavaScript dialog (`kind: dialog` only).\n\nApplied by the spawned task the instant the dialog opens — so the page's\nblocking `alert()` / `confirm()` / `prompt()` call returns promptly and\nthe matched event carries the chosen action. Without `dialog_action`, the\ndialog stays open, as if nothing had been registered, until\n`browser_handle_dialog` answers it."
+    description: "How to drive a matched JavaScript dialog (`kind: dialog` only).\n\nApplied by the spawned task the instant the dialog opens — so the page's\nblocking `alert()` / `confirm()` / `prompt()` call returns promptly and\nthe matched event carries the chosen action. Without `dialog_action`, the\nexpectation only reports the dialog that is open or opens next, which\nstays open until `browser_handle_dialog` answers it. (A `beforeunload` is\naccepted then, without being reported.)"
     oneOf:
       - description: "Accept the dialog. For a `prompt`, submit `dialog_prompt_text` (or the\ndialog's default value when that is unset)."
         type: string
