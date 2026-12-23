@@ -13,10 +13,10 @@ properties:
       - string
       - "null"
   max_chars:
-    description: "The most characters of HTML to return. Default 50000. Longer HTML is\ncut there, and a note after the cut says how many characters are\nmissing; with `trim: false` it is an error instead. This bounds only\nthe reply: the whole HTML is still read from Chrome."
+    description: "The most characters of HTML to return. Default 40000. Longer HTML is\ncut there, and a note after the cut says how many characters are\nmissing; with `trim: false` it is an error instead. This bounds only\nthe reply: the whole HTML is still read from Chrome."
     type: integer
     format: uint
-    default: 50000
+    default: 40000
     minimum: 0
   outer:
     description: "With `selector`, return `outerHTML` (the element's own tag included)\ninstead of `innerHTML`. Ignored without a selector. Default `false`."

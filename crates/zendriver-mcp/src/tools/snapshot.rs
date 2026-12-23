@@ -61,7 +61,7 @@ pub struct HtmlInput {
     /// collapse whitespace. Default `true`. Pass `false` for byte-exact output.
     #[serde(default = "default_true")]
     pub trim: bool,
-    /// The most characters of HTML to return. Default 50000. Longer HTML is
+    /// The most characters of HTML to return. Default 40000. Longer HTML is
     /// cut there, and a note after the cut says how many characters are
     /// missing; with `trim: false` it is an error instead. This bounds only
     /// the reply: the whole HTML is still read from Chrome.
@@ -77,10 +77,12 @@ const fn default_true() -> bool {
     true
 }
 
-/// Roughly 20,000 tokens of English-language markup, which is less than MCP
-/// clients commonly accept from one tool call (Claude Code: 25,000).
+/// Claude Code doesn't show a model a tool's text of more than 50,000
+/// characters or 25,000 tokens, but saves it to a file
+/// (<https://code.claude.com/docs/en/mcp>). This stays below the first, with
+/// room for the note after the cut, and for most markup below the second.
 const fn default_max_chars() -> usize {
-    50_000
+    40_000
 }
 
 /// Hold `html`, the trimmed or exact HTML that `input` asked for, to

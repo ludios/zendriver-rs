@@ -31,6 +31,6 @@ multi-tab needs, invoke the `advanced` skill.
 
 ## Discipline
 
-- Don't dump 50k-token full DOM when a `browser_find` answers the goal.
+- Don't dump the full DOM when a `browser_find` answers the goal.
 - Respect rate limits; throttle on multi-page jobs.
 - Authorized access only — your scrape is for content the user is permitted to read.

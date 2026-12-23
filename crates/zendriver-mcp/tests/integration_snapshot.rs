@@ -133,23 +133,27 @@ async fn html_over_the_limit_is_cut_or_refused() {
 
     let cut = server.call("browser_html", json!({})).await;
     let cut = cut.as_str().expect("browser_html returns text");
-    let kept: String = whole.chars().take(50_000).collect();
+    let kept: String = whole.chars().take(40_000).collect();
     let marker = cut.strip_prefix(&kept).expect("the page's first part");
-    let omitted = format!("{} of {total} characters", total - 50_000);
+    let omitted = format!("{} of {total} characters", total - 40_000);
     assert!(marker.contains(&omitted), "{marker}");
     assert!(marker.contains("`max_chars`"), "{marker}");
-    assert!(marker.len() < 500, "{marker}");
+    // Claude Code saves a longer reply to a file.
+    assert!(cut.chars().count() <= 50_000, "{marker}");
 
-    let refused = server
-        .try_call("browser_html", json!({ "trim": false }))
-        .await
-        .expect_err("exact markup over the limit");
-    assert!(refused.contains("`max_chars`"), "{refused}");
     let exact = server
         .call(
             "browser_html",
             json!({ "trim": false, "max_chars": 1_000_000 }),
         )
         .await;
-    assert!(exact.as_str().is_some_and(|html| html.ends_with("</html>")));
+    let exact = exact.as_str().expect("browser_html returns text");
+    assert!(exact.ends_with("</html>"), "the page is whole");
+    let refused = server
+        .try_call("browser_html", json!({ "trim": false }))
+        .await
+        .expect_err("exact markup over the limit");
+    let size = format!("{} characters", exact.chars().count());
+    assert!(refused.contains(&size), "{refused}");
+    assert!(refused.contains("`max_chars`"), "{refused}");
 }

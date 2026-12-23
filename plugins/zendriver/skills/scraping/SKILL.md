@@ -27,8 +27,8 @@ browser to read a sitemap.
 
 ## The effectiveness lever: surgical extraction, not DOM-dumping
 
-`browser_html` returns at most `max_chars` characters (default 50,000, ~20k tokens), and on a
-large site those are mostly `<head>` and navigation markup, not content.
+`browser_html` cuts the page at `max_chars` characters (default 40,000) and notes how many it left
+out. On a large site, what it returns is often mostly `<head>` and navigation markup, not content.
 **Only dump full DOM when you genuinely need the markup of the whole page.** Otherwise pull
 just what the goal needs:
 
@@ -40,8 +40,8 @@ just what the goal needs:
 - The markup of one part → `browser_html` with a `selector`.
 - "What resources/endpoints did this page load?" → `browser_search_resources`.
 
-Default to targeted tools; reserve `browser_html` without a `selector` for pages whose
-structure you don't know yet.
+To learn an unknown page's structure, read its text first, then the markup around the part you
+want (`browser_html` with a `selector` such as `main`).
 
 ## Gotchas (hard-won)
 

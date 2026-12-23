@@ -504,7 +504,7 @@ impl ZendriverServer {
     /// Return the current page's HTML (trimmed by default).
     #[tool(
         name = "browser_html",
-        description = "Return the current page's HTML as a text content block. With `selector` set, returns that element's `innerHTML` (or `outerHTML` when `outer: true`). With `frame_id` set, returns that frame's `document.documentElement.outerHTML`. `selector` and `frame_id` are mutually exclusive — use the selector's own `frame_id` field to scope element lookup to a sub-frame. `trim: true` (default) strips comments and `<script>` / `<style>` blocks, and collapses whitespace. Returns at most `max_chars` characters (default 50000), then a note that says how many were left out; with `trim: false`, longer HTML is an error."
+        description = "Return the current page's HTML as a text content block. With `selector` set, returns that element's `innerHTML` (or `outerHTML` when `outer: true`). With `frame_id` set, returns that frame's `document.documentElement.outerHTML`. `selector` and `frame_id` are mutually exclusive — use the selector's own `frame_id` field to scope element lookup to a sub-frame. `trim: true` (default) strips comments and `<script>` / `<style>` blocks, and collapses whitespace. HTML longer than `max_chars` characters (default 40000) is cut there, and a note after the cut says how many were left out; with `trim: false`, it is an error instead."
     )]
     pub async fn browser_html(
         &self,
