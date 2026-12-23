@@ -229,7 +229,7 @@ These are mostly covered by `probe` (`stealth_probe.rs`) / the conformance test 
   - Test `mcp`: a status call during a pending find returns quickly.
 - [ ] **`browser_screenshot` with a selector crops the wrong area on a scrolled page,** and `full_page` overrides `selector`. *(MCP #5, #9)* Test `mcp`.
 - [ ] **`browser_type` reports success on elements you can't type into.** *(R)* Test `mcp`.
-- [ ] **Tool list is about 215 KB (roughly 50k tokens)** because the selector description repeats across about 15 tools. Share one definition and shorten it. *(R)*
+- [ ] **Tool list is about 215 KB (roughly 50k tokens)** because the selector description repeats across about 15 tools. The fix is decided in 5a of [TODO.top.md](TODO.top.md). *(R)*
   - Test: a size budget assertion next to the schema snapshots.
 - [ ] **Many errors don't say what to do next.** *(R)* The texts are in `zendriver_text` (`crates/zendriver-mcp/src/errors.rs`), and an error without one there gets the library's own text. E.g. after Chrome crashed, "connection to chrome lost unexpectedly" could name `browser_close` and `browser_open`. Test `unit` on the texts.
 - [ ] **Smaller MCP bugs:** *(MCP #11, #12, #14)*
