@@ -8,7 +8,7 @@ use std::process::{ExitStatus, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use rmcp::model::CallToolRequestParams;
+use rmcp::model::{CallToolRequestParams, CallToolResult};
 use rmcp::service::RunningService;
 use rmcp::transport::StreamableHttpClientTransport;
 use rmcp::{RoleClient, ServiceExt};
@@ -85,7 +85,7 @@ async fn drain(
 }
 
 /// The JSON a tool call returned.
-fn structured(result: rmcp::model::CallToolResult) -> Value {
+fn structured(result: CallToolResult) -> Value {
     if let Some(value) = result.structured_content {
         return value;
     }
@@ -159,9 +159,14 @@ impl McpServer {
         self.stderr.lock().expect("stderr lines").join("\n")
     }
 
-    /// Call `tool` with `arguments` (a JSON object). Returns its result, or
-    /// the error the call or the tool reported.
-    pub async fn try_call(&self, tool: &str, arguments: Value) -> Result<Value, String> {
+    /// Call `tool` with `arguments` (a JSON object). Returns its whole result,
+    /// or the error the call or the tool reported. [`McpServer::try_call`]
+    /// returns only the JSON of the result; an image, say, isn't in that.
+    pub async fn try_call_result(
+        &self,
+        tool: &str,
+        arguments: Value,
+    ) -> Result<CallToolResult, String> {
         let Value::Object(arguments) = arguments else {
             panic!("{tool}: arguments must be a JSON object, not {arguments}");
         };
@@ -174,7 +179,14 @@ impl McpServer {
         if result.is_error == Some(true) {
             return Err(format!("{tool} reported an error: {:?}", result.content));
         }
-        Ok(structured(result))
+        Ok(result)
+    }
+
+    /// Call `tool` with `arguments` (a JSON object). Returns the JSON of its
+    /// result (a string, if the result is text that isn't JSON), or the error
+    /// the call or the tool reported.
+    pub async fn try_call(&self, tool: &str, arguments: Value) -> Result<Value, String> {
+        self.try_call_result(tool, arguments).await.map(structured)
     }
 
     /// [`McpServer::try_call`], panicking on an error.
