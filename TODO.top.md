@@ -48,16 +48,11 @@ A tab leaves an unexpected `alert`, `confirm` or `prompt` open and fails the cal
 
 ---
 
-## 3. A `target="_blank"` link must open a tab that the agent can use (taken 2026-12-23 by bf714e4a)
+## 3. A `target="_blank"` link must open a tab that the agent can use
 
-- **Seen:** `browser_click` on such a link returns `{"ok": true}`, and `browser_tab_list` still shows one tab. A tab opened with `window.open(url)` does appear in the list.
-- **Shares with TODO.md:** "A `target="_blank"` link opens a dead tab" (under P0, "Broken outright"), which has the full analysis and the fix candidate. The test is `known_bug_a_target_blank_link_opens_a_tab` in `crates/zendriver/tests/tab_registry.rs`.
-- **Research and decision first:** when the setup commands are sent before `Runtime.runIfWaitingForDebugger` without awaiting each answer, does Chrome still run them before the page's first script? TODO.md records that a reviewer saw the first script run after a setup command that Chrome refused. So the fix has to say what a required observer's failure means then, with a test for that case; the existing test only checks that the tab reaches its page.
-- **The registrar waits too, on another socket.** Not only the stealth observer awaits Chrome before the release: `TabRegistrar` (`browser.rs`) then opens a WebSocket of the tab's own (`per_tab_session`), and awaits `Network.enable` and the setup of interception on it. So once stealth's commands aren't awaited, the link's tab opens, but late: the registrar waits 2 s for the answer to `Network.enable`, as it does under `off` today, and with tracker blocking or proxy credentials it waits up to 2 s more for those, and may leave the tab without them. (With a slow dial, up to 2 s too, this passes the 5 s after which the target is detached.) Not awaiting these either isn't enough, because Chrome doesn't order the commands of two sockets, so the page's first request could precede them. Stage 3 of "One socket for every target" (TODO.md, under "Transport and input") deletes that second socket; decide whether to do it first.
-- **MCP part:**
-  - The click's result should say that a tab opened and give its id (see 5b). Attribute the tab by its opener, since another tab can open in the same interval, and a tab can register after the click has returned. Chrome sends the opener as `openerId`, which `TargetInfo` (`zendriver-transport/src/observer.rs`) doesn't read yet.
-  - `wait_for_navigation: true` waits for the opener's main frame, which doesn't navigate here, so that click would time out. Say what it does when the click opens a tab.
-  - **Decision:** whether the new tab becomes the current one.
+Done in `1aaed6125e43` (one socket for all tabs), `ed60025dcb68` (the tab's setup), `7214ccc0bd7f` (`Tab::expect_popup`, `Tab::opener_id`) and `a9479a61175e` (the tools' `opened_tab`). Fixes after their reviews: `cc045b2e3ef4`, `3ffd0fca5add`, `466543f6559c`, `95ad7aaa5257` and `a23246f9d6ef`.
+
+The user chose on 2026-12-23: a tab whose setup fails is closed, and the click's result says why; the new tab doesn't become the current one. `wait_for_navigation: true` waits for the page in the new tab, unless the click also navigates the current one. A tab from a Ctrl, Shift or middle click isn't attributed to its page, and leaks `HeadlessChrome` (TODO.md, under "Stealth").
 
 ---
 
@@ -73,7 +68,7 @@ A tab leaves an unexpected `alert`, `confirm` or `prompt` open and fails the cal
   - what a click does when the deepest match can't be clicked itself, such as a `<span>` with `pointer-events: none` inside a button: the hit test then finds the button, and `check_receives_pointer` accepts only the matched element or a descendant;
   - whether MCP's predicate mode follows (`tag` or `attrs` with `text_exact` goes through `text_equals` in `tools/find.rs`, another path);
   - that a hidden descendant must not displace a rendered ancestor. A reviewer found that the substring selector already has this fault: it narrows to the descendant before `visible_only` filters, and both are lost.
-- **The message, in MCP (after 1a):** `browser_click` and `browser_press` share `await_navigation`. When its wait runs out, the input has already been sent, but the generic text says only that an operation timed out, and advises a retry with a larger timeout. Say that the click or key press was sent and that the wait for a navigation ran out, so that the agent doesn't repeat an Enter that submitted a form.
+- **The message, in MCP (after 1a):** `browser_click` and `browser_press` share `Aftermath::report`. When its wait runs out without a new tab (the error names a new tab), the input has already been sent, but the generic text says only that an operation timed out, and advises a retry with a larger timeout. Say that the click or key press was sent and that the wait for a navigation ran out, so that the agent doesn't repeat an Enter that submitted a form.
 
 ### 4b. `<select>`: `set_value` fails, and a tool for choosing an option is missing
 
@@ -145,8 +140,8 @@ This is the remodel. The tools follow the shape of the Rust API, and the server 
 - **Seen:**
   - A whole page reaches the agent only as HTML (1b) or as a screenshot. `browser_find_all`, `browser_get_links` and `browser_element_state` return parts of it.
   - `browser_html` leaves out the content of shadow roots, and of iframes' documents (a registered frame's document can be read with `frame_id`, one call each). That Reddit page has 611 elements with an open shadow root.
-  - `browser_click`, `browser_type` and `browser_press` answer `{"ok": true}`, and name an open dialog (since 2). They don't say whether the URL changed or a tab opened. The agent finds out with more calls, or doesn't (3, 4a).
-- **Fix candidate:** a snapshot tool that returns the page as an indented tree of roles and names, with a short ref for each element in the tree that can be acted on, including those in shadow roots and frames. (An element that the tree leaves out gets its ref from `browser_find`.) The field of 5a takes a ref. Each action's result carries compact facts about what changed (the URL and title if they changed, a tab that opened) beside the open dialog that it already names. Keep the tree itself opt-in or within a budget, so that the most frequent calls stay small.
+  - `browser_click`, `browser_type` and `browser_press` answer `{"ok": true}`, and name an open dialog (since 2). A click and a key press also name a tab that opened (since 3). They don't say whether the URL changed. The agent finds out with more calls, or doesn't (3, 4a).
+- **Fix candidate:** a snapshot tool that returns the page as an indented tree of roles and names, with a short ref for each element in the tree that can be acted on, including those in shadow roots and frames. (An element that the tree leaves out gets its ref from `browser_find`.) The field of 5a takes a ref. Each action's result carries compact facts about what changed (the URL and title if they changed) beside the open dialog and the new tab that it already names. Keep the tree itself opt-in or within a budget, so that the most frequent calls stay small.
 - **Say in the design:**
   - what a ref belongs to: the MCP session keeps a map from the ref to the tab, the frame, the document (loader id) and the backend node id. A node keeps its ref, and a number is never given out again in that session, so an old ref can't name a new element. A ref whose document is gone, or whose node is no longer connected (`DOM.resolveNode` still resolves a removed node while the page's JavaScript holds it), fails as stale and isn't resolved again by a selector and an index, as `element/refresh.rs` does for handles;
   - how to see what the limit cut off: a snapshot of one subtree, named by `target`. So the containers (landmarks, dialogs, tables) need refs as well, and the cut says how much is missing;
@@ -172,7 +167,7 @@ This is the remodel. The tools follow the shape of the Rust API, and the server 
   - A page with observers, event listeners and hooked getters saw nothing of the call (`cdp-ax-observable.mjs`). But the accessibility cache stays attached afterwards, and the page's own DOM work got about 20% slower (149 to 181 ms in one benchmark) until `Accessibility.disable`, which works even if `enable` was never sent. `role()` leaves the cache attached too: `queryAXTree` attaches it in the same way, and nothing in `crates/` sends `disable`.
   - So the library sends `disable` when the last accessibility call that is under way on a CDP session has ended, also when one fails or is cancelled: `disable` ends every call of that session. `role()` and the snapshot share this. It also ends an `Accessibility.enable` that a caller sent through `Tab::session()`; the rustdoc has to say so.
   - The tree lacks the content of an off-screen `content-visibility: auto` element (none of the 11 sites that loaded properly used that, of 13 tried), of `hidden=until-found` and of a closed `<details>`, and lists an `aria-hidden` subtree only as ignored nodes. A `<div onclick>` is a `generic` node like any other `<div>`; a `<div tabindex=0>` has `focusable`.
-- **Depends on:** 5a's field, which lands with it; 3 for the new tab in a result (an open dialog is there since 2); 6 for refs inside cross-site iframes (or scope the first version to the frames that the server lists).
+- **Depends on:** 5a's field, which lands with it; 6 for refs inside cross-site iframes (or scope the first version to the frames that the server lists).
 
 ### 5c. Delete and merge tools, and put the risky options behind server flags
 

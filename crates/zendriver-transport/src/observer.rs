@@ -215,7 +215,10 @@ impl<'a> PausedSession<'a> {
     /// that sets a page up (`Page.addScriptToEvaluateOnNewDocument`, an
     /// `Emulation` override) takes effect before the page's first script. But
     /// what `Runtime.evaluate` runs, for example, may run after that script
-    /// on a target that answers late.
+    /// on a target that answers late. And a tab from a Ctrl, Shift or middle
+    /// click on a link has sent its first request already when Chrome reports
+    /// it, so that request goes out without the setup, and if the site
+    /// responds at once, the page's first scripts run without it too.
     ///
     /// # Errors
     ///
