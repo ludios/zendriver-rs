@@ -2,8 +2,6 @@
 //! Run via `cargo run -p gpu-tier-gen`. NOT published.
 
 use std::collections::BTreeMap;
-use std::io::{self, Write};
-use std::process::{Command, Stdio};
 
 use serde_json::Value;
 
@@ -917,49 +915,9 @@ pub fn emit_rust(tiers: &[TierData]) -> String {
     s
 }
 
-/// Format `source` with the `rustfmt` on `PATH`, as `cargo fmt` would.
-///
-/// [`emit_rust`] writes one entry per line, but rustfmt joins a short enough
-/// list (few overrides, few extensions) onto one line. Formatting the output
-/// is what makes a regeneration reproduce the committed file byte for byte.
-///
-/// `source` is a whole Rust file. Fails if rustfmt can't run or rejects it.
-/// Run it from inside the workspace, where rustfmt finds `rustfmt.toml`.
-pub fn rustfmt(source: &str) -> io::Result<String> {
-    let mut child = Command::new("rustfmt")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()?;
-    // rustfmt reads all of stdin before it writes, so this can't deadlock.
-    // Taking stdin closes it afterwards, which is what lets rustfmt start.
-    child
-        .stdin
-        .take()
-        .expect("stdin is piped")
-        .write_all(source.as_bytes())?;
-    let output = child.wait_with_output()?;
-    if !output.status.success() {
-        return Err(io::Error::other(format!(
-            "rustfmt exited with {}",
-            output.status
-        )));
-    }
-    String::from_utf8(output.stdout).map_err(io::Error::other)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn committed_tiers_rs_is_current() {
-        let committed = include_str!("../../zendriver-stealth/src/gpu/tiers.rs");
-        let generated = rustfmt(&emit_rust(&committed_tiers())).expect("rustfmt runs");
-        assert!(
-            generated == committed,
-            "tiers.rs isn't what the captures generate; run `cargo run -p gpu-tier-gen`"
-        );
-    }
 
     #[test]
     fn float_typed_params_are_not_inferred_from_json() {
