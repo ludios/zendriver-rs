@@ -205,11 +205,17 @@ impl McpServer {
         opened
     }
 
-    /// [`McpServer::open`] with `open_args`, then load `url`, waiting for its
-    /// `load` event by polling the page. A poll that fails, as one can while
-    /// the page swaps documents, is tried again.
+    /// [`McpServer::open`] with `open_args`, then [`McpServer::load`] `url`.
     pub async fn open_at(&mut self, open_args: Value, url: &str) {
         self.open(open_args).await;
+        self.load(url).await;
+    }
+
+    /// Load `url` in the current tab, waiting by polling the page until it
+    /// has finished loading. A poll that fails, as one can while the page
+    /// swaps documents, is tried again. `url` must be exactly what
+    /// `location.href` will say, so it can't be one that redirects.
+    pub async fn load(&self, url: &str) {
         self.call("browser_goto", json!({ "url": url })).await;
         assert_eventually(LOAD_WITHIN, &format!("{url} finishes loading"), || async {
             let state = self
