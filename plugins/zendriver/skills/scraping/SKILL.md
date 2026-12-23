@@ -27,25 +27,28 @@ browser to read a sitemap.
 
 ## The effectiveness lever: surgical extraction, not DOM-dumping
 
-`browser_html { trim: true }` returns the whole page — ~40–50k tokens for a real article.
-**Only dump full DOM when you genuinely need the whole page.** When the goal is specific,
-pull just that:
+`browser_html` returns at most `max_chars` characters (default 50,000, ~20k tokens), and on a
+large site those are mostly `<head>` and navigation markup, not content.
+**Only dump full DOM when you genuinely need the markup of the whole page.** Otherwise pull
+just what the goal needs:
 
 - A few known elements / text → `browser_find` (one) or `browser_find_all` (many).
 - All links → `browser_get_links`.
 - Structured data, tables, computed values, JSON embedded in `<script>` → `browser_evaluate`
   with a small JS snippet that returns exactly the shape you want.
+- The text of a whole page or article → `browser_evaluate` with `document.body.innerText`.
+- The markup of one part → `browser_html` with a `selector`.
 - "What resources/endpoints did this page load?" → `browser_search_resources`.
 
-Default to targeted tools; reserve `browser_html { trim: true }` for genuinely unstructured
-full-page reads.
+Default to targeted tools; reserve `browser_html` without a `selector` for pages whose
+structure you don't know yet.
 
 ## Gotchas (hard-won)
 
 - **`wait_for: "load"`, not `"idle"`** on ad/tracker-heavy sites — idle's ~5s cap times out
   waiting on hanging tracker requests. Use `load` and read the DOM regardless; escalate to
   `browser_wait_for_idle` only for SPAs that genuinely settle.
-- **Always `trim: true`** on `browser_html` unless you need raw markup.
+- **Leave `trim` on** (the default) for `browser_html` unless you need the exact markup.
 - **Check `browser_status`** before assuming a browser/tab is open — calling navigation on a
   closed browser errors.
 - A page that loaded but shows little content is often **JS-gated** — give it a

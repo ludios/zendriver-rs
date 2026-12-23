@@ -125,6 +125,14 @@ build enables `interception` / `expect` / `cloudflare` / `imperva` /
 `datadome` / `monitor` / `fetcher` / `tracker-blocking`; `fingerprints`
 and `geo` are opt-in.
 
+`browser_html` returns at most `max_chars` characters (default 50,000),
+then a note that says how many it left out. With `trim: false`, which asks
+for the exact markup, longer HTML is an error that gives its size. The limit
+bounds only the reply: the whole HTML is still read from Chrome. On a large
+site the first 50,000 characters are mostly `<head>` and navigation, so pass
+a `selector` for the part you want, or read the page's text with
+`browser_evaluate` and `document.body.innerText`.
+
 Full JSON Schema for every tool's input + output is captured in
 `crates/zendriver-mcp/tests/snapshots/` and changes there require an
 explicit `cargo insta accept` — the wire shape is reviewed.

@@ -227,7 +227,6 @@ These are mostly covered by `probe` (`stealth_probe.rs`) / the conformance test 
 - [ ] **`browser_type` reports success on elements you can't type into.** *(R)* Test `mcp`.
 - [ ] **Tool list is about 215 KB (roughly 50k tokens)** because the selector description repeats across about 15 tools. Share one definition and shorten it. *(R)*
   - Test: a size budget assertion next to the schema snapshots.
-- [ ] **Page HTML has no size limit** (305 KB on GitHub, 711–734 KB on YouTube). Add a default cap with a truncation marker plus a `max_bytes` input. *(R)* Test `mcp`. This changes I/O, so regenerate the schema snapshots.
 - [ ] **Many errors don't say what to do next.** *(R)* The texts are in `zendriver_text` (`crates/zendriver-mcp/src/errors.rs`), and an error without one there gets the library's own text. E.g. after Chrome crashed, "connection to chrome lost unexpectedly" could name `browser_close` and `browser_open`. Test `unit` on the texts.
 - [ ] **Smaller MCP bugs:** *(MCP #11, #12, #14)*
   - a per-launch `stealth_profile` becomes the session default

@@ -61,6 +61,12 @@ pub struct HtmlInput {
     /// whitespace. Default `true`. Pass `false` for byte-exact output.
     #[serde(default = "default_true")]
     pub trim: bool,
+    /// The most characters of HTML to return. Default 50000. Longer HTML is
+    /// cut there, and a note after the cut says how many characters are
+    /// missing; with `trim: false` it is an error instead. This bounds only
+    /// the reply: the whole HTML is still read from Chrome.
+    #[serde(default = "default_max_chars")]
+    pub max_chars: usize,
     /// Return the *frame's* document HTML rather than the tab's main frame.
     /// Mutually exclusive with `selector`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -71,6 +77,36 @@ const fn default_true() -> bool {
     true
 }
 
+/// Roughly 20,000 tokens of markup, which is less than MCP clients commonly
+/// accept from one tool call (Claude Code: 25,000).
+const fn default_max_chars() -> usize {
+    50_000
+}
+
+/// Hold `html`, the trimmed or exact HTML that `input` asked for, to
+/// `input.max_chars`. Trimmed HTML that is longer is cut, and ends with a note
+/// that counts what is missing. Exact HTML that is longer is an error, because
+/// a caller may parse it.
+fn limit(mut html: String, input: &HtmlInput) -> Result<String, McpServerError> {
+    let max_chars = input.max_chars;
+    let Some((cut, _)) = html.char_indices().nth(max_chars) else {
+        return Ok(html);
+    };
+    let total = html.chars().count();
+    let advice = "Pass a `selector` for a part of the page, or a larger `max_chars`. For the text without the markup, use `browser_evaluate` with `document.body.innerText`.";
+    if !input.trim {
+        return Err(McpServerError::InvalidInput(format!(
+            "The HTML has {total} characters, more than `max_chars` ({max_chars}), and `trim: false` returns it whole or not at all. {advice}"
+        )));
+    }
+    html.truncate(cut);
+    let omitted = total - max_chars;
+    html.push_str(&format!(
+        "\n\n[{omitted} of {total} characters left out here. {advice}]"
+    ));
+    Ok(html)
+}
+
 /// Return the current page's HTML.
 ///
 /// Resolution order:
@@ -78,6 +114,8 @@ const fn default_true() -> bool {
 /// 2. `selector` set → `el.innerHTML` of the matched element.
 /// 3. `frame_id` set → that frame's `document.documentElement.outerHTML`.
 /// 4. Neither set → the main frame's HTML.
+///
+/// The result is held to `max_chars`; see [`HtmlInput::max_chars`].
 ///
 /// Returns a plain `String`; rmcp auto-wraps as a `text` content block.
 pub async fn html(
@@ -108,11 +146,12 @@ pub async fn html(
         frame.content().await?
     };
 
-    Ok(if input.trim {
+    let html = if input.trim {
         html_trim::trim(&raw)
     } else {
         raw
-    })
+    };
+    limit(html, &input)
 }
 
 // ---------- browser_screenshot --------------------------------------------
@@ -290,6 +329,7 @@ mod tests {
                 selector: None,
                 outer: false,
                 trim: true,
+                max_chars: default_max_chars(),
                 frame_id: None,
             },
         )
@@ -309,12 +349,27 @@ mod tests {
                 selector: Some(css_sel("h1")),
                 outer: false,
                 trim: true,
+                max_chars: default_max_chars(),
                 frame_id: Some("frame-X".into()),
             },
         )
         .await
         .expect_err("selector+frame_id must error");
         assert!(err.to_string().contains("mutually exclusive"), "{err}");
+    }
+
+    #[test]
+    fn limit_counts_characters_and_keeps_what_fits() {
+        let input = |max_chars| HtmlInput {
+            selector: None,
+            outer: false,
+            trim: true,
+            max_chars,
+            frame_id: None,
+        };
+        assert_eq!(limit("éàü".into(), &input(3)).unwrap(), "éàü");
+        let cut = limit("éàü".into(), &input(2)).unwrap();
+        assert!(cut.starts_with("éà\n\n[1 of 3 characters"), "{cut}");
     }
 
     #[tokio::test]

@@ -15,8 +15,8 @@ multi-tab needs, invoke the `advanced` skill.
 2. `browser_goto { url, wait_for: "load" }`.
 3. Detect a wall → follow `bypass` → resume.
 4. **Extract surgically.** Prefer `browser_find` / `browser_find_all` / `browser_get_links` /
-   `browser_evaluate` to pull exactly what the goal asks for. Use `browser_html { trim: true }`
-   only when you truly need the whole page.
+   `browser_evaluate` to pull exactly what the goal asks for. For a whole page's text, evaluate
+   `document.body.innerText`; `browser_html` returns markup, cut at `max_chars`.
 5. `browser_close` when finished.
 
 ## Output contract

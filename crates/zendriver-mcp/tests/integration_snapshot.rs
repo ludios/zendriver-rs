@@ -107,3 +107,49 @@ async fn a_page_does_not_see_html_and_scroll_reads() {
         .await;
     assert_eq!(reads["value"], json!([]));
 }
+
+/// `browser_html` cuts a page longer than `max_chars` between two characters
+/// and says how much is missing. With `trim: false` it refuses instead, since
+/// a caller that asks for the exact markup may parse it.
+#[tokio::test]
+async fn html_over_the_limit_is_cut_or_refused() {
+    let fixtures = FixtureServer::start().await;
+    let mut server = McpServer::start(Transport::Stdio).await;
+    server
+        .open_at(json!({}), &fixtures.url("127.0.0.1", "/plain"))
+        .await;
+    // Two bytes per character, so a cut that counts bytes comes too early.
+    let fill = "document.body.textContent = 'é'.repeat(60_000); 0";
+    server
+        .call("browser_evaluate", json!({ "expression": fill }))
+        .await;
+
+    let whole = server
+        .call("browser_html", json!({ "max_chars": 1_000_000 }))
+        .await;
+    let whole = whole.as_str().expect("browser_html returns text");
+    assert!(whole.ends_with("</html>"), "the page is whole");
+    let total = whole.chars().count();
+
+    let cut = server.call("browser_html", json!({})).await;
+    let cut = cut.as_str().expect("browser_html returns text");
+    let kept: String = whole.chars().take(50_000).collect();
+    let marker = cut.strip_prefix(&kept).expect("the page's first part");
+    let omitted = format!("{} of {total} characters", total - 50_000);
+    assert!(marker.contains(&omitted), "{marker}");
+    assert!(marker.contains("`max_chars`"), "{marker}");
+    assert!(marker.len() < 500, "{marker}");
+
+    let refused = server
+        .try_call("browser_html", json!({ "trim": false }))
+        .await
+        .expect_err("exact markup over the limit");
+    assert!(refused.contains("`max_chars`"), "{refused}");
+    let exact = server
+        .call(
+            "browser_html",
+            json!({ "trim": false, "max_chars": 1_000_000 }),
+        )
+        .await;
+    assert!(exact.as_str().is_some_and(|html| html.ends_with("</html>")));
+}
