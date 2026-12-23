@@ -24,9 +24,10 @@ use crate::routes::{self, Routes};
 /// Default ceiling on a single observer's `on_target_attached` future, applied
 /// before the actor releases the debugger via
 /// `Runtime.runIfWaitingForDebugger`. A slow observer doesn't hold up the
-/// target indefinitely: once it runs out of time, the actor detaches the
-/// target, or, for an [`ObserverFailurePolicy::BestEffort`] observer, moves on
-/// to the next one.
+/// target indefinitely: once it runs out of time, the target's setup fails
+/// (see [`TargetObserver`]), or, for an
+/// [`ObserverFailurePolicy::BestEffort`] observer, the actor moves on to the
+/// next one.
 ///
 /// [`ObserverFailurePolicy::BestEffort`]: crate::ObserverFailurePolicy::BestEffort
 pub const DEFAULT_OBSERVER_TIMEOUT: Duration = Duration::from_secs(5);
@@ -460,10 +461,11 @@ impl Connection {
         }
     }
 
-    /// Queue the command `method` with `params` on the session `session_id`.
-    /// Returns once it is queued, with the receiver of Chrome's reply (see
-    /// [`decode_reply`]), which closes without one if the actor dies.
-    /// Commands queued one after another are sent in that order.
+    /// Queue the command `method` with `params` on the session `session_id`
+    /// (`None`: the browser's own). Returns once it is queued, with the
+    /// receiver of Chrome's reply (see [`decode_reply`]), which closes without
+    /// one if the actor dies. Commands queued one after another are sent in
+    /// that order, unless a reconnect comes between them.
     pub(crate) async fn enqueue(
         &self,
         method: String,

@@ -2007,7 +2007,11 @@ impl BrowserBuilder {
     /// [`PausedSession::apply`], not [`PausedSession::call`]: to a tab that a
     /// `target="_blank"` link opened, Chrome answers most commands only after
     /// the observers have run, and an observer that waits for such an answer
-    /// runs into its timeout, which closes the tab.
+    /// runs into its timeout, which closes the tab (unless its
+    /// [`TargetObserver::failure_policy`] says otherwise).
+    ///
+    /// The observer hears of the end of a target's setup, or of its detach,
+    /// only if it has been told of the attach.
     ///
     /// # Examples
     ///

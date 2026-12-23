@@ -494,7 +494,7 @@ pub(crate) async fn run_actor<S>(
                                                     let sid = sid.clone();
                                                     tokio::spawn(async move {
                                                         let told = obs.on_target_detached(&sid);
-                                                        notify(obs.as_ref(), &sid, timeout_dur, told).await;
+                                                        notify(obs.as_ref(), "on_target_detached", &sid, timeout_dur, told).await;
                                                     });
                                                 }
                                             }
@@ -601,109 +601,24 @@ pub(crate) async fn run_actor<S>(
     debug!(drain_code, "actor exit");
 }
 
-/// Set up the just-attached target of `ev` with `observers`, release it, and
-/// tell the observers how the setup ended
-/// ([`TargetObserver::on_target_setup_ended`]). `generation` is that of the
-/// socket that attached the target, and `observer_timeout` what each observer
-/// may take.
-///
-/// If the setup fails, the target isn't released, but detached. Except for a
-/// tab that Chrome answers only once it is released
-/// ([`TargetAttached::answers_only_once_released`]): it is released before
-/// the answers to its setup commands can be awaited, and closed if one is a
-/// refusal. Such a tab is also closed for a failure before the release,
-/// because Chrome wouldn't start a detached one, which would stay blank.
-///
-/// ## Cancellation
-///
-/// `AssertUnwindSafe + catch_unwind` covers panics inside the observer
-/// future, not cancellation of the outer task. In practice this function
-/// runs inside a `tokio::spawn`'d task that has no `JoinHandle` retained
-/// by the actor loop — the spawned task therefore cannot be cancelled by
-/// the actor dropping. The task owns the [`Connection`] via the moved
-/// `conn` field below, so the underlying transport stays alive at least
-/// until the task completes naturally (or waits for a tab's site to
-/// respond). The only way for in-flight CDP
-/// calls to orphan is a runtime-wide shutdown, in which case the entire
-/// process is tearing down and the calls are moot.
-async fn handle_target_attached(
-    conn: Connection,
-    generation: u64,
-    ev: TargetAttached,
-    observers: Vec<Arc<dyn TargetObserver>>,
-    observer_timeout: Duration,
-) {
-    const RELEASE: &str = "Runtime.runIfWaitingForDebugger";
-    let session_id = ev.session_id.as_str();
-    let on_session = || Some(session_id.to_owned());
-    let connection = Arc::downgrade(&conn.inner);
-    let late = ev.answers_only_once_released();
-    let unanswered = Mutex::new(Vec::new());
-
-    let mut setup = run_observers(
-        &conn,
-        generation,
-        &ev,
-        late.then_some(&unanswered),
-        &observers,
-        observer_timeout,
-    )
-    .await;
-    if setup.is_ok() && !late {
-        let _ = conn.call_raw(RELEASE, json!({}), on_session()).await;
-    } else if setup.is_ok() {
-        let _ = conn.enqueue(RELEASE.into(), json!({}), on_session()).await;
-        // The site may take forever to respond, which mustn't keep the
-        // connection alive.
-        drop(conn);
-        let unanswered = unanswered
-            .into_inner()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        setup = await_answers(unanswered).await;
-    }
-
-    let outcome = match &setup {
-        Ok(()) => Ok(()),
-        // An ordinary end, with nothing left to detach or close: Chrome
-        // detached the session during its setup (the page removed the
-        // iframe, or the tab was closed), or, for a late tab, the connection
-        // ended.
-        Err(SetupFailure {
-            observer,
-            error: ObserverError::Call(CallError::Transport(error)),
-        }) if late || matches!(error, TransportError::SessionDetached) => {
-            debug!(observer, %session_id, %error, "the target went away during its setup");
-            return;
-        }
-        Err(SetupFailure { observer, error }) => {
-            let then = if late { "closing the tab" } else { "detaching" };
-            error!(observer, %session_id, %error, "a target's setup failed; {then}");
-            Err(error)
-        }
-    };
-    for obs in &observers {
-        let told = obs.on_target_setup_ended(session_id, outcome);
-        notify(obs.as_ref(), session_id, observer_timeout, told).await;
-    }
-    if outcome.is_err()
-        && let Some(inner) = connection.upgrade()
-    {
-        let (method, params) = if late {
-            let target_id = &ev.target_info.target_id;
-            ("Target.closeTarget", json!({ "targetId": target_id }))
-        } else {
-            let params = json!({ "sessionId": session_id });
-            ("Target.detachFromTarget", params)
-        };
-        let _ = Connection { inner }.call_raw(method, params, None).await;
-    }
-}
+/// Who the setup of a target failed for, if not for an observer.
+const TRANSPORT: &str = "transport";
 
 /// Why the setup of a target failed.
 struct SetupFailure {
-    /// The [`TargetObserver::name`] of the observer whose setup it was.
+    /// The [`TargetObserver::name`] of the observer whose setup it was, or
+    /// [`TRANSPORT`] for the release.
     observer: &'static str,
     error: ObserverError,
+}
+
+/// The failure of a target's setup that is due to `error`, which the release
+/// of the target ended with.
+fn failed_release(error: ObserverError) -> SetupFailure {
+    SetupFailure {
+        observer: TRANSPORT,
+        error,
+    }
 }
 
 /// Run `observers` one after another on the just-attached target of `ev`,
@@ -762,27 +677,30 @@ async fn run_observers(
     Ok(())
 }
 
-/// Await Chrome's answers to the commands `unanswered` of a released target,
-/// until one is a refusal.
+/// Await Chrome's answers to all the commands `unanswered` of a released
+/// target, or the first refusal: Chrome may refuse one command at once, and
+/// another only when the site has responded.
 async fn await_answers(unanswered: Vec<Unanswered>) -> Result<(), SetupFailure> {
-    for command in unanswered {
-        let observer = command.observer;
+    let answers = unanswered.into_iter().map(|command| async move {
         let answer = match command.reply.await {
             Ok(reply) => decode_reply(reply),
             // The actor died.
             Err(_) => Err(CallError::Transport(TransportError::Shutdown)),
         };
-        check_answer(command.method, answer, command.tolerates)
-            .map_err(|error| SetupFailure { observer, error })?;
-    }
-    Ok(())
+        check_answer(command.method, answer, command.tolerates).map_err(|error| SetupFailure {
+            observer: command.observer,
+            error,
+        })
+    });
+    futures::future::try_join_all(answers).await.map(drop)
 }
 
-/// Run `told`, a call that tells `observer` something about the session
-/// `session_id`, for at most `timeout`. The transport can't do anything about
-/// a panic or a timeout, so it only logs them.
+/// Run `told`, the call of the method `hook` that tells `observer` something
+/// about the session `session_id`, for at most `timeout`. The transport can't
+/// do anything about a panic or a timeout, so it only logs them.
 async fn notify(
     observer: &dyn TargetObserver,
+    hook: &'static str,
     session_id: &str,
     timeout: Duration,
     told: impl Future<Output = ()>,
@@ -792,10 +710,126 @@ async fn notify(
         Ok(Ok(())) => {}
         Ok(Err(panic)) => {
             let panic = panic_payload(&panic);
-            error!(observer, %session_id, %panic, "an observer panicked when told of a target's end or setup");
+            error!(observer, %session_id, %panic, "an observer panicked in {hook}");
         }
         Err(_) => {
-            warn!(observer, %session_id, "an observer timed out when told of a target's end or setup");
+            warn!(observer, %session_id, "an observer timed out in {hook}");
+        }
+    }
+}
+
+/// Set up the just-attached target of `ev` with `observers`, release it, and
+/// tell the observers how the setup ended
+/// ([`TargetObserver::on_target_setup_ended`]). `generation` is that of the
+/// socket that attached the target, and `observer_timeout` what each observer
+/// may take.
+///
+/// If the setup fails, the target isn't released, but detached. Except for a
+/// tab that Chrome answers only once it is released
+/// ([`TargetAttached::answers_only_once_released`]): it is released before
+/// the answers to its setup commands can be awaited, and closed if one is a
+/// refusal. Such a tab is also closed for a failure before the release,
+/// because Chrome wouldn't start a detached one, which would stay blank.
+///
+/// ## Cancellation
+///
+/// `AssertUnwindSafe + catch_unwind` covers panics inside the observer
+/// future, not cancellation of the outer task. In practice this function
+/// runs inside a `tokio::spawn`'d task that has no `JoinHandle` retained
+/// by the actor loop — the spawned task therefore cannot be cancelled by
+/// the actor dropping. The task owns the [`Connection`] via the moved
+/// `conn` field below, so the underlying transport stays alive at least
+/// until the task completes naturally (or waits for a tab's site to
+/// respond). The only way for in-flight CDP
+/// calls to orphan is a runtime-wide shutdown, in which case the entire
+/// process is tearing down and the calls are moot.
+async fn handle_target_attached(
+    conn: Connection,
+    generation: u64,
+    ev: TargetAttached,
+    observers: Vec<Arc<dyn TargetObserver>>,
+    observer_timeout: Duration,
+) {
+    const RELEASE: &str = "Runtime.runIfWaitingForDebugger";
+    let session_id = ev.session_id.as_str();
+    let on_session = || Some(session_id.to_owned());
+    let connection = Arc::downgrade(&conn.inner);
+    let late = ev.answers_only_once_released();
+    let unanswered = Mutex::new(Vec::new());
+
+    let mut setup = run_observers(
+        &conn,
+        generation,
+        &ev,
+        late.then_some(&unanswered),
+        &observers,
+        observer_timeout,
+    )
+    .await;
+    let observed = setup.is_ok();
+    if observed && !late {
+        let released = conn.call_raw(RELEASE, json!({}), on_session()).await;
+        setup = check_answer(RELEASE.into(), released, |_| false).map_err(failed_release);
+    } else if observed {
+        let released = conn.enqueue(RELEASE.into(), json!({}), on_session()).await;
+        // The site may take forever to respond, which mustn't keep the
+        // connection alive.
+        drop(conn);
+        let mut unanswered = unanswered
+            .into_inner()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        setup = match released {
+            Ok(reply) => {
+                unanswered.push(Unanswered {
+                    observer: TRANSPORT,
+                    method: RELEASE.into(),
+                    reply,
+                    tolerates: |_| false,
+                });
+                await_answers(unanswered).await
+            }
+            Err(error) => Err(failed_release(error.into())),
+        };
+    }
+
+    let outcome = match &setup {
+        Ok(()) => Ok(()),
+        // An ordinary end, with nothing left to detach or close: the page
+        // removed the iframe, say, or the tab was closed, or the connection
+        // ended. (An observer may return the error of another connection.)
+        Err(SetupFailure {
+            error: ObserverError::Call(CallError::Transport(error)),
+            ..
+        }) if observed || matches!(error, TransportError::SessionDetached) => {
+            debug!(%session_id, %error, "the target went away during its setup");
+            return;
+        }
+        Err(SetupFailure { observer, error }) => {
+            let then = if late { "closing the tab" } else { "detaching" };
+            error!(observer, %session_id, %error, "a target's setup failed; {then}");
+            Err(error)
+        }
+    };
+    for obs in &observers {
+        let told = obs.on_target_setup_ended(session_id, outcome);
+        let hook = "on_target_setup_ended";
+        notify(obs.as_ref(), hook, session_id, observer_timeout, told).await;
+    }
+    // After a reconnect, the target has a new session, whose setup may be
+    // fine.
+    if outcome.is_err()
+        && let Some(conn) = connection.upgrade().map(|inner| Connection { inner })
+        && conn.connection_generation() == generation
+    {
+        let (method, params) = if late {
+            let target_id = &ev.target_info.target_id;
+            ("Target.closeTarget", json!({ "targetId": target_id }))
+        } else {
+            let params = json!({ "sessionId": session_id });
+            ("Target.detachFromTarget", params)
+        };
+        if let Err(error) = conn.call_raw(method, params, None).await {
+            debug!(%session_id, %error, "{method} failed after a failed setup");
         }
     }
 }
