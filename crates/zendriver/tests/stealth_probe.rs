@@ -19,7 +19,7 @@ use zendriver::stealth::{Platform, StealthProfile};
 use zendriver::{Browser, BrowserBuilder, Persona};
 use zendriver_testkit::{
     FixtureServer, PINNED_HARDWARE, PROBE_JS, PROBE_PATH, check_known_disagreements, disagreements,
-    eval, launch_for_test, load,
+    eval, launch_for_test, load, wait_loaded,
 };
 
 /// Load the probe in a browser launched from `builder`, and check that its
@@ -80,6 +80,30 @@ async fn probe_agrees_under_native() {
 #[tokio::test]
 async fn probe_agrees_under_spoofed() {
     check("spoofed", spoofed(StealthProfile::spoofed())).await;
+}
+
+/// A tab that a `target="_blank"` link opens gets the same setup, though
+/// Chrome accepts it only once the tab runs.
+#[tokio::test]
+async fn probe_agrees_in_a_tab_that_a_link_opens() {
+    let server = FixtureServer::start().await;
+    let browser = launch_for_test(spoofed(StealthProfile::spoofed())).await;
+    let main = browser.main_tab();
+    load(&main, &server.url("127.0.0.1", "/plain")).await;
+    let link = format!("<a id=link href={PROBE_PATH} target=_blank>Probe</a>");
+    let link = Value::String(link);
+    eval(&main, &format!("document.body.innerHTML = {link}")).await;
+    let link = main.find().css("#link").one().await.expect("the link");
+    let popup = main.expect_popup();
+    link.click().await.expect("a click on the link");
+    let tab = popup.await.expect("the link's tab");
+    wait_loaded(&tab, &server.url("127.0.0.1", PROBE_PATH)).await;
+    let probe = eval(&tab, PROBE_JS).await;
+    let found = disagreements(&probe, &server.requests());
+    browser.close().await;
+    if let Err(mismatch) = check_known_disagreements("spoofed", &found, &[]) {
+        panic!("{mismatch}\nProbe: {probe:#}");
+    }
 }
 
 /// The book's example, and what MCP's `spoof_windows` launches.

@@ -206,6 +206,11 @@ pub enum ZendriverError {
     /// within its budget: 5 s for each observer in the chain, plus 5 s. A
     /// page that zendriver doesn't set up as a tab at all, such as
     /// `chrome://version`, also ends at that budget.
+    ///
+    /// Also of a tab that a page opened (see [`crate::Tab::expect_popup`]),
+    /// if it closed at once, or if Chrome refused a command that sets it up,
+    /// and zendriver closed it for that reason. A call on a [`crate::Tab`]
+    /// that was handed out before then fails with this error too.
     #[error("the tab of target {target_id} was not set up: {reason}")]
     TabSetup {
         /// The id of the page target.

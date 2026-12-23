@@ -24,6 +24,7 @@ same shape).
 | Wait for network idle | `await page.waitForLoadState("networkidle")` | `tab.wait_for_idle().await?` |
 | Wait for a URL | `await page.waitForURL("**/target.html")` | `tab.wait_for_url("/target.html").await?` (a `&str` matches by substring; pass an anchored `Regex` for an exact URL) |
 | Wait for the next navigation | `await Promise.all([page.waitForNavigation(), locator.click()])` (deprecated there in favour of `waitForURL`) | `let nav = tab.expect_navigation(); el.click().await?; nav.await?` |
+| Wait for the tab that a click opens | `const popup = page.waitForEvent("popup"); await locator.click(); await popup` | `let popup = tab.expect_popup(); el.click().await?; popup.await?` |
 | Find one element (CSS) | `page.locator("button").click()` | `tab.find().css("button").one().await?.click().await?` |
 | Find by text | `page.getByText("Submit")` | `tab.find().text("Submit").one().await?` |
 | Find by ARIA role | `page.getByRole("button", { name: "Go" })` | `tab.find().role_named(AriaRole::Button, "Go").one().await?` |

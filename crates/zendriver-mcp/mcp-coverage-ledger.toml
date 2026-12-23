@@ -1166,6 +1166,23 @@ covered = "browser_click.wait_for_navigation / browser_press.wait_for_navigation
 api = "zendriver::tab::Tab::wait_for_url"
 covered = "browser_wait_for_url"
 
+# ── Tabs that a page opens: Tab::expect_popup / Tab::opener_id ─────────────
+[[entry]]
+api = "zendriver::popup"
+covered = "browser_click / browser_tap / browser_press / browser_key_sequence (opened_tab in their output)"
+
+[[entry]]
+api = "zendriver::PopupExpectation"
+covered = "browser_click / browser_tap / browser_press / browser_key_sequence (opened_tab in their output)"
+
+[[entry]]
+api = "zendriver::tab::Tab::expect_popup"
+covered = "browser_click / browser_tap / browser_press / browser_key_sequence (opened_tab in their output)"
+
+[[entry]]
+api = "zendriver::tab::Tab::opener_id"
+covered = "browser_tab_list (opener_id)"
+
 # ── Interception precedence (decision #15): one ordered list per tab ───────
 [[entry]]
 api = "zendriver::interception"

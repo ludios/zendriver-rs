@@ -2437,10 +2437,10 @@ impl BrowserInner {
 const TAB_SETUP_EVENTS: &[&str] = &["Target.attachedToTarget", "Target.detachedFromTarget"];
 
 impl BrowserInner {
-    /// A subscription to the browser session's [`TAB_SETUP_EVENTS`] that
-    /// arrive after this call, for [`Self::wait_for_tab`].
-    fn tab_setup_events(&self) -> zendriver_transport::SessionEvents {
-        SessionHandle::new_root(self.conn.clone()).events(TAB_SETUP_EVENTS)
+    /// A subscription to the [`TAB_SETUP_EVENTS`] of the browser session of
+    /// `conn` that arrive after this call, for [`Self::wait_for_tab`].
+    pub(crate) fn tab_setup_events(conn: &Connection) -> zendriver_transport::SessionEvents {
+        SessionHandle::new_root(conn.clone()).events(TAB_SETUP_EVENTS)
     }
 
     /// Wait for the [`TabRegistrar`] to register the tab of the page target
@@ -2460,10 +2460,14 @@ impl BrowserInner {
     /// detach can be told from the detach of a session that an observer
     /// opened only if the session was known before: an unknown one fails
     /// the wait only at the deadline.
+    ///
+    /// `session_id` is the session that auto-attach opened on the target, if
+    /// the caller has taken that attach from `events` already.
     pub(crate) async fn wait_for_tab(
         &self,
         events: &mut zendriver_transport::SessionEvents,
         target_id: &str,
+        mut session_id: Option<String>,
     ) -> Result<Tab, ZendriverError> {
         use futures::StreamExt;
         use zendriver_transport::{SessionEnd, TransportError};
@@ -2473,7 +2477,6 @@ impl BrowserInner {
         // observer may open, and close, others of its own. After a gap in
         // the events, the first one seen may be such another one, so
         // nothing is learned from them any more.
-        let mut session_id = None;
         let mut learning = true;
         loop {
             // Enabled before the read, so that an insert between the read
@@ -2525,14 +2528,14 @@ impl BrowserInner {
                     // ones, without learning a session from them.
                     Some(Err(SessionEnd::Overflowed)) => {
                         learning = false;
-                        *events = self.tab_setup_events();
+                        *events = Self::tab_setup_events(&self.conn);
                     }
                     // The known session, if any, doesn't exist on the new
                     // socket.
                     Some(Err(SessionEnd::Reconnected)) => {
                         learning = false;
                         session_id = None;
-                        *events = self.tab_setup_events();
+                        *events = Self::tab_setup_events(&self.conn);
                     }
                     Some(Err(SessionEnd::Shutdown)) | None => {
                         return Err(TransportError::Shutdown.into());
@@ -2573,7 +2576,7 @@ impl BrowserInner {
         // Chrome opens an empty URL as about:blank, and ignores its case.
         let navigates = !url.is_empty() && !url.eq_ignore_ascii_case("about:blank");
         params["url"] = serde_json::Value::String(url);
-        let mut events = self.tab_setup_events();
+        let mut events = Self::tab_setup_events(&self.conn);
         let res = self
             .conn
             .call_raw("Target.createTarget", params, None)
@@ -2586,7 +2589,7 @@ impl BrowserInner {
             })?
             .to_string();
 
-        let tab = match self.wait_for_tab(&mut events, &target_id).await {
+        let tab = match self.wait_for_tab(&mut events, &target_id, None).await {
             Ok(tab) => tab,
             Err(e @ ZendriverError::TabSetup { .. }) => {
                 // The page may well be running (the transport releases a
@@ -2811,7 +2814,8 @@ fn is_chrome_page(url: &str) -> bool {
 /// it, the rest of the chain has sent its setup, and Chrome answers only once
 /// the tab's site has responded ([`PausedSession::apply`]). That may take
 /// forever, so the tab is registered before that, for a caller to see it and
-/// close it.
+/// close it. [`crate::tab::Setup`] says whether the answers have come;
+/// [`Tab::expect_popup`] waits for them.
 ///
 /// This barrier only holds when every earlier observer actually reaches
 /// completion. An earlier observer's `Err`/panic/`Required`-policy timeout
@@ -2943,7 +2947,15 @@ impl TargetObserver for TabRegistrar {
                         .browser_context_id
                         .clone()
                         .filter(|id| browser.default_context_id.as_ref() != Some(id)),
+                    session.target_info.opener_id.clone(),
                 );
+                // A tab that a page opens starts its first load at the
+                // release. (One that was open before zendriver attached to it
+                // may have loaded already.)
+                if session.waiting_for_debugger && session.target_info.opener_id.is_some() {
+                    tab.arm_first_load().await;
+                    session.apply("Page.enable", json!({})).await?;
+                }
                 // Network on, acknowledged (within a budget), before the tab
                 // is registered — and so before `new_tab` returns it: see
                 // `Tab::enable_network`. A target that is gone already (a
@@ -3027,13 +3039,25 @@ impl TargetObserver for TabRegistrar {
         // Tab path first — if the detached session backs a Tab, remove it.
         // If it was an OOPIF (no matching tab), fall through to the OOPIF
         // sweep which walks each tab's frames map.
-        let removed_tab = browser.tabs.write().await.remove(session_id).is_some();
-        if removed_tab {
+        let removed_tab = browser.tabs.write().await.remove(session_id);
+        if let Some(tab) = removed_tab {
+            tab.closed_before_its_setup_ended();
             // Mirror the insert-side notify so any future watchers (e.g.
             // a `wait_for_tab_count` helper) can listen on the same channel.
             browser.tabs_changed.notify_waiters();
         } else {
             let _ = crate::frame::oopif::deregister_oopif_frame(&browser, session_id).await;
+        }
+    }
+
+    async fn on_target_setup_ended(&self, session_id: &str, outcome: Result<(), &ObserverError>) {
+        let Some(browser) = self.browser.get().and_then(Weak::upgrade) else {
+            return;
+        };
+        // This observer runs last, so if the setup failed before the
+        // target's release, there is no tab.
+        if let Some(tab) = browser.tabs.read().await.get(session_id) {
+            tab.setup_ended(outcome);
         }
     }
 }
@@ -3861,16 +3885,18 @@ pub(crate) async fn finish_connect(
     // replies, and every page target that appears later (paused until the
     // observer chain on it has run). The observer chain runs once on each,
     // and its last observer, the registrar, sets up each one's tab.
-    let mut main_events = inner.tab_setup_events();
+    let mut main_events = BrowserInner::tab_setup_events(&inner.conn);
     let user_tabs: Vec<_> = user_tabs
         .into_iter()
-        .map(|id| (id, inner.tab_setup_events()))
+        .map(|id| (id, BrowserInner::tab_setup_events(&inner.conn)))
         .collect();
     inner
         .conn
         .call_raw("Target.setAutoAttach", auto_attach_params(), None)
         .await?;
-    let main_tab = inner.wait_for_tab(&mut main_events, &target_id).await?;
+    let main_tab = inner
+        .wait_for_tab(&mut main_events, &target_id, None)
+        .await?;
     drop(main_events);
     let unset = inner.main_tab.set(main_tab);
     assert!(unset.is_ok(), "only finish_connect sets the main tab");
@@ -3881,7 +3907,7 @@ pub(crate) async fn finish_connect(
     // fails `connect`.
     let inner_ref = &inner;
     let waits = user_tabs.into_iter().map(|(id, mut events)| async move {
-        match inner_ref.wait_for_tab(&mut events, &id).await {
+        match inner_ref.wait_for_tab(&mut events, &id, None).await {
             Ok(_) => Ok(()),
             Err(ZendriverError::TabSetup { reason, .. }) => {
                 warn!(target_id = %id, reason, "a tab open at connect was not set up");
@@ -8307,10 +8333,10 @@ mod tests {
         let inner = test_only_inner_with(conn.clone(), |inner| {
             inner.tab_setup_budget = Duration::from_secs(1);
         });
-        let mut events = inner.tab_setup_events();
+        let mut events = BrowserInner::tab_setup_events(&inner.conn);
         let waiting = tokio::spawn({
             let inner = inner.clone();
-            async move { inner.wait_for_tab(&mut events, "T7").await }
+            async move { inner.wait_for_tab(&mut events, "T7", None).await }
         });
         // Auto-attach's attach of T7 is lost in the overflow.
         for (target, session) in [("T2", "S2"), ("T3", "S3"), ("T7", "S7")] {

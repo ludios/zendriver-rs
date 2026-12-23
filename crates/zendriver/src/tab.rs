@@ -25,8 +25,9 @@ use std::time::Duration;
 
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
+use tokio::sync::watch;
 use tracing::{trace, warn};
-use zendriver_transport::{DialogInfo, SessionHandle};
+use zendriver_transport::{DialogInfo, ObserverError, SessionHandle};
 
 use crate::dialog::unless_dialog;
 use crate::error::{Result, ZendriverError};
@@ -35,6 +36,7 @@ use crate::input::InputController;
 use crate::load_tracker::LoadTracker;
 use crate::navigation::{NavigationExpectation, Target};
 use crate::network_idle::IdleLossPolicy;
+use crate::popup::PopupExpectation;
 use crate::screenshot::ScreenshotBuilder;
 use crate::url_matcher::UrlMatcher;
 
@@ -374,6 +376,10 @@ pub(crate) struct TabInner {
     /// [`Tab::wait_for_load`] to take. `None` when that call already took
     /// it, or no such navigation happened.
     pub(crate) pending_load: tokio::sync::Mutex<Option<LoadTracker>>,
+    /// The `targetId` of the page that opened this tab, if one did.
+    pub(crate) opener_id: Option<String>,
+    /// How far this tab's setup has come.
+    pub(crate) setup: watch::Sender<Setup>,
     /// The one owner of this tab's `Fetch` domain: every entry of the tab's
     /// interception, and its proxy credentials, go through it.
     #[cfg(feature = "interception")]
@@ -382,6 +388,22 @@ pub(crate) struct TabInner {
     /// `browser.trackers`, when tracker blocking is on.
     #[cfg(feature = "interception")]
     pub(crate) browser_intercept: std::sync::OnceLock<zendriver_interception::InterceptHandle>,
+}
+
+/// How far the setup of a tab has come: the commands that the observer chain
+/// sends to its target. A [`Tab`] of a target that Chrome answers before it
+/// runs (any but one that can't reach its opener) is registered only once
+/// Chrome has accepted them all.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Setup {
+    /// Chrome hasn't accepted every command yet, or the tab hasn't been
+    /// released.
+    Pending,
+    /// Chrome has accepted every command, and the tab runs.
+    Done,
+    /// The tab is closed, or about to be, without a complete setup, for this
+    /// reason (for a human to read).
+    Failed(String),
 }
 
 impl Drop for TabInner {
@@ -457,6 +479,11 @@ impl Default for IdleOptions {
 /// pages, and a page busy running script answers only once its script yields.
 pub(crate) const NETWORK_ENABLE_BUDGET: Duration = Duration::from_secs(2);
 
+/// How long to wait for Chrome's answers to a tab's setup before going on
+/// without them (see [`Tab::await_setup`]). Chrome gives them once the tab's
+/// site has responded, which may be never.
+pub(crate) const SETUP_ANSWER_BUDGET: Duration = Duration::from_secs(2);
+
 impl Tab {
     /// Wrap a page target and start its background trackers.
     ///
@@ -467,6 +494,8 @@ impl Tab {
     /// - `browser_context_id`: the isolated `BrowserContext` the target is
     ///   in, or `None` for the default one (see
     ///   `BrowserInner::default_context_id`).
+    /// - `opener_id`: the `targetId` of the page that opened the target, if
+    ///   one did.
     ///
     /// The caller must await [`Tab::enable_network`] before it hands the tab
     /// out; see there.
@@ -476,6 +505,7 @@ impl Tab {
         input: Arc<InputController>,
         target_id: String,
         browser_context_id: Option<String>,
+        opener_id: Option<String>,
     ) -> Self {
         // Build the per-Tab network tracker + spawn its background task,
         // which maintains the in-flight set in response to
@@ -548,6 +578,8 @@ impl Tab {
                 frames,
                 frame_lifecycle_cancel,
                 pending_load: tokio::sync::Mutex::new(None),
+                opener_id,
+                setup: watch::Sender::new(Setup::Pending),
             }
         });
 
@@ -624,13 +656,16 @@ impl Tab {
             zendriver_stealth::InputProfile::native(),
             42,
         );
-        Self::new(
+        let tab = Self::new(
             session,
             browser,
             input,
             target_id.to_string(),
             browser_context_id.map(str::to_string),
-        )
+            None,
+        );
+        tab.setup_ended(Ok(()));
+        tab
     }
 
     /// CDP `targetId` for the page target this tab wraps.
@@ -653,6 +688,86 @@ impl Tab {
     #[must_use]
     pub fn target_id(&self) -> &str {
         &self.inner.target_id
+    }
+
+    /// The [`Tab::target_id`] of the tab that opened this one, by a link, a
+    /// form or `window.open`, even if this tab can't reach it
+    /// (`rel="noopener"`, which Chrome assumes for a `target="_blank"` link).
+    ///
+    /// `None` for a tab that opened otherwise: by
+    /// [`Browser::new_tab`](crate::Browser::new_tab) or its siblings, by hand,
+    /// or by a Ctrl, Shift or middle click on a link. If the opener had closed
+    /// already when zendriver attached to this tab, this is the tab that had
+    /// opened the opener, if there is one.
+    ///
+    /// To get hold of the tab that a click opens, see [`Tab::expect_popup`].
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// # async fn ex() -> zendriver::Result<()> {
+    /// # let browser = zendriver::Browser::builder().launch().await?;
+    /// # let tab = browser.main_tab();
+    /// // Close every tab that this one has opened.
+    /// for other in browser.tabs().await {
+    ///     if other.opener_id() == Some(tab.target_id()) {
+    ///         other.close().await?;
+    ///     }
+    /// }
+    /// # Ok(()) }
+    /// ```
+    #[must_use]
+    pub fn opener_id(&self) -> Option<&str> {
+        self.inner.opener_id.as_deref()
+    }
+
+    /// Record how the setup of this tab's target ended. The transport closes
+    /// the tab if it failed.
+    pub(crate) fn setup_ended(&self, outcome: Result<(), &ObserverError>) {
+        self.inner.setup.send_replace(match outcome {
+            Ok(()) => Setup::Done,
+            Err(error) => Setup::Failed(format!("{error}, so zendriver closed the tab")),
+        });
+    }
+
+    /// Record that this tab is closed, which matters if its setup hadn't
+    /// ended.
+    pub(crate) fn closed_before_its_setup_ended(&self) {
+        self.inner.setup.send_if_modified(|setup| {
+            let pending = *setup == Setup::Pending;
+            if pending {
+                let reason = "the tab closed before its setup ended, as when it was opened for a \
+                              download";
+                *setup = Setup::Failed(reason.to_owned());
+            }
+            pending
+        });
+    }
+
+    /// Wait until the setup of this tab's target has ended, for at most
+    /// `budget`.
+    ///
+    /// # Errors
+    ///
+    /// [`ZendriverError::TabSetup`] if it failed.
+    pub(crate) async fn await_setup(&self, budget: Duration) -> Result<()> {
+        let mut setup = self.inner.setup.subscribe();
+        let ended = setup.wait_for(|setup| *setup != Setup::Pending);
+        // The sender lives as long as `self`.
+        let _ = tokio::time::timeout(budget, ended).await;
+        self.setup_failure().map_or(Ok(()), Err)
+    }
+
+    /// The error of a tab whose setup failed, and which is therefore closed;
+    /// `None` for any other tab.
+    fn setup_failure(&self) -> Option<ZendriverError> {
+        let Setup::Failed(reason) = &*self.inner.setup.borrow() else {
+            return None;
+        };
+        Some(ZendriverError::TabSetup {
+            target_id: self.target_id().to_owned(),
+            reason: reason.clone(),
+        })
     }
 
     /// Per-Tab [`InputController`].
@@ -998,11 +1113,12 @@ impl Tab {
     }
 
     /// Helper: call a CDP method on this tab's session, parsing transport
-    /// errors into `ZendriverError`.
+    /// errors into `ZendriverError`. If the tab is closed because its setup
+    /// failed, the error says so.
     pub(crate) async fn call(&self, method: &str, params: Value) -> Result<Value> {
         trace!(%method, "tab.call");
-        let res = self.inner.session.call(method, params).await?;
-        Ok(res)
+        let reply = self.inner.session.call(method, params).await;
+        reply.map_err(|error| self.setup_failure().unwrap_or(error.into()))
     }
 
     /// Send `method`, which starts a navigation of the main frame, and arm
@@ -1088,6 +1204,13 @@ impl Tab {
         *self.inner.pending_load.lock().await = Some(tracker);
     }
 
+    /// Arm the next [`Tab::wait_for_load`] to wait for the first load of this
+    /// tab, which a page has opened and which hasn't started to run.
+    pub(crate) async fn arm_first_load(&self) {
+        let tracker = LoadTracker::for_popup(&self.inner.session, self.target_id());
+        *self.inner.pending_load.lock().await = Some(tracker);
+    }
+
     /// Wait until the main frame has finished loading.
     ///
     /// After a navigation that zendriver starts — [`Tab::goto`],
@@ -1096,7 +1219,9 @@ impl Tab {
     /// opening the tab with [`crate::Browser::new_tab_at`],
     /// [`crate::Browser::new_window_at`] or
     /// [`crate::BrowserContext::new_tab_at`] — that is the navigation it
-    /// started, or one that began after it.
+    /// started, or one that began after it. In a tab that a page has opened
+    /// (see [`Tab::expect_popup`]), the first call waits for the tab's first
+    /// load.
     ///
     /// Otherwise it waits only if the current document hasn't finished
     /// loading. A navigation that a click or a key press starts leaves the
@@ -1112,7 +1237,9 @@ impl Tab {
     /// Returns [`ZendriverError::Timeout`] when the main frame is still
     /// loading after 30s; [`ZendriverError::DialogOpen`] when a JavaScript
     /// dialog that nobody expects holds the load up (call this again once it
-    /// is answered); [`ZendriverError::EventStreamIncomplete`] when the
+    /// is answered); [`ZendriverError::TabSetup`] when the tab was closed
+    /// because its setup failed (see [`Tab::expect_popup`]);
+    /// [`ZendriverError::EventStreamIncomplete`] when the
     /// wait fell so far behind the tab's events that they overflowed its
     /// queue; [`ZendriverError::Navigation`] if the tab is closed or its
     /// connection closes or is replaced first (because Chrome exited,
@@ -1143,7 +1270,10 @@ impl Tab {
             let mut pending = self.inner.pending_load.lock().await;
             pending.get_or_insert(tracker);
         }
-        waited
+        waited.map_err(|error| self.setup_failure().unwrap_or(error))?;
+        // Chrome answers the last of the setup before the load ends, but the
+        // transport may not have looked at the answers yet.
+        self.await_setup(SETUP_ANSWER_BUDGET).await
     }
 
     /// The dialog that the navigation which the tab started last is about to
@@ -1249,6 +1379,62 @@ impl Tab {
             // If one is open, only a navigation that closes it can follow.
             self.inner.session.open_dialog(),
         )
+    }
+
+    /// Arm a wait for the next tab that this tab's page opens, before the
+    /// action that opens it.
+    ///
+    /// Create the expectation **before** the click, key press or script that
+    /// opens the tab, and await it after. It resolves with the new [`Tab`],
+    /// whose [`Tab::opener_id`] is this tab's [`Tab::target_id`], whether a
+    /// link (`target="_blank"`), a form or `window.open` opened it, in the
+    /// main frame or in an iframe. A Ctrl, Shift or middle click on a link
+    /// also opens a tab, but Chrome doesn't say from which page, so it doesn't
+    /// count: look for such a tab in [`Browser::tabs`](crate::Browser::tabs).
+    ///
+    /// The new tab is set up like every other one (stealth, observers,
+    /// interception), before its page's first script. If its site responds
+    /// slowly, the expectation resolves 2 s after the tab opened, without
+    /// Chrome's answers to that setup. If the setup fails, zendriver closes the
+    /// tab; every call on a [`Tab`] that was handed out before then fails with
+    /// [`ZendriverError::TabSetup`]. The page may still be loading: see
+    /// [`Tab::wait_for_load`].
+    ///
+    /// Not every click opens a tab. To find out without a wait for one, see
+    /// [`PopupExpectation::opened`](crate::PopupExpectation::opened).
+    ///
+    /// Bounded by a 30 s timeout, which
+    /// [`PopupExpectation::timeout`](crate::PopupExpectation::timeout)
+    /// changes.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ZendriverError::Timeout`] when this tab has opened none
+    /// within the timeout; [`ZendriverError::TabSetup`] when the new tab's
+    /// setup failed, or it closed again at once, as when a link in a new tab
+    /// starts a download; [`ZendriverError::DialogOpen`] while a JavaScript
+    /// dialog that nobody expects is open on this tab before it opens a new
+    /// one (once it is answered, the expectation can be awaited again, if it
+    /// was awaited by reference); and [`ZendriverError::Navigation`] if this
+    /// tab is closed, or its connection ends or is replaced, before it opens a
+    /// new one.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// # async fn ex() -> zendriver::Result<()> {
+    /// # let browser = zendriver::Browser::builder().launch().await?;
+    /// # let tab = browser.main_tab();
+    /// let link = tab.find().css("a[target=_blank]").one().await?;
+    /// let popup = tab.expect_popup();
+    /// link.click().await?;
+    /// let new_tab = popup.await?;
+    /// new_tab.wait_for_load().await?;
+    /// assert_eq!(new_tab.opener_id(), Some(tab.target_id()));
+    /// # Ok(()) }
+    /// ```
+    pub fn expect_popup(&self) -> PopupExpectation {
+        PopupExpectation::new(self)
     }
 
     /// Wait until the main frame is at a URL matching `pattern`, and the
@@ -1509,8 +1695,9 @@ impl Tab {
     ///
     /// # Errors
     ///
-    /// Returns [`ZendriverError::Navigation`] when Chrome returns no URL or
-    /// the URL is unparseable.
+    /// Returns [`ZendriverError::Navigation`] when the URL is unparseable, or
+    /// the tab has none yet: a page opened it (see [`Tab::expect_popup`]), and
+    /// its site hasn't responded.
     ///
     /// # Examples
     ///
@@ -1527,7 +1714,10 @@ impl Tab {
         let res = self.call("Target.getTargetInfo", json!({})).await?;
         let s = res["targetInfo"]["url"]
             .as_str()
-            .ok_or_else(|| ZendriverError::Navigation("target has no url".into()))?;
+            .filter(|url| !url.is_empty())
+            .ok_or_else(|| {
+                ZendriverError::Navigation("the tab has no page yet, so it has no URL".into())
+            })?;
         url::Url::parse(s).map_err(|e| ZendriverError::Navigation(e.to_string()))
     }
 

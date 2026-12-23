@@ -48,6 +48,46 @@ way for the main tab.
 [`Browser::new_tab_at()`]: https://docs.rs/zendriver/latest/zendriver/struct.Browser.html#method.new_tab_at
 [`ZendriverError::TabSetup`]: https://docs.rs/zendriver/latest/zendriver/enum.ZendriverError.html#variant.TabSetup
 
+## Tabs that a page opens
+
+A `target="_blank"` link, a form with that target, and `window.open` open a
+tab. Get hold of it with [`Tab::expect_popup()`], created **before** the
+click:
+
+```rust,no_run
+# async fn ex() -> zendriver::Result<()> {
+# let browser = zendriver::Browser::builder().launch().await?;
+# let tab = browser.main_tab();
+let link = tab.find().css("a[target=_blank]").one().await?;
+let popup = tab.expect_popup();
+link.click().await?;
+let new_tab = popup.await?;
+new_tab.wait_for_load().await?;
+assert_eq!(new_tab.opener_id(), Some(tab.target_id()));
+# Ok(()) }
+```
+
+It gets the same setup as a tab that you open, before its page's first
+script. If that setup fails, zendriver closes the tab, and the await (or, if
+the tab was handed out by then, the next call on it) fails with
+[`ZendriverError::TabSetup`]. The new tab isn't activated, and nothing about
+the old one changes.
+
+If you don't know whether a click opens a tab, ask instead of waiting:
+[`PopupExpectation::opened()`] says at once whether it has. Chrome tells of a
+tab that a click opens before it answers the click. (A tab that the page's
+script opens later, after a request, say, takes a wait.)
+
+[`Tab::opener_id()`] is the [`Tab::target_id()`] of the tab that opened a tab,
+so you can also find such tabs in [`Browser::tabs()`]. A Ctrl, Shift or
+middle click on a link opens a tab too, but Chrome doesn't say from which
+page: `expect_popup` doesn't see it, and its `opener_id()` is `None`.
+
+[`Tab::expect_popup()`]: https://docs.rs/zendriver/latest/zendriver/struct.Tab.html#method.expect_popup
+[`Tab::opener_id()`]: https://docs.rs/zendriver/latest/zendriver/struct.Tab.html#method.opener_id
+[`Tab::target_id()`]: https://docs.rs/zendriver/latest/zendriver/struct.Tab.html#method.target_id
+[`PopupExpectation::opened()`]: https://docs.rs/zendriver/latest/zendriver/struct.PopupExpectation.html#method.opened
+
 ## Iterating tabs
 
 ```rust,no_run
@@ -66,8 +106,7 @@ currently-registered tab, including:
 - On a browser from `connect()`, the tabs that were open when it
   connected (except Chrome's own pages, such as `chrome://newtab/`).
 - Tabs you opened via `new_tab*`.
-- Tabs page scripts opened via `window.open(...)` (auto-attach wires
-  these into the registrar).
+- Tabs that a page opened, by a link, a form or `window.open(...)`.
 
 Order is unspecified — the registry is a `HashMap` keyed by
 `sessionId`. Tabs that close concurrently disappear from the snapshot on

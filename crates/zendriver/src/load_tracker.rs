@@ -13,7 +13,7 @@
 //! ([`SessionHandle::events`]), so create it before the action that
 //! navigates. A tracker for a load that may have begun before it was
 //! created asks the page first whether that load has finished
-//! ([`Initial::question`]).
+//! ([`Initial::has_finished`]).
 
 use std::pin::Pin;
 use std::sync::Arc;
@@ -25,7 +25,7 @@ use serde_json::json;
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use tracing::warn;
-use zendriver_transport::{DialogInfo, SessionEnd, SessionHandle};
+use zendriver_transport::{CallError, DialogInfo, SessionEnd, SessionHandle};
 
 use crate::dialog::unless_dialog;
 use crate::error::{Result, ZendriverError, wait_ended};
@@ -63,21 +63,41 @@ enum Initial {
     /// A new tab's first navigation, which may not have started: loading
     /// until the page has left `about:blank` and loaded, or a stop arrives.
     NewTab,
+    /// The first load of a tab that a page has opened and that hasn't
+    /// started to run: loading until a stop arrives, or the tab is at
+    /// `about:blank` for good. Chrome sends a stop also when the tab gets no
+    /// page (a download, a site that responds with 204), but doesn't always
+    /// send a start (seen with Chrome 159).
+    Popup,
     /// The current document's: loading until it has loaded, or a stop
     /// arrives.
     Current,
 }
 
 impl Initial {
-    /// What to ask the page first, for a load that may have begun before
-    /// the tracker: an expression that evaluates to `"complete"` once that
-    /// load has finished.
-    fn question(self) -> Option<&'static str> {
-        match self {
-            Self::Navigating => None,
-            Self::NewTab => Some(LEFT_BLANK),
-            Self::Current => Some(READY_STATE),
+    /// Ask Chrome on `session` whether this load, which may have begun
+    /// before the tracker, has finished already. Turns the Page domain on
+    /// first, so that every event after the answer is delivered.
+    async fn has_finished(self, session: &SessionHandle) -> Result<bool, CallError> {
+        if self == Self::Navigating {
+            return Ok(false);
         }
+        let ask = |method, params| session.call_through_dialogs(method, params);
+        ask("Page.enable", json!({})).await?;
+        let expression = match self {
+            Self::NewTab => LEFT_BLANK,
+            Self::Navigating | Self::Current => READY_STATE,
+            // The page can't tell: until its site responds, it is a blank
+            // document too. Chrome gives the target the URL `about:blank`
+            // only once it is there for good, and an empty one before that.
+            Self::Popup => {
+                let info = ask("Target.getTargetInfo", json!({})).await?;
+                return Ok(info["targetInfo"]["url"] == "about:blank");
+            }
+        };
+        let params = json!({ "expression": expression, "returnByValue": true });
+        let reply = ask("Runtime.evaluate", params).await?;
+        Ok(reply["result"]["value"] == "complete")
     }
 }
 
@@ -103,35 +123,6 @@ fn changes(
     }))
 }
 
-/// Whether `expression` evaluates to `"complete"` in `session`'s main
-/// world, after enabling the Page domain (so every event after this call is
-/// delivered). `None` if the evaluation failed, which is logged.
-async fn probe_complete(session: &SessionHandle, expression: &str) -> Option<bool> {
-    let reply = async {
-        session
-            .call_through_dialogs("Page.enable", json!({}))
-            .await?;
-        session
-            .call_through_dialogs(
-                "Runtime.evaluate",
-                json!({ "expression": expression, "returnByValue": true }),
-            )
-            .await
-    }
-    .await;
-    match reply {
-        Ok(reply) => Some(reply["result"]["value"] == "complete"),
-        Err(e) => {
-            warn!(
-                error = %e,
-                %expression,
-                "load state probe failed; taking the frame as loading"
-            );
-            None
-        }
-    }
-}
-
 /// Whether a change is already waiting in `changes`, without waiting for
 /// one.
 fn change_queued(changes: &mut Peekable<impl Stream<Item = Change> + Unpin>) -> bool {
@@ -139,7 +130,7 @@ fn change_queued(changes: &mut Peekable<impl Stream<Item = Change> + Unpin>) -> 
 }
 
 /// Feed `changes` into `load`, for the load `initial`. `session` is the
-/// one the changes come from, for [`Initial::question`].
+/// one the changes come from, for [`Initial::has_finished`].
 async fn follow(
     changes: impl Stream<Item = Change> + Unpin,
     session: SessionHandle,
@@ -147,13 +138,16 @@ async fn follow(
     load: watch::Sender<Load>,
 ) {
     let mut changes = changes.peekable();
-    if let Some(question) = initial.question() {
-        let complete = probe_complete(&session, question).await;
-        // A change that arrived while the page answered is newer than the
-        // answer, so the frame stays loading until that change is taken.
-        if !change_queued(&mut changes) && complete == Some(true) {
-            load.send_replace(Load::Loaded);
+    let finished = initial.has_finished(&session).await.unwrap_or_else(|e| {
+        if !matches!(e, CallError::Transport(_)) {
+            warn!(error = %e, ?initial, "Chrome didn't say whether the frame has loaded; taking it as loading");
         }
+        false
+    });
+    // A change that arrived while Chrome answered is newer than the answer,
+    // so the frame stays loading until that change is taken.
+    if finished && !change_queued(&mut changes) {
+        load.send_replace(Load::Loaded);
     }
     // Whether a stop ends the load the tracker waits for: for a navigation,
     // only once the navigation has started.
@@ -257,6 +251,13 @@ impl LoadTracker {
     /// the caller doesn't wait for the answer.
     pub(crate) fn for_new_tab(session: &SessionHandle, frame_id: &str) -> Self {
         Self::start(session, frame_id, Initial::NewTab)
+    }
+
+    /// For a tab that a page has opened, and that Chrome hasn't started to
+    /// run yet; its main frame's id is `frame_id`, on `session`: loading
+    /// until its first load has ended.
+    pub(crate) fn for_popup(session: &SessionHandle, frame_id: &str) -> Self {
+        Self::start(session, frame_id, Initial::Popup)
     }
 
     /// For the current document of frame `frame_id` on `session`: loading
@@ -423,6 +424,25 @@ mod tests {
         let res = tracker.wait(SHORT).await;
         assert!(matches!(res, Err(ZendriverError::Timeout(_))), "{res:?}");
         conn.shutdown();
+    }
+
+    /// The tracker for a tab that a page opens asks Chrome for the target's
+    /// URL: at `about:blank`, the tab has loaded; with none yet, it is loading
+    /// until a stop arrives, though Chrome sent no start.
+    #[tokio::test]
+    async fn a_popups_first_load_ends_at_about_blank_or_a_stop() {
+        for (url, loaded) in [("about:blank", true), ("", false)] {
+            let (mut mock, conn) = MockConnection::pair();
+            let mut tracker = LoadTracker::for_popup(&SessionHandle::new(conn.clone(), "S1"), "F");
+            answer(&mut mock, "Page.enable", json!({})).await;
+            let info = json!({ "targetInfo": { "url": url } });
+            answer(&mut mock, "Target.getTargetInfo", info).await;
+            let early = tracker.wait(SHORT).await;
+            assert_eq!(early.is_ok(), loaded, "at {url:?}: {early:?}");
+            emit(&mock, false, "F", "S1").await;
+            tracker.wait(LONG).await.expect("loaded after it stopped");
+            conn.shutdown();
+        }
     }
 
     /// When the page can't answer, the frame counts as loading until a stop

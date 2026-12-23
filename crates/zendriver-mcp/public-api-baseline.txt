@@ -1730,6 +1730,23 @@ impl<'tab> core::marker::Unpin for zendriver::pdf::PdfBuilder<'tab>
 impl<'tab> core::marker::UnsafeUnpin for zendriver::pdf::PdfBuilder<'tab>
 impl<'tab> !core::panic::unwind_safe::RefUnwindSafe for zendriver::pdf::PdfBuilder<'tab>
 impl<'tab> !core::panic::unwind_safe::UnwindSafe for zendriver::pdf::PdfBuilder<'tab>
+pub mod zendriver::popup
+pub struct zendriver::popup::PopupExpectation
+impl zendriver::popup::PopupExpectation
+pub fn zendriver::popup::PopupExpectation::opened(&mut self) -> core::option::Option<&str>
+pub fn zendriver::popup::PopupExpectation::timeout(self, core::time::Duration) -> Self
+impl core::fmt::Debug for zendriver::popup::PopupExpectation
+pub fn zendriver::popup::PopupExpectation::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::future::future::Future for zendriver::popup::PopupExpectation
+pub type zendriver::popup::PopupExpectation::Output = core::result::Result<zendriver::tab::Tab, zendriver::error::ZendriverError>
+pub fn zendriver::popup::PopupExpectation::poll(core::pin::Pin<&mut Self>, &mut core::task::wake::Context<'_>) -> core::task::poll::Poll<Self::Output>
+impl core::marker::Freeze for zendriver::popup::PopupExpectation
+impl core::marker::Send for zendriver::popup::PopupExpectation
+impl !core::marker::Sync for zendriver::popup::PopupExpectation
+impl core::marker::Unpin for zendriver::popup::PopupExpectation
+impl core::marker::UnsafeUnpin for zendriver::popup::PopupExpectation
+impl !core::panic::unwind_safe::RefUnwindSafe for zendriver::popup::PopupExpectation
+impl !core::panic::unwind_safe::UnwindSafe for zendriver::popup::PopupExpectation
 pub mod zendriver::query
 pub mod zendriver::query::actionability
 pub mod zendriver::query::modifiers
@@ -2196,6 +2213,7 @@ pub fn zendriver::tab::Tab::dialog(&self) -> core::option::Option<zendriver::dia
 pub async fn zendriver::tab::Tab::evaluate<T: serde_core::de::DeserializeOwned>(&self, impl core::convert::AsRef<str>) -> zendriver::error::Result<T>
 pub async fn zendriver::tab::Tab::evaluate_main<T: serde_core::de::DeserializeOwned>(&self, impl core::convert::AsRef<str>) -> zendriver::error::Result<T>
 pub fn zendriver::tab::Tab::expect_navigation(&self) -> zendriver::navigation::NavigationExpectation
+pub fn zendriver::tab::Tab::expect_popup(&self) -> zendriver::popup::PopupExpectation
 pub async fn zendriver::tab::Tab::flash_point(&self, f64, f64) -> zendriver::error::Result<()>
 pub async fn zendriver::tab::Tab::forward(&self) -> zendriver::error::Result<()>
 pub async fn zendriver::tab::Tab::frame_by_name(&self, &str) -> zendriver::error::Result<core::option::Option<zendriver::frame::Frame>>
@@ -2212,6 +2230,7 @@ pub async fn zendriver::tab::Tab::mouse_click(&self, f64, f64) -> zendriver::err
 pub async fn zendriver::tab::Tab::mouse_click_with(&self, f64, f64, zendriver::element::actions::ClickOptions) -> zendriver::error::Result<()>
 pub async fn zendriver::tab::Tab::mouse_drag(&self, (f64, f64), (f64, f64), usize) -> zendriver::error::Result<()>
 pub async fn zendriver::tab::Tab::mouse_move(&self, f64, f64) -> zendriver::error::Result<()>
+pub fn zendriver::tab::Tab::opener_id(&self) -> core::option::Option<&str>
 pub async fn zendriver::tab::Tab::reload(&self) -> zendriver::error::Result<()>
 pub async fn zendriver::tab::Tab::reload_with(&self, zendriver::tab::ReloadOptions) -> zendriver::error::Result<()>
 pub fn zendriver::tab::Tab::request(&self) -> zendriver::request::RequestBuilder<'_>
@@ -3947,6 +3966,22 @@ impl<'tab> core::marker::Unpin for zendriver::pdf::PdfBuilder<'tab>
 impl<'tab> core::marker::UnsafeUnpin for zendriver::pdf::PdfBuilder<'tab>
 impl<'tab> !core::panic::unwind_safe::RefUnwindSafe for zendriver::pdf::PdfBuilder<'tab>
 impl<'tab> !core::panic::unwind_safe::UnwindSafe for zendriver::pdf::PdfBuilder<'tab>
+pub struct zendriver::PopupExpectation
+impl zendriver::popup::PopupExpectation
+pub fn zendriver::popup::PopupExpectation::opened(&mut self) -> core::option::Option<&str>
+pub fn zendriver::popup::PopupExpectation::timeout(self, core::time::Duration) -> Self
+impl core::fmt::Debug for zendriver::popup::PopupExpectation
+pub fn zendriver::popup::PopupExpectation::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::future::future::Future for zendriver::popup::PopupExpectation
+pub type zendriver::popup::PopupExpectation::Output = core::result::Result<zendriver::tab::Tab, zendriver::error::ZendriverError>
+pub fn zendriver::popup::PopupExpectation::poll(core::pin::Pin<&mut Self>, &mut core::task::wake::Context<'_>) -> core::task::poll::Poll<Self::Output>
+impl core::marker::Freeze for zendriver::popup::PopupExpectation
+impl core::marker::Send for zendriver::popup::PopupExpectation
+impl !core::marker::Sync for zendriver::popup::PopupExpectation
+impl core::marker::Unpin for zendriver::popup::PopupExpectation
+impl core::marker::UnsafeUnpin for zendriver::popup::PopupExpectation
+impl !core::panic::unwind_safe::RefUnwindSafe for zendriver::popup::PopupExpectation
+impl !core::panic::unwind_safe::UnwindSafe for zendriver::popup::PopupExpectation
 pub struct zendriver::ReloadOptions
 pub zendriver::ReloadOptions::ignore_cache: bool
 pub zendriver::ReloadOptions::script_to_evaluate_on_load: core::option::Option<alloc::string::String>
@@ -4102,6 +4137,7 @@ pub fn zendriver::tab::Tab::dialog(&self) -> core::option::Option<zendriver::dia
 pub async fn zendriver::tab::Tab::evaluate<T: serde_core::de::DeserializeOwned>(&self, impl core::convert::AsRef<str>) -> zendriver::error::Result<T>
 pub async fn zendriver::tab::Tab::evaluate_main<T: serde_core::de::DeserializeOwned>(&self, impl core::convert::AsRef<str>) -> zendriver::error::Result<T>
 pub fn zendriver::tab::Tab::expect_navigation(&self) -> zendriver::navigation::NavigationExpectation
+pub fn zendriver::tab::Tab::expect_popup(&self) -> zendriver::popup::PopupExpectation
 pub async fn zendriver::tab::Tab::flash_point(&self, f64, f64) -> zendriver::error::Result<()>
 pub async fn zendriver::tab::Tab::forward(&self) -> zendriver::error::Result<()>
 pub async fn zendriver::tab::Tab::frame_by_name(&self, &str) -> zendriver::error::Result<core::option::Option<zendriver::frame::Frame>>
@@ -4118,6 +4154,7 @@ pub async fn zendriver::tab::Tab::mouse_click(&self, f64, f64) -> zendriver::err
 pub async fn zendriver::tab::Tab::mouse_click_with(&self, f64, f64, zendriver::element::actions::ClickOptions) -> zendriver::error::Result<()>
 pub async fn zendriver::tab::Tab::mouse_drag(&self, (f64, f64), (f64, f64), usize) -> zendriver::error::Result<()>
 pub async fn zendriver::tab::Tab::mouse_move(&self, f64, f64) -> zendriver::error::Result<()>
+pub fn zendriver::tab::Tab::opener_id(&self) -> core::option::Option<&str>
 pub async fn zendriver::tab::Tab::reload(&self) -> zendriver::error::Result<()>
 pub async fn zendriver::tab::Tab::reload_with(&self, zendriver::tab::ReloadOptions) -> zendriver::error::Result<()>
 pub fn zendriver::tab::Tab::request(&self) -> zendriver::request::RequestBuilder<'_>

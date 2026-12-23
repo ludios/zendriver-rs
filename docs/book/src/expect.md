@@ -9,7 +9,10 @@ by the time `expect_*` returns, so the event cannot slip past.
 
 `expect_navigation`, which waits for the next navigation of the page (armed
 just before the click or key press that is to start it), follows the same
-pattern but needs no feature: see [Waiting for navigation](./navigation.md).
+pattern but doesn't need the feature: see
+[Waiting for navigation](./navigation.md). So does `expect_popup`, which
+waits for the tab that a click opens: see
+[Tabs that a page opens](./multi-tab.md#tabs-that-a-page-opens).
 
 Enable it in `Cargo.toml`:
 

@@ -35,16 +35,13 @@ use std::time::Duration;
 use futures::{Stream, StreamExt};
 use serde_json::{Value, json};
 use tokio::task::JoinHandle;
-use tokio::time::Sleep;
 use tracing::warn;
 use url::Url;
 use zendriver_transport::{DialogInfo, SessionEnd, SessionHandle};
 
 use crate::error::{Result, ZendriverError, wait_ended};
 use crate::url_matcher::UrlMatcher;
-
-/// How long a [`NavigationExpectation`] waits unless told otherwise.
-const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
+use crate::wait_limits::WaitLimits;
 
 /// The scheme of Chrome's error page, shown for a navigation that failed.
 const ERROR_PAGE: &str = "chrome-error://";
@@ -342,16 +339,7 @@ async fn wait(
 #[must_use = "does nothing unless awaited"]
 pub struct NavigationExpectation {
     task: JoinHandle<Result<Navigation>>,
-    timeout: Duration,
-    /// Armed by the first poll, so that [`Self::timeout`] applies.
-    sleep: Option<Pin<Box<Sleep>>>,
-    session: SessionHandle,
-    /// The dialog of the page that is being left, which the navigation
-    /// closes; so it doesn't count.
-    old_dialog: Option<Arc<DialogInfo>>,
-    /// Waits for a dialog that would hold the navigation up; `None` until it
-    /// is polled, and again once it has found one.
-    dialog: Option<Pin<Box<dyn Future<Output = Arc<DialogInfo>> + Send + Sync>>>,
+    limits: WaitLimits,
 }
 
 impl NavigationExpectation {
@@ -367,11 +355,8 @@ impl NavigationExpectation {
         let wait = wait(session.clone(), frame_id.to_owned(), changes, target);
         Self {
             task: tokio::spawn(wait),
-            timeout: DEFAULT_TIMEOUT,
-            sleep: None,
-            session: session.clone(),
-            old_dialog,
-            dialog: None,
+            // The dialog of the page that is being left doesn't count.
+            limits: WaitLimits::new(session, old_dialog),
         }
     }
 
@@ -393,8 +378,7 @@ impl NavigationExpectation {
     /// # Ok(()) }
     /// ```
     pub fn timeout(mut self, dur: Duration) -> Self {
-        self.timeout = dur;
-        self.sleep = None;
+        self.limits.set_timeout(dur);
         self
     }
 }
@@ -402,7 +386,7 @@ impl NavigationExpectation {
 impl fmt::Debug for NavigationExpectation {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("NavigationExpectation")
-            .field("timeout", &self.timeout)
+            .field("timeout", &self.limits.timeout())
             .finish_non_exhaustive()
     }
 }
@@ -425,24 +409,10 @@ impl Future for NavigationExpectation {
                 )))
             }));
         }
-        let this = &mut *self;
-        let dialog = this.dialog.get_or_insert_with(|| {
-            let session = this.session.clone();
-            let old_dialog = this.old_dialog.clone();
-            Box::pin(async move { session.wait_for_dialog(old_dialog.as_ref()).await })
-        });
-        if let Poll::Ready(open) = dialog.as_mut().poll(cx) {
-            this.dialog = None;
-            return Poll::Ready(Err(ZendriverError::dialog_open(&open)));
+        if let Poll::Ready(open) = self.limits.poll_dialog(cx) {
+            return Poll::Ready(Err(open));
         }
-        let timeout = this.timeout;
-        let sleep = this
-            .sleep
-            .get_or_insert_with(|| Box::pin(tokio::time::sleep(timeout)));
-        match sleep.as_mut().poll(cx) {
-            Poll::Ready(()) => Poll::Ready(Err(ZendriverError::Timeout(timeout))),
-            Poll::Pending => Poll::Pending,
-        }
+        self.limits.poll_timeout(cx).map(Err)
     }
 }
 

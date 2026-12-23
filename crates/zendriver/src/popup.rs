@@ -1,0 +1,237 @@
+//! Waiting for the tab that a page opens. The entry point is
+//! [`Tab::expect_popup`].
+//!
+//! Chrome announces a new tab with a `Target.attachedToTarget` on the
+//! browser's session, whose `openerId` is the target id of the tab that
+//! opened it. It sends that before its reply to the mouse event that made the
+//! page open the tab (in 180 of 180 clicks, with Chrome 159), so an
+//! expectation knows of the tab as soon as the click has returned.
+//!
+//! [`Tab::expect_popup`]: crate::Tab::expect_popup
+
+use std::fmt;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Weak;
+use std::task::{Context, Poll};
+use std::time::Duration;
+
+use futures::StreamExt;
+use futures::task::noop_waker_ref;
+use zendriver_transport::{SessionEnd, SessionEvents, SessionHandle, TransportError};
+
+use crate::browser::BrowserInner;
+use crate::error::{Result, wait_ended};
+use crate::tab::{SETUP_ANSWER_BUDGET, Tab};
+use crate::wait_limits::WaitLimits;
+
+/// What a [`PopupExpectation`] knows of the new tab.
+enum State {
+    /// The page hasn't opened one. The stream has the browser session's
+    /// attaches and detaches since the expectation was created.
+    Waiting(SessionEvents),
+    /// The page has opened one.
+    Opened {
+        target_id: String,
+        /// Resolves with the tab, once it is set up.
+        tab: Pin<Box<dyn Future<Output = Result<Tab>> + Send>>,
+    },
+    /// The stream has ended, for this reason, so the expectation can't learn
+    /// of a new tab.
+    Ended(SessionEnd),
+}
+
+/// Awaitable handle returned by [`Tab::expect_popup`]: resolves with the new
+/// [`Tab`], or with [`ZendriverError::Timeout`] after 30 s unless
+/// [`PopupExpectation::timeout`] says otherwise. The other errors are listed
+/// there.
+///
+/// It subscribes when it is created, so a tab that opens after that can't be
+/// missed, however long it takes until the first `.await`.
+///
+/// [`Tab::expect_popup`]: crate::Tab::expect_popup
+/// [`ZendriverError::Timeout`]: crate::ZendriverError::Timeout
+#[must_use = "does nothing unless awaited"]
+pub struct PopupExpectation {
+    /// The target id of the tab whose page is to open one.
+    opener_id: String,
+    /// That tab's session, whose end is the end of the tab.
+    session: SessionHandle,
+    browser: Weak<BrowserInner>,
+    state: State,
+    limits: WaitLimits,
+}
+
+impl PopupExpectation {
+    /// Wait for the next tab that the page of `opener` opens.
+    pub(crate) fn new(opener: &Tab) -> Self {
+        let session = opener.session();
+        Self {
+            opener_id: opener.target_id().to_owned(),
+            session: session.clone(),
+            browser: opener.inner.browser.clone(),
+            state: State::Waiting(BrowserInner::tab_setup_events(session.connection())),
+            // An open dialog holds the page up, so it can't open a tab.
+            limits: WaitLimits::new(session, None),
+        }
+    }
+
+    /// Override the default 30 s timeout. Call it before the first `.await`:
+    /// the clock starts at the first poll, not when the expectation is
+    /// created.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// # use std::time::Duration;
+    /// # async fn ex() -> zendriver::Result<()> {
+    /// # let browser = zendriver::Browser::builder().launch().await?;
+    /// # let tab = browser.main_tab();
+    /// let export = tab.find().css("#export").one().await?;
+    /// // The page opens the report once its server has written it.
+    /// let popup = tab.expect_popup().timeout(Duration::from_secs(120));
+    /// export.click().await?;
+    /// let report = popup.await?;
+    /// # Ok(()) }
+    /// ```
+    pub fn timeout(mut self, dur: Duration) -> Self {
+        self.limits.set_timeout(dur);
+        self
+    }
+
+    /// The [`Tab::target_id`](crate::Tab::target_id) of the new tab if the
+    /// page has opened one already. Doesn't wait.
+    ///
+    /// Chrome tells of a tab that a click opens before it answers the click.
+    /// So once the click has returned, `None` means that it opened none, or
+    /// that the page's script opens one later (from a timer, say, or when a
+    /// request of its own has finished).
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// # async fn ex() -> zendriver::Result<()> {
+    /// # let browser = zendriver::Browser::builder().launch().await?;
+    /// # let mut tab = browser.main_tab();
+    /// let link = tab.find().css("a").one().await?;
+    /// let mut popup = tab.expect_popup();
+    /// link.click().await?;
+    /// if popup.opened().is_some() {
+    ///     tab = popup.await?;
+    /// }
+    /// # Ok(()) }
+    /// ```
+    pub fn opened(&mut self) -> Option<&str> {
+        // Takes the events that are there already.
+        let _ = self.poll_opened(&mut Context::from_waker(noop_waker_ref()));
+        match &self.state {
+            State::Opened { target_id, .. } => Some(target_id),
+            State::Waiting(_) | State::Ended(_) => None,
+        }
+    }
+
+    /// Ready once the page has opened a tab, or can't any more.
+    fn poll_opened(&mut self, cx: &mut Context<'_>) -> Poll<()> {
+        while let State::Waiting(events) = &mut self.state {
+            let event = std::task::ready!(events.poll_next_unpin(cx));
+            let event = match event {
+                Some(Ok(event)) => event,
+                Some(Err(end)) => {
+                    self.state = State::Ended(end);
+                    break;
+                }
+                None => {
+                    self.state = State::Ended(SessionEnd::Shutdown);
+                    break;
+                }
+            };
+            let params = &event.params;
+            let session_id = params["sessionId"].as_str();
+            if event.method == "Target.detachedFromTarget" {
+                if session_id == self.session.session_id() {
+                    self.state = State::Ended(SessionEnd::Detached);
+                }
+                continue;
+            }
+            let target = &params["targetInfo"];
+            if target["type"] != "page" || target["openerId"] != self.opener_id.as_str() {
+                continue;
+            }
+            let Some(target_id) = target["targetId"].as_str() else {
+                continue;
+            };
+            let target_id = target_id.to_owned();
+            let session_id = session_id.map(str::to_owned);
+            // The later events tell whether the new tab's session ends.
+            let State::Waiting(events) =
+                std::mem::replace(&mut self.state, State::Ended(SessionEnd::Shutdown))
+            else {
+                unreachable!("the state was Waiting above")
+            };
+            let tab = set_up_tab(self.browser.clone(), events, target_id.clone(), session_id);
+            self.state = State::Opened {
+                target_id,
+                tab: Box::pin(tab),
+            };
+        }
+        Poll::Ready(())
+    }
+}
+
+/// Wait for the tab of the page target `target_id`, which has just opened, and
+/// for the end of its setup, for at most [`SETUP_ANSWER_BUDGET`] after the tab is
+/// registered. `session_id` is the session that auto-attach opened on the
+/// target, and `events` has the attaches and detaches after that.
+///
+/// # Errors
+///
+/// Those of `BrowserInner::wait_for_tab` and [`Tab::await_setup`].
+async fn set_up_tab(
+    browser: Weak<BrowserInner>,
+    mut events: SessionEvents,
+    target_id: String,
+    session_id: Option<String>,
+) -> Result<Tab> {
+    let Some(browser) = browser.upgrade() else {
+        return Err(TransportError::Shutdown.into());
+    };
+    let tab = browser
+        .wait_for_tab(&mut events, &target_id, session_id)
+        .await?;
+    tab.await_setup(SETUP_ANSWER_BUDGET).await?;
+    Ok(tab)
+}
+
+impl fmt::Debug for PopupExpectation {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PopupExpectation")
+            .field("timeout", &self.limits.timeout())
+            .finish_non_exhaustive()
+    }
+}
+
+impl Future for PopupExpectation {
+    type Output = Result<Tab>;
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let this = &mut *self;
+        if this.poll_opened(cx).is_pending() {
+            if let Poll::Ready(open) = this.limits.poll_dialog(cx) {
+                return Poll::Ready(Err(open));
+            }
+        } else {
+            match &mut this.state {
+                State::Opened { tab, .. } => {
+                    if let Poll::Ready(tab) = tab.as_mut().poll(cx) {
+                        return Poll::Ready(tab);
+                    }
+                }
+                State::Ended(end) => {
+                    return Poll::Ready(Err(wait_ended(*end, "a new tab")));
+                }
+                State::Waiting(_) => unreachable!("poll_opened leaves this state"),
+            }
+        }
+        this.limits.poll_timeout(cx).map(Err)
+    }
+}
