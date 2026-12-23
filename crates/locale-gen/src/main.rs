@@ -2,12 +2,12 @@
 //! the stealth crate's locale/timezone table. Run from the workspace root:
 //!
 //! ```text
-//! cargo run -p locale-gen && cargo fmt -p zendriver-stealth
-//! cargo test -p zendriver-stealth --features geo cldr_table_invariants --locked
+//! cargo run -p locale-gen && cargo fmt -p zendriver-stealth &&
+//!     cargo test -p zendriver-stealth --features geo table_invariants --locked
 //! ```
 //!
-//! After raising a pin, check the table's diff: many countries going away, or
-//! a timezone that isn't `Area/Location`, means that an upstream format changed.
+//! After raising a pin, check the table's diff too: if many countries went
+//! away, an upstream format may have changed.
 
 use locale_gen::{emit_rust, rows_from_cldr, tz_rows_from_zone_tab};
 

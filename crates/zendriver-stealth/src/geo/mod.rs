@@ -250,4 +250,37 @@ mod tests {
         }
         assert!(!table::CLDR_VERSION.is_empty());
     }
+
+    #[test]
+    fn tz_table_invariants() {
+        let rows = table::TIMEZONES;
+        assert!(
+            (200..=300).contains(&rows.len()),
+            "row count {} out of [200,300]",
+            rows.len()
+        );
+        // sorted + unique (binary_search correctness)
+        assert!(
+            rows.windows(2).all(|w| w[0].0 < w[1].0),
+            "TIMEZONES must be strictly sorted by code"
+        );
+        for (cc, zone) in rows {
+            assert!(
+                cc.len() == 2 && cc.bytes().all(|b| b.is_ascii_uppercase()),
+                "bad country code {cc:?}"
+            );
+            // `Area/Location`, or e.g. `America/Argentina/Buenos_Aires`
+            assert!(
+                zone.contains('/')
+                    && zone.split('/').all(|part| {
+                        part.starts_with(|c: char| c.is_ascii_uppercase())
+                            && part
+                                .bytes()
+                                .all(|b| b.is_ascii_alphanumeric() || b"_-+".contains(&b))
+                    }),
+                "{cc}: bad timezone {zone:?}"
+            );
+        }
+        assert!(!table::TZDATA_VERSION.is_empty());
+    }
 }
