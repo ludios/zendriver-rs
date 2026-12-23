@@ -25,6 +25,9 @@
 //! does not leak the process. `client.cancel().await` is best-effort —
 //! the kill is the load-bearing cleanup.
 
+#[path = "support/try_call.rs"]
+mod try_call;
+
 use std::process::Stdio;
 use std::time::Duration;
 
@@ -32,6 +35,7 @@ use rmcp::ServiceExt;
 use rmcp::model::CallToolRequestParams;
 use rmcp::transport::StreamableHttpClientTransport;
 use tokio::process::{Child, Command};
+use try_call::TryCallTool as _;
 
 /// Cargo sets `CARGO_BIN_EXE_<bin name>` for integration tests in the
 /// owning crate, pointing at the freshly-built binary on disk.
@@ -111,7 +115,7 @@ async fn browser_status_round_trip_over_http() {
     );
 
     let result = client
-        .call_tool(
+        .try_call_tool(
             CallToolRequestParams::new("browser_status").with_arguments(serde_json::Map::new()),
         )
         .await

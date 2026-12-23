@@ -292,15 +292,17 @@ pub async fn cookies_get(
     state: Arc<Mutex<SessionState>>,
     input: CookiesGetInput,
 ) -> Result<CookiesGetOutput, McpServerError> {
+    let mut url = None;
+    if let Some(u) = input.url.as_deref() {
+        let parsed = url::Url::parse(u)
+            .map_err(|e| McpServerError::InvalidInput(format!("invalid url `{u}`: {e}")))?;
+        url = Some(parsed);
+    }
     let s = state.lock().await;
     let b = s.browser.as_ref().ok_or(McpServerError::BrowserNotOpen)?;
     let jar = b.cookies();
-    let cs = match input.url.as_deref() {
-        Some(u) => {
-            let parsed = url::Url::parse(u)
-                .map_err(|e| McpServerError::InvalidInput(format!("invalid url `{u}`: {e}")))?;
-            jar.for_url(&parsed).await?
-        }
+    let cs = match url {
+        Some(url) => jar.for_url(&url).await?,
         None => jar.all().await?,
     };
     let filtered: Vec<CookieDto> = match input.name {
@@ -554,11 +556,12 @@ mod tests {
 
     #[tokio::test]
     async fn cookies_get_rejects_an_invalid_url() {
-        // `BrowserNotOpen` is checked first, so we can't reach the URL
-        // parse path without a real browser. Just smoke-check the URL
-        // parser directly to lock in the error mapping shape.
-        let bad = url::Url::parse("not a url");
-        assert!(bad.is_err());
+        let input = CookiesGetInput {
+            url: Some("not a url".into()),
+            name: None,
+        };
+        let err = cookies_get(fresh(), input).await.unwrap_err();
+        assert!(matches!(err, McpServerError::InvalidInput(_)), "{err:?}");
     }
 
     /// Lossless round-trip of [`CookieDto`] through the lib's [`zendriver::Cookie`]

@@ -112,9 +112,9 @@ pub async fn request(
 mod tests {
     use super::*;
 
-    /// Confirm the json+body conflict guard fires without needing a browser.
-    #[test]
-    fn json_and_body_conflict_guard() {
+    /// `json` with `body` is refused, whether or not a browser is open.
+    #[tokio::test]
+    async fn refuses_json_with_body() {
         let input = RequestInput {
             method: HttpMethod::Post,
             url: "https://example.com".into(),
@@ -123,33 +123,8 @@ mod tests {
             json: Some(serde_json::json!({"key": "value"})),
             bypass_cors: false,
         };
-        // Both fields set — the handler would return an error.
-        assert!(input.json.is_some() && input.body.is_some());
-    }
-
-    #[test]
-    fn json_only_no_conflict() {
-        let input = RequestInput {
-            method: HttpMethod::Post,
-            url: "https://example.com".into(),
-            headers: None,
-            body: None,
-            json: Some(serde_json::json!({})),
-            bypass_cors: false,
-        };
-        assert!(!(input.json.is_some() && input.body.is_some()));
-    }
-
-    #[test]
-    fn body_only_no_conflict() {
-        let input = RequestInput {
-            method: HttpMethod::Put,
-            url: "https://example.com".into(),
-            headers: None,
-            body: Some("bytes".into()),
-            json: None,
-            bypass_cors: false,
-        };
-        assert!(!(input.json.is_some() && input.body.is_some()));
+        let state = Arc::new(Mutex::new(SessionState::new()));
+        let err = request(state, input).await.unwrap_err();
+        assert!(matches!(err, McpServerError::InvalidInput(_)), "{err:?}");
     }
 }
