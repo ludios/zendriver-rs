@@ -34,7 +34,6 @@ Bugs from the 2026-10-31 AI review ([ai-code-reviews/](ai-code-reviews/README.md
 - [ ] **CDP contract test (`cdp_contract.rs`) limits:**
   - Scopes are hand-kept, and the source scan compares only names. A new browser-scope call to a method that already has a page row isn't caught. The stronger version records the `(method, has session)` pairs actually sent during the integration suite, via a transport hook, and checks those against Chrome.
   - Quoted names whose domain isn't a CDP domain are ignored, so a misspelled domain slips through. Flagging them would need an allowlist of about 13 non-CDP names (`Math.abs`, `Chromium.app`, mock placeholders).
-- [ ] **`ChromeTree` is unverified on Windows**, where `repeated_launch_close_leaves_no_orphan_chrome_processes` matters most. `ChromeTree` reads the browser's `--user-data-dir` from its command line via `sysinfo`, and it relies on `SystemInfo.getProcessInfo`. Nothing runs the tests on Windows since the CI was removed (2026-12-23).
 
 ---
 
