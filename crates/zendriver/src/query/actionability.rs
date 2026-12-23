@@ -361,7 +361,8 @@ pub(crate) async fn check_enabled(el: &Element) -> Result<bool> {
     Ok(res.get("value").and_then(|v| v.as_bool()).unwrap_or(false))
 }
 
-/// Whether the node with the backend id `node` is `el` or inside it.
+/// Whether a click that hits the node with the backend id `node` is a click on
+/// `el`: whether `node` is `el` or inside it, or belongs to the same control.
 ///
 /// Inside means reachable from `node` by walking up the flat tree as far as
 /// the page's isolated world can see it: a pseudo-element counts as its
@@ -371,11 +372,16 @@ pub(crate) async fn check_enabled(el: &Element) -> Result<bool> {
 /// `<iframe>` (only for an iframe of the same origin, whose `frameElement`
 /// the walk can read).
 ///
+/// `el`'s control is the closest button or link around it, as in Playwright:
+/// a label with `pointer-events: none`, say, lets a click through to its
+/// button, which reacts to the click all the same. But not when `node` is in
+/// another button or link inside that control, which would react itself.
+///
 /// Resolves `node` into `el`'s world, whose context id `el`'s object id
 /// holds, and walks up from it there. A node that Chrome resolves to no
 /// object there (one in a document of another origin), or that is gone by
-/// then, isn't inside `el`.
-async fn is_inside(el: &Element, node: i64) -> Result<bool> {
+/// then, is neither.
+async fn click_reaches(el: &Element, node: i64) -> Result<bool> {
     let context_id =
         crate::isolated_world::context_id_of_object(&el.remote_object_id_cloned().await?)?;
     let tab = el.tab();
@@ -398,9 +404,13 @@ async fn is_inside(el: &Element, node: i64) -> Result<bool> {
     let js = r#"
         function(el, node) {
             const parentOf = Object.getOwnPropertyDescriptor(Node.prototype, 'parentNode').get;
+            const { closest, matches } = Element.prototype;
+            const controls = 'button, [role="button"], a, [role="link"]';
+            let control = el instanceof Element ? closest.call(el, controls) : null;
             let n = node instanceof Node ? node : node.element;
             while (n) {
-                if (n === el) return true;
+                if (n === el || n === control) return true;
+                if (n instanceof Element && matches.call(n, controls)) control = null;
                 if (n instanceof Document) {
                     n = n.defaultView && n.defaultView.frameElement;
                 } else {
@@ -421,8 +431,8 @@ async fn is_inside(el: &Element, node: i64) -> Result<bool> {
     Ok(res?.get("value").and_then(|v| v.as_bool()).unwrap_or(false))
 }
 
-/// `true` iff a click at the point that will actually be clicked would land
-/// on the element or inside it (see [`is_inside`]). Returns `false` when
+/// `true` iff a click at the point that will actually be clicked would reach
+/// the element (see [`click_reaches`]). Returns `false` when
 /// something else is at the point (an overlay, a sticky header, the element
 /// itself with `pointer-events: none` letting the click through), or nothing
 /// is (the point is outside the viewport).
@@ -497,7 +507,7 @@ pub(crate) async fn check_receives_pointer(
     if hit == el.backend_node_id_cloned().await? {
         return Ok(true);
     }
-    is_inside(el, hit).await
+    click_reaches(el, hit).await
 }
 
 /// The first of the checks in `require` that `el` fails right now, as a

@@ -123,7 +123,9 @@ async fn a_click_waits_for_its_fieldset_to_be_enabled() {
 /// under an overlay that pointer events pass through; and targets that the
 /// hit test finds something inside of: a `<span>` in a button, a `::before`
 /// covering a button, an iframe's document, and content slotted into a
-/// button in an open shadow root.
+/// button in an open shadow root. And targets inside a control: a label that
+/// lets the click through to its button, and a title in a card that is a
+/// link, under another button of the card.
 const POINTER_PAGE: &str = r#"<!doctype html>
 <style>
   #pseudo { position: relative }
@@ -145,6 +147,13 @@ const POINTER_PAGE: &str = r#"<!doctype html>
   <button id="see-through" onclick="window.seeThroughClicked = true">See-through</button>
   <div style="position: absolute; inset: 0; pointer-events: none"></div>
 </div>
+<button onclick="window.labelClicked = true">
+  <span id="label" style="display: inline-block; padding: 10px; pointer-events: none">Label</span>
+</button>
+<div role="link" style="position: relative" onclick="window.cardClicked = true">
+  <span id="card-title">Card</span>
+  <button style="position: absolute; inset: 0">Another control</button>
+</div>
 <script>
 document.getElementById('host').attachShadow({ mode: 'closed' }).innerHTML =
   '<button onclick="window.shadowClicked = true">In a closed shadow root</button>';
@@ -153,8 +162,9 @@ document.getElementById('slot-host').attachShadow({ mode: 'open' }).innerHTML =
 </script>"#;
 
 /// The hit test sees into a closed shadow root and through
-/// `pointer-events: none`, counts what it finds inside an element as the
-/// element, and refuses a click that an overlay covers.
+/// `pointer-events: none`, counts what it finds inside an element, or in the
+/// same button or link, as the element, and refuses a click that an overlay
+/// or another control covers.
 #[tokio::test]
 async fn a_click_lands_where_chromes_hit_test_says() {
     let page = Router::new().route("/pointer", get(|| async { Html(POINTER_PAGE) }));
@@ -176,6 +186,7 @@ async fn a_click_lands_where_chromes_hit_test_says() {
         ("#nested", "nestedClicked"),
         ("#pseudo", "pseudoClicked"),
         ("#frame", "frameClicked"),
+        ("#label", "labelClicked"),
     ] {
         let el = tab.find().css(target).one().await.expect(target);
         el.click()
@@ -206,14 +217,20 @@ async fn a_click_lands_where_chromes_hit_test_says() {
         .expect("click through the overlay");
     assert_eq!(eval(&tab, "window.seeThroughClicked === true").await, true);
 
-    let covered = tab.find().css("#covered").one().await.expect("button");
-    match tokio::time::timeout(Duration::from_secs(15), covered.click()).await {
-        Ok(Err(zendriver::ZendriverError::NotActionable(_, reason))) => {
-            assert!(reason.contains("occluded"), "{reason}");
+    for (target, flag) in [
+        ("#covered", "coveredClicked"),
+        ("#card-title", "cardClicked"),
+    ] {
+        let covered = tab.find().css(target).one().await.expect(target);
+        match tokio::time::timeout(Duration::from_secs(15), covered.click()).await {
+            Ok(Err(ZendriverError::NotActionable(_, reason))) => {
+                assert!(reason.contains("occluded"), "{reason}");
+            }
+            other => panic!("expected NotActionable for {target}, got {other:?}"),
         }
-        other => panic!("expected NotActionable for #covered, got {other:?}"),
+        let clicked = eval(&tab, &format!("window.{flag} === true")).await;
+        assert_eq!(clicked, false, "{target}");
     }
-    assert_eq!(eval(&tab, "window.coveredClicked === true").await, false);
     browser.close().await;
 }
 
