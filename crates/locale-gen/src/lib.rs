@@ -205,8 +205,8 @@ mod tests {
         assert_eq!(us.langs, vec!["en"]); // es below threshold (9.6 < 20, not official)
         let ch = rows.iter().find(|r| r.cc == "CH").unwrap();
         assert_eq!(ch.langs[0], "de"); // dominant official first
-        assert!(ch.langs.contains(&"fr".to_string()));
-        assert!(ch.langs.contains(&"it".to_string()));
+        assert!(ch.langs.iter().any(|lang| lang == "fr"));
+        assert!(ch.langs.iter().any(|lang| lang == "it"));
     }
 
     #[test]

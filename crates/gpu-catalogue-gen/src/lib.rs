@@ -777,7 +777,7 @@ mod join_tests {
         let aliases = pci_aliases("Navi 22 [Radeon RX 6700/6700 XT/6750 XT]");
         for want in ["radeon rx 6700", "radeon rx 6700 xt", "radeon rx 6750 xt"] {
             assert!(
-                aliases.contains(&want.to_string()),
+                aliases.iter().any(|alias| alias == want),
                 "{want} missing from {aliases:?}"
             );
         }

@@ -6994,17 +6994,17 @@ mod tests {
     fn build_flags_default_is_headless() {
         let b = BrowserBuilder::new();
         let flags = b.build_flags(Path::new("/tmp/x"));
-        assert!(flags.contains(&"--headless=new".to_string()));
-        assert!(flags.contains(&"--disable-gpu".to_string()));
-        assert!(flags.contains(&"--user-data-dir=/tmp/x".to_string()));
-        assert!(flags.contains(&"--remote-debugging-port=0".to_string()));
+        assert!(flags.iter().any(|f| f == "--headless=new"));
+        assert!(flags.iter().any(|f| f == "--disable-gpu"));
+        assert!(flags.iter().any(|f| f == "--user-data-dir=/tmp/x"));
+        assert!(flags.iter().any(|f| f == "--remote-debugging-port=0"));
     }
 
     #[test]
     fn build_flags_default_still_emits_disable_gpu() {
         let b = Browser::builder();
         let flags = b.build_flags(Path::new("/tmp/zd-test"));
-        assert!(flags.contains(&"--disable-gpu".to_string()));
+        assert!(flags.iter().any(|f| f == "--disable-gpu"));
     }
 
     #[test]
@@ -7012,11 +7012,11 @@ mod tests {
         let b = Browser::builder().gpu_backend(GpuBackend::Native);
         let flags = b.build_flags(Path::new("/tmp/zd-test"));
         assert!(
-            !flags.contains(&"--disable-gpu".to_string()),
+            !flags.iter().any(|f| f == "--disable-gpu"),
             "Native backend must not disable the GPU, got: {flags:?}"
         );
         assert!(
-            flags.contains(&"--headless=new".to_string()),
+            flags.iter().any(|f| f == "--headless=new"),
             "headless must be unaffected by the GPU backend"
         );
     }
@@ -7039,7 +7039,7 @@ mod tests {
     fn build_flags_swiftshader_backend_keeps_disable_gpu() {
         let b = Browser::builder().gpu_backend(GpuBackend::SwiftShader);
         let flags = b.build_flags(Path::new("/tmp/zd-test"));
-        assert!(flags.contains(&"--disable-gpu".to_string()));
+        assert!(flags.iter().any(|f| f == "--disable-gpu"));
     }
 
     #[test]
@@ -7053,7 +7053,7 @@ mod tests {
             Browser::builder().stealth(StealthProfile::native().gpu_backend(GpuBackend::Native));
         let flags = b.build_flags(Path::new("/tmp/zd-test"));
         assert!(
-            !flags.contains(&"--disable-gpu".to_string()),
+            !flags.iter().any(|f| f == "--disable-gpu"),
             "profile-only Native backend must not disable the GPU, got: {flags:?}"
         );
         assert!(
@@ -7069,11 +7069,11 @@ mod tests {
             .gpu_backend(GpuBackend::SwiftShader);
         let flags = b.build_flags(Path::new("/tmp/zd-test"));
         assert!(
-            flags.contains(&"--disable-gpu".to_string()),
+            flags.iter().any(|f| f == "--disable-gpu"),
             "builder's SwiftShader must win and keep --disable-gpu, got: {flags:?}"
         );
         assert!(
-            flags.contains(&"--use-angle=swiftshader".to_string()),
+            flags.iter().any(|f| f == "--use-angle=swiftshader"),
             "got: {flags:?}"
         );
         assert!(
@@ -7090,7 +7090,7 @@ mod tests {
         // must be byte-for-byte identical.
         let b = Browser::builder().stealth(StealthProfile::native());
         let flags = b.build_flags(Path::new("/tmp/zd-test"));
-        assert!(flags.contains(&"--disable-gpu".to_string()));
+        assert!(flags.iter().any(|f| f == "--disable-gpu"));
     }
 
     #[test]
@@ -7431,7 +7431,7 @@ mod tests {
             let b = Browser::builder().headless(false).gpu_backend(backend);
             let flags = b.build_flags(Path::new("/tmp/zd-test"));
             assert!(
-                !flags.contains(&"--disable-gpu".to_string()),
+                !flags.iter().any(|f| f == "--disable-gpu"),
                 "headful must never disable the GPU, backend={backend:?}"
             );
         }
@@ -7520,8 +7520,8 @@ mod tests {
     fn build_flags_suppresses_password_popups() {
         let b = BrowserBuilder::new();
         let flags = b.build_flags(Path::new("/tmp/x"));
-        assert!(flags.contains(&"--password-store=basic".to_string()));
-        assert!(flags.contains(&"--disable-save-password-bubble".to_string()));
+        assert!(flags.iter().any(|f| f == "--password-store=basic"));
+        assert!(flags.iter().any(|f| f == "--disable-save-password-bubble"));
         assert!(
             flags
                 .iter()
@@ -7534,7 +7534,7 @@ mod tests {
         let b = BrowserBuilder::new().headless(false);
         let flags = b.build_flags(Path::new("/tmp/x"));
         assert!(!flags.iter().any(|f| f.starts_with("--headless")));
-        assert!(!flags.contains(&"--disable-gpu".to_string()));
+        assert!(!flags.iter().any(|f| f == "--disable-gpu"));
     }
 
     #[test]
@@ -7564,7 +7564,7 @@ mod tests {
 
         // At launch, the userinfo-stripped `--proxy-server=` flag is emitted.
         let flags = b.build_flags(Path::new("/tmp/x"));
-        assert!(flags.contains(&"--proxy-server=http://host:3128".to_string()));
+        assert!(flags.iter().any(|f| f == "--proxy-server=http://host:3128"));
     }
 
     /// A proxy URL that doesn't parse fails `launch` and `connect` before they
@@ -7611,7 +7611,7 @@ mod tests {
             .proxy("http://host:3128");
         assert!(b.check_proxy().is_ok());
         let flags = b.build_flags(Path::new("/tmp/x"));
-        assert!(flags.contains(&"--proxy-server=http://host:3128".to_string()));
+        assert!(flags.iter().any(|f| f == "--proxy-server=http://host:3128"));
     }
 
     #[test]
@@ -7640,7 +7640,7 @@ mod tests {
             .arg("https://example.com")
             .build_flags(Path::new("/tmp/x"));
         assert!(
-            !flags.contains(&"about:blank".to_string()),
+            !flags.iter().any(|f| f == "about:blank"),
             "explicit positional URL should suppress about:blank in {flags:?}"
         );
         assert_eq!(
@@ -7656,21 +7656,21 @@ mod tests {
     fn lang_flag_present() {
         let b = BrowserBuilder::new().lang("en-US");
         let flags = b.build_flags(Path::new("/tmp/x"));
-        assert!(flags.contains(&"--lang=en-US".to_string()));
+        assert!(flags.iter().any(|f| f == "--lang=en-US"));
     }
 
     #[test]
     fn user_agent_flag_present() {
         let b = BrowserBuilder::new().user_agent("MyAgent/1.0");
         let flags = b.build_flags(Path::new("/tmp/x"));
-        assert!(flags.contains(&"--user-agent=MyAgent/1.0".to_string()));
+        assert!(flags.iter().any(|f| f == "--user-agent=MyAgent/1.0"));
     }
 
     #[test]
     fn sandbox_false_adds_no_sandbox() {
         let b = BrowserBuilder::new().sandbox(false);
         let flags = b.build_flags(Path::new("/tmp/x"));
-        assert!(flags.contains(&"--no-sandbox".to_string()));
+        assert!(flags.iter().any(|f| f == "--no-sandbox"));
     }
 
     #[test]
@@ -7680,7 +7680,7 @@ mod tests {
         // so this is unaffected by the CI env var.
         let b = BrowserBuilder::new();
         let flags = b.build_flags(Path::new("/tmp/x"));
-        assert!(!flags.contains(&"--no-sandbox".to_string()));
+        assert!(!flags.iter().any(|f| f == "--no-sandbox"));
     }
 
     // ----- C2: expert mode -----------------------------------------------
@@ -7690,11 +7690,11 @@ mod tests {
         let b = BrowserBuilder::new().expert(true);
         let flags = b.build_flags(Path::new("/tmp/x"));
         assert!(
-            flags.contains(&"--disable-web-security".to_string()),
+            flags.iter().any(|f| f == "--disable-web-security"),
             "expected --disable-web-security in {flags:?}"
         );
         assert!(
-            flags.contains(&"--disable-site-isolation-trials".to_string()),
+            flags.iter().any(|f| f == "--disable-site-isolation-trials"),
             "expected --disable-site-isolation-trials in {flags:?}"
         );
     }
@@ -7702,8 +7702,8 @@ mod tests {
     #[test]
     fn expert_off_omits_expert_flags() {
         let flags = BrowserBuilder::new().build_flags(Path::new("/tmp/x"));
-        assert!(!flags.contains(&"--disable-web-security".to_string()));
-        assert!(!flags.contains(&"--disable-site-isolation-trials".to_string()));
+        assert!(!flags.iter().any(|f| f == "--disable-web-security"));
+        assert!(!flags.iter().any(|f| f == "--disable-site-isolation-trials"));
     }
 
     // ----- C3: extensions ------------------------------------------------
@@ -7713,15 +7713,17 @@ mod tests {
         let b = BrowserBuilder::new().add_extension("a").add_extension("b");
         let flags = b.build_flags(Path::new("/tmp/x"));
         assert!(
-            flags.contains(&"--load-extension=a,b".to_string()),
+            flags.iter().any(|f| f == "--load-extension=a,b"),
             "expected --load-extension=a,b in {flags:?}"
         );
         assert!(
-            flags.contains(&"--disable-extensions-except=a,b".to_string()),
+            flags.iter().any(|f| f == "--disable-extensions-except=a,b"),
             "expected --disable-extensions-except=a,b in {flags:?}"
         );
         assert!(
-            flags.contains(&"--enable-unsafe-extension-debugging".to_string()),
+            flags
+                .iter()
+                .any(|f| f == "--enable-unsafe-extension-debugging"),
             "expected --enable-unsafe-extension-debugging in {flags:?}"
         );
     }
@@ -7754,7 +7756,11 @@ mod tests {
                 .iter()
                 .any(|f| f.starts_with("--disable-extensions-except"))
         );
-        assert!(!flags.contains(&"--enable-unsafe-extension-debugging".to_string()));
+        assert!(
+            !flags
+                .iter()
+                .any(|f| f == "--enable-unsafe-extension-debugging")
+        );
         assert!(
             !flags
                 .iter()
