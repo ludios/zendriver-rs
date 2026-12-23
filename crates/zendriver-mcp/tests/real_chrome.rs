@@ -344,39 +344,46 @@ async fn cookies_get_by_url_and_delete() {
     );
 }
 
-/// `browser_click` with `wait_for_navigation` replies once the page the
-/// click leads to has loaded.
-#[tokio::test]
-async fn click_with_wait_for_navigation_waits_for_the_page_it_leads_to() {
-    let fixtures = FixtureServer::start().await;
-    let mut server = McpServer::start(Transport::Stdio).await;
-    // `fresh=1`: each load of the page asks for the slow resource anew.
-    let slow = fixtures.url("127.0.0.1", "/slow-load?fresh=1");
-    let start = fixtures.url("127.0.0.1", "/plain?link=/slow-load%3Ffresh%3D1");
-    server.open_at(json!({}), &start).await;
+/// Call `tool` with `arguments`, which lead the tab to `url`, a `/slow-load`
+/// page of `fixtures`. Assert that the reply comes once that page has loaded.
+async fn assert_replies_after_load(
+    fixtures: &FixtureServer,
+    server: &McpServer,
+    tool: &str,
+    arguments: Value,
+    url: &str,
+) {
     let since = fixtures.requests_to("/slow-resource").len();
-    server
-        .call(
-            "browser_click",
-            json!({
-                "css": "#link",
-                "wait_for_navigation": true,
-                "timeout_ms": FIND_WITHIN_MS,
-            }),
-        )
-        .await;
+    server.call(tool, arguments).await;
     let returned = Instant::now();
     let answered = fixtures
         .last_responded_at_after("/slow-resource", since)
-        .expect("browser_click returned before the page's slow resource was answered");
-    assert_not_before(returned, answered, "browser_click: the slow resource");
+        .unwrap_or_else(|| panic!("{tool} returned before the page's slow resource was answered"));
+    assert_not_before(returned, answered, &format!("{tool}: the slow resource"));
     let state = server
         .call(
             "browser_evaluate",
             json!({ "expression": "location.href + ' ' + document.readyState" }),
         )
         .await;
-    assert_eq!(state["value"], format!("{slow} complete"));
+    assert_eq!(state["value"], format!("{url} complete"));
+}
+
+/// `browser_click` with `wait_for_navigation` replies once the page the
+/// click leads to has loaded.
+#[tokio::test]
+async fn click_with_wait_for_navigation_waits_for_the_page_it_leads_to() {
+    let fixtures = FixtureServer::start().await;
+    let mut server = McpServer::start(Transport::Stdio).await;
+    let start = fixtures.url("127.0.0.1", "/plain?link=/slow-load");
+    server.open_at(json!({}), &start).await;
+    let click = json!({
+        "css": "#link",
+        "wait_for_navigation": true,
+        "timeout_ms": FIND_WITHIN_MS,
+    });
+    let url = fixtures.url("127.0.0.1", "/slow-load");
+    assert_replies_after_load(&fixtures, &server, "browser_click", click, &url).await;
 }
 
 /// `browser_press` with `wait_for_navigation`: Enter submits the form, and
@@ -388,31 +395,27 @@ async fn press_with_wait_for_navigation_waits_for_the_page_it_leads_to() {
     server
         .open_at(json!({}), &fixtures.url("127.0.0.1", "/form"))
         .await;
+    let lead_to_slow_page = "document.querySelector('#form').action = '/slow-load'";
+    server
+        .call(
+            "browser_evaluate",
+            json!({ "expression": lead_to_slow_page }),
+        )
+        .await;
     server
         .call(
             "browser_type",
             json!({ "css": "#q", "text": "hello", "timeout_ms": FIND_WITHIN_MS }),
         )
         .await;
-    server
-        .call(
-            "browser_press",
-            json!({
-                "css": "#q",
-                "key": "Enter",
-                "wait_for_navigation": true,
-                "timeout_ms": FIND_WITHIN_MS,
-            }),
-        )
-        .await;
-    let state = server
-        .call(
-            "browser_evaluate",
-            json!({ "expression": "location.href + ' ' + document.readyState" }),
-        )
-        .await;
-    let url = fixtures.url("127.0.0.1", "/form-result?q=hello");
-    assert_eq!(state["value"], format!("{url} complete"));
+    let press = json!({
+        "css": "#q",
+        "key": "Enter",
+        "wait_for_navigation": true,
+        "timeout_ms": FIND_WITHIN_MS,
+    });
+    let url = fixtures.url("127.0.0.1", "/slow-load?q=hello");
+    assert_replies_after_load(&fixtures, &server, "browser_press", press, &url).await;
 }
 
 /// `browser_wait_for_url` after a click: it skips the `/hop` page on the way
