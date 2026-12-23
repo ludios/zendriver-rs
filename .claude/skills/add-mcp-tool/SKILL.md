@@ -39,12 +39,11 @@ Categories (one file each under `tools/`): `actions cloudflare cookies download 
 
 ```rust
 use std::sync::Arc;
-use rmcp::ErrorData;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 
-use crate::errors::{McpServerError, map_error};
+use crate::errors::McpServerError;
 use crate::state::SessionState;
 use crate::tools::common::current_tab;
 
@@ -63,13 +62,14 @@ pub struct FooInput {
 // output and use `#[serde(skip_serializing_if = "Option::is_none")]` on optional fields.
 
 pub async fn foo(state: Arc<Mutex<SessionState>>, input: FooInput)
-    -> Result<crate::tools::actions::AckOutput, ErrorData>
+    -> Result<crate::tools::actions::AckOutput, McpServerError>
 {
     let s = state.lock().await;
     let tab = current_tab(&s).await?; // surfaces BrowserNotOpen / NoCurrentTab
-    tab.some_api(input.bar)
-        .await
-        .map_err(|e| map_error(McpServerError::from(e)))?; // mandatory uniform error mapping
+    // `?` converts a `ZendriverError`. For an argument that you reject yourself, return
+    // `McpServerError::InvalidInput(text)`, never an `rmcp::ErrorData`: that would be a
+    // JSON-RPC error, which the agent may not see.
+    tab.some_api(input.bar).await?;
     Ok(crate::tools::actions::AckOutput { ok: true })
 }
 
@@ -82,7 +82,7 @@ mod tests {
         let state = Arc::new(Mutex::new(SessionState::new()));
         let err = foo(state, FooInput { bar: "x".into(), speed: None })
             .await.expect_err("expected BrowserNotOpen");
-        assert!(err.message.contains("Browser not open"));
+        assert!(matches!(err, McpServerError::BrowserNotOpen), "{err:?}");
     }
 }
 ```
@@ -95,7 +95,7 @@ mod tests {
 pub async fn browser_foo(
     &self,
     Parameters(input): Parameters<foo::FooInput>, // rmcp `Parameters(..)` wrapper is mandatory
-) -> Result<Json<actions::AckOutput>, ErrorData> {
+) -> Result<Json<actions::AckOutput>, McpServerError> {
     foo::foo(self.state.clone(), input).await.map(Json) // one-line delegate + `.map(Json)`
 }
 ```

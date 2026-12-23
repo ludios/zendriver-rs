@@ -8,12 +8,12 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use rmcp::ErrorData;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
+use zendriver::ZendriverError;
 
-use crate::errors::{McpServerError, map_error};
+use crate::errors::McpServerError;
 use crate::selectors::Selector;
 use crate::state::SessionState;
 use crate::tools::common::current_tab;
@@ -106,12 +106,12 @@ pub struct ElementState {
 pub async fn element_state(
     state: Arc<Mutex<SessionState>>,
     input: ElementStateInput,
-) -> Result<ElementState, ErrorData> {
+) -> Result<ElementState, McpServerError> {
     let s = state.lock().await;
     let tab = current_tab(&s).await?;
     let el = match resolve(&tab, &input.selector).await {
         Ok(el) => el,
-        Err(err) if is_not_found(&err) => {
+        Err(McpServerError::Zendriver(ZendriverError::ElementNotFound { .. })) => {
             // Missing element → exists=false, no other fields.
             return Ok(ElementState {
                 exists: false,
@@ -138,14 +138,8 @@ pub async fn element_state(
     );
 
     if want_visible {
-        let visible = el
-            .is_visible()
-            .await
-            .map_err(|e| map_error(McpServerError::from(e)))?;
-        let enabled = el
-            .is_enabled()
-            .await
-            .map_err(|e| map_error(McpServerError::from(e)))?;
+        let visible = el.is_visible().await?;
+        let enabled = el.is_enabled().await?;
         out.visible = Some(visible);
         out.enabled = Some(enabled);
     }
@@ -173,22 +167,10 @@ pub async fn element_state(
         });
     }
     if want_text_attrs {
-        let text = el
-            .inner_text()
-            .await
-            .map_err(|e| map_error(McpServerError::from(e)))?;
-        let attrs_map = el
-            .attrs()
-            .await
-            .map_err(|e| map_error(McpServerError::from(e)))?;
-        let inner_html = el
-            .inner_html()
-            .await
-            .map_err(|e| map_error(McpServerError::from(e)))?;
-        let outer_html = el
-            .outer_html()
-            .await
-            .map_err(|e| map_error(McpServerError::from(e)))?;
+        let text = el.inner_text().await?;
+        let attrs_map = el.attrs().await?;
+        let inner_html = el.inner_html().await?;
+        let outer_html = el.outer_html().await?;
         out.text = Some(text);
         out.attrs = Some(attrs_map.into_iter().collect());
         out.inner_html = Some(inner_html);
@@ -226,18 +208,12 @@ pub struct GetLinksOutput {
 pub async fn get_links(
     state: Arc<Mutex<SessionState>>,
     input: GetLinksInput,
-) -> Result<GetLinksOutput, ErrorData> {
+) -> Result<GetLinksOutput, McpServerError> {
     let s = state.lock().await;
     let tab = current_tab(&s).await?;
-    let urls = tab
-        .get_all_urls(input.absolute)
-        .await
-        .map_err(|e| map_error(McpServerError::from(e)))?;
+    let urls = tab.get_all_urls(input.absolute).await?;
     let sources = if input.include_sources {
-        let els = tab
-            .get_all_linked_sources()
-            .await
-            .map_err(|e| map_error(McpServerError::from(e)))?;
+        let els = tab.get_all_linked_sources().await?;
         let mut out = Vec::with_capacity(els.len());
         for el in &els {
             // Linked sources are img/script/link/etc — prefer `src`, fall
@@ -288,13 +264,10 @@ pub struct SearchResourcesOutput {
 pub async fn search_resources(
     state: Arc<Mutex<SessionState>>,
     input: SearchResourcesInput,
-) -> Result<SearchResourcesOutput, ErrorData> {
+) -> Result<SearchResourcesOutput, McpServerError> {
     let s = state.lock().await;
     let tab = current_tab(&s).await?;
-    let hits = tab
-        .search_frame_resources(&input.query)
-        .await
-        .map_err(|e| map_error(McpServerError::from(e)))?;
+    let hits = tab.search_frame_resources(&input.query).await?;
     let matches = hits
         .into_iter()
         .map(|m| ResourceMatch {
@@ -303,17 +276,6 @@ pub async fn search_resources(
         })
         .collect();
     Ok(SearchResourcesOutput { matches })
-}
-
-/// Mirror of the same predicate in [`crate::tools::find`] — kept private
-/// because the only consumer is this module's "missing element" branch.
-fn is_not_found(err: &ErrorData) -> bool {
-    err.data
-        .as_ref()
-        .and_then(|v| v.get("suggested_next"))
-        .and_then(|v| v.as_str())
-        == Some("browser_html")
-        && err.message.contains("No element matched")
 }
 
 #[cfg(test)]
@@ -355,9 +317,7 @@ mod tests {
         )
         .await
         .expect_err("must error without an open browser");
-        assert!(err.message.contains("browser_open"), "msg: {}", err.message);
-        let data = err.data.as_ref().expect("data populated");
-        assert_eq!(data["suggested_next"], "browser_open");
+        assert!(matches!(err, McpServerError::BrowserNotOpen), "{err:?}");
     }
 
     #[test]

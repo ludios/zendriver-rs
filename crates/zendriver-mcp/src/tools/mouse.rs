@@ -7,13 +7,12 @@
 
 use std::sync::Arc;
 
-use rmcp::ErrorData;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 use zendriver::ClickOptions;
 
-use crate::errors::{McpServerError, map_error};
+use crate::errors::McpServerError;
 use crate::state::SessionState;
 use crate::tools::actions::{AckOutput, MouseButtonArg};
 use crate::tools::common::{ModifierArg, current_tab, modifiers_to_bits};
@@ -72,14 +71,11 @@ fn default_steps() -> usize {
 pub async fn mouse(
     state: Arc<Mutex<SessionState>>,
     input: MouseInput,
-) -> Result<AckOutput, ErrorData> {
+) -> Result<AckOutput, McpServerError> {
     let s = state.lock().await;
     let tab = current_tab(&s).await?;
     match input.action {
-        MouseAction::Move => tab
-            .mouse_move(input.x, input.y)
-            .await
-            .map_err(|e| map_error(McpServerError::from(e)))?,
+        MouseAction::Move => tab.mouse_move(input.x, input.y).await?,
         MouseAction::Click => {
             let opts = ClickOptions {
                 button: input.button.unwrap_or_default().into(),
@@ -87,31 +83,23 @@ pub async fn mouse(
                 modifiers: modifiers_to_bits(&input.modifiers),
                 ..Default::default()
             };
-            tab.mouse_click_with(input.x, input.y, opts)
-                .await
-                .map_err(|e| map_error(McpServerError::from(e)))?;
+            tab.mouse_click_with(input.x, input.y, opts).await?;
         }
         MouseAction::Drag => {
             let to_x = input.to_x.ok_or_else(|| {
-                ErrorData::invalid_params(
-                    "`to_x` and `to_y` are required for action `drag`".to_string(),
-                    None,
+                McpServerError::InvalidInput(
+                    "`to_x` and `to_y` are required for action `drag`".into(),
                 )
             })?;
             let to_y = input.to_y.ok_or_else(|| {
-                ErrorData::invalid_params(
-                    "`to_x` and `to_y` are required for action `drag`".to_string(),
-                    None,
+                McpServerError::InvalidInput(
+                    "`to_x` and `to_y` are required for action `drag`".into(),
                 )
             })?;
             tab.mouse_drag((input.x, input.y), (to_x, to_y), input.steps)
-                .await
-                .map_err(|e| map_error(McpServerError::from(e)))?;
+                .await?;
         }
-        MouseAction::Tap => tab
-            .tap(input.x, input.y)
-            .await
-            .map_err(|e| map_error(McpServerError::from(e)))?,
+        MouseAction::Tap => tab.tap(input.x, input.y).await?,
     }
     Ok(AckOutput { ok: true })
 }
@@ -140,6 +128,6 @@ mod tests {
         )
         .await
         .expect_err("expected BrowserNotOpen");
-        assert!(err.message.contains("Browser not open"));
+        assert!(matches!(err, McpServerError::BrowserNotOpen), "{err:?}");
     }
 }

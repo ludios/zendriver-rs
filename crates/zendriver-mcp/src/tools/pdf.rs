@@ -7,12 +7,11 @@
 
 use std::sync::Arc;
 
-use rmcp::ErrorData;
 use schemars::JsonSchema;
 use serde::Deserialize;
 use tokio::sync::Mutex;
 
-use crate::errors::{McpServerError, map_error};
+use crate::errors::McpServerError;
 use crate::state::SessionState;
 use crate::tools::common::{BlobOutput, blob_output, current_tab};
 
@@ -63,7 +62,7 @@ pub struct PdfInput {
 pub async fn pdf(
     state: Arc<Mutex<SessionState>>,
     input: PdfInput,
-) -> Result<BlobOutput, ErrorData> {
+) -> Result<BlobOutput, McpServerError> {
     let s = state.lock().await;
     let tab = current_tab(&s).await?;
     let mut builder = tab.pdf_builder();
@@ -100,10 +99,7 @@ pub async fn pdf(
     if let Some(v) = input.prefer_css_page_size {
         builder = builder.prefer_css_page_size(v);
     }
-    let bytes = builder
-        .bytes()
-        .await
-        .map_err(|e| map_error(McpServerError::from(e)))?;
+    let bytes = builder.bytes().await?;
     blob_output(&bytes, input.save_path)
 }
 
@@ -120,13 +116,10 @@ pub struct SaveMhtmlInput {
 pub async fn save_mhtml(
     state: Arc<Mutex<SessionState>>,
     input: SaveMhtmlInput,
-) -> Result<BlobOutput, ErrorData> {
+) -> Result<BlobOutput, McpServerError> {
     let s = state.lock().await;
     let tab = current_tab(&s).await?;
-    let mhtml = tab
-        .snapshot_mhtml()
-        .await
-        .map_err(|e| map_error(McpServerError::from(e)))?;
+    let mhtml = tab.snapshot_mhtml().await?;
     blob_output(mhtml.as_bytes(), input.save_path)
 }
 
@@ -157,6 +150,6 @@ mod tests {
         )
         .await
         .expect_err("expected BrowserNotOpen");
-        assert!(err.message.contains("Browser not open"));
+        assert!(matches!(err, McpServerError::BrowserNotOpen), "{err:?}");
     }
 }

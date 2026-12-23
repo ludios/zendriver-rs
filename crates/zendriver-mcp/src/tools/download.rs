@@ -10,12 +10,11 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use rmcp::ErrorData;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 
-use crate::errors::{McpServerError, map_error};
+use crate::errors::McpServerError;
 use crate::state::SessionState;
 use crate::tools::actions::AckOutput;
 use crate::tools::common::current_tab;
@@ -49,15 +48,14 @@ pub struct DownloadOutput {
 pub async fn download(
     state: Arc<Mutex<SessionState>>,
     input: DownloadInput,
-) -> Result<DownloadOutput, ErrorData> {
+) -> Result<DownloadOutput, McpServerError> {
     let s = state.lock().await;
     let tab = current_tab(&s).await?;
     tab.download_file(
         input.url.as_str(),
         input.filename.as_deref().map(PathBuf::from),
     )
-    .await
-    .map_err(|e| map_error(McpServerError::from(e)))?;
+    .await?;
     Ok(DownloadOutput {
         ok: true,
         url: input.url,
@@ -79,12 +77,10 @@ pub struct SetDownloadPathInput {
 pub async fn set_download_path(
     state: Arc<Mutex<SessionState>>,
     input: SetDownloadPathInput,
-) -> Result<AckOutput, ErrorData> {
+) -> Result<AckOutput, McpServerError> {
     let s = state.lock().await;
     let tab = current_tab(&s).await?;
-    tab.set_download_path(PathBuf::from(&input.path))
-        .await
-        .map_err(|e| map_error(McpServerError::from(e)))?;
+    tab.set_download_path(PathBuf::from(&input.path)).await?;
     Ok(AckOutput { ok: true })
 }
 
@@ -105,6 +101,6 @@ mod tests {
         )
         .await
         .expect_err("expected BrowserNotOpen");
-        assert!(err.message.contains("Browser not open"));
+        assert!(matches!(err, McpServerError::BrowserNotOpen), "{err:?}");
     }
 }

@@ -8,13 +8,12 @@
 
 use std::sync::Arc;
 
-use rmcp::ErrorData;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 use zendriver::{WindowBounds, WindowState};
 
-use crate::errors::{McpServerError, map_error};
+use crate::errors::McpServerError;
 use crate::state::SessionState;
 use crate::tools::common::current_tab;
 
@@ -87,13 +86,12 @@ impl From<WindowBounds> for WindowBoundsDto {
 }
 
 /// Read the current window bounds + state.
-pub async fn get_window(state: Arc<Mutex<SessionState>>) -> Result<WindowBoundsDto, ErrorData> {
+pub async fn get_window(
+    state: Arc<Mutex<SessionState>>,
+) -> Result<WindowBoundsDto, McpServerError> {
     let s = state.lock().await;
     let tab = current_tab(&s).await?;
-    let bounds = tab
-        .window_bounds()
-        .await
-        .map_err(|e| map_error(McpServerError::from(e)))?;
+    let bounds = tab.window_bounds().await?;
     Ok(bounds.into())
 }
 
@@ -140,32 +138,21 @@ pub struct SetWindowInput {
 pub async fn set_window(
     state: Arc<Mutex<SessionState>>,
     input: SetWindowInput,
-) -> Result<WindowBoundsDto, ErrorData> {
+) -> Result<WindowBoundsDto, McpServerError> {
     let s = state.lock().await;
     let tab = current_tab(&s).await?;
     match input.mode {
-        SetWindowMode::Maximize => tab
-            .maximize()
-            .await
-            .map_err(|e| map_error(McpServerError::from(e)))?,
-        SetWindowMode::Minimize => tab
-            .minimize()
-            .await
-            .map_err(|e| map_error(McpServerError::from(e)))?,
-        SetWindowMode::Fullscreen => tab
-            .fullscreen()
-            .await
-            .map_err(|e| map_error(McpServerError::from(e)))?,
+        SetWindowMode::Maximize => tab.maximize().await?,
+        SetWindowMode::Minimize => tab.minimize().await?,
+        SetWindowMode::Fullscreen => tab.fullscreen().await?,
         SetWindowMode::Size => {
             let w = input.width.ok_or_else(|| {
-                ErrorData::invalid_params("`width` is required for mode `size`".to_string(), None)
+                McpServerError::InvalidInput("`width` is required for mode `size`".into())
             })?;
             let h = input.height.ok_or_else(|| {
-                ErrorData::invalid_params("`height` is required for mode `size`".to_string(), None)
+                McpServerError::InvalidInput("`height` is required for mode `size`".into())
             })?;
-            tab.set_window_size(w, h)
-                .await
-                .map_err(|e| map_error(McpServerError::from(e)))?;
+            tab.set_window_size(w, h).await?;
         }
         SetWindowMode::Bounds => {
             let bounds = WindowBounds {
@@ -175,15 +162,10 @@ pub async fn set_window(
                 height: input.height,
                 state: input.state.map(Into::into),
             };
-            tab.set_window_bounds(bounds)
-                .await
-                .map_err(|e| map_error(McpServerError::from(e)))?;
+            tab.set_window_bounds(bounds).await?;
         }
     }
-    let bounds = tab
-        .window_bounds()
-        .await
-        .map_err(|e| map_error(McpServerError::from(e)))?;
+    let bounds = tab.window_bounds().await?;
     Ok(bounds.into())
 }
 
@@ -208,6 +190,6 @@ mod tests {
         )
         .await
         .expect_err("expected BrowserNotOpen");
-        assert!(err.message.contains("Browser not open"));
+        assert!(matches!(err, McpServerError::BrowserNotOpen), "{err:?}");
     }
 }

@@ -24,10 +24,14 @@
     feature = "fingerprints"
 ))]
 
+#[path = "support/try_call.rs"]
+mod try_call;
+
 use rmcp::ServiceExt;
 use rmcp::model::CallToolRequestParams;
 use rmcp::transport::{ConfigureCommandExt, TokioChildProcess};
 use tokio::process::Command;
+use try_call::TryCallTool as _;
 
 const BIN_PATH: &str = env!("CARGO_BIN_EXE_zendriver-mcp");
 
@@ -50,7 +54,7 @@ async fn browser_request_get_and_post_json() {
 
     // 1. Launch headless Chrome.
     client
-        .call_tool(CallToolRequestParams::new("browser_open").with_arguments({
+        .try_call_tool(CallToolRequestParams::new("browser_open").with_arguments({
             let mut m = serde_json::Map::new();
             m.insert("headless".into(), serde_json::json!(true));
             m
@@ -60,7 +64,7 @@ async fn browser_request_get_and_post_json() {
 
     // 2. Navigate to httpbin so requests have a stable same-origin session.
     client
-        .call_tool(CallToolRequestParams::new("browser_goto").with_arguments({
+        .try_call_tool(CallToolRequestParams::new("browser_goto").with_arguments({
             let mut m = serde_json::Map::new();
             m.insert("url".into(), serde_json::json!("https://httpbin.org/get"));
             m
@@ -70,7 +74,7 @@ async fn browser_request_get_and_post_json() {
 
     // 3. GET https://httpbin.org/get → expect status 200 and a non-empty body.
     let get_resp = client
-        .call_tool(
+        .try_call_tool(
             CallToolRequestParams::new("browser_request").with_arguments({
                 let mut m = serde_json::Map::new();
                 m.insert("method".into(), serde_json::json!("GET"));
@@ -99,7 +103,7 @@ async fn browser_request_get_and_post_json() {
 
     // 4. POST https://httpbin.org/post with a JSON payload.
     let post_resp = client
-        .call_tool(
+        .try_call_tool(
             CallToolRequestParams::new("browser_request").with_arguments({
                 let mut m = serde_json::Map::new();
                 m.insert("method".into(), serde_json::json!("POST"));
@@ -125,7 +129,9 @@ async fn browser_request_get_and_post_json() {
 
     // 5. Close.
     client
-        .call_tool(CallToolRequestParams::new("browser_close").with_arguments(Default::default()))
+        .try_call_tool(
+            CallToolRequestParams::new("browser_close").with_arguments(Default::default()),
+        )
         .await
         .expect("browser_close ok");
     client.cancel().await.expect("clean shutdown");
@@ -150,7 +156,7 @@ async fn browser_monitor_start_read_stop() {
 
     // 1. Launch headless Chrome.
     client
-        .call_tool(CallToolRequestParams::new("browser_open").with_arguments({
+        .try_call_tool(CallToolRequestParams::new("browser_open").with_arguments({
             let mut m = serde_json::Map::new();
             m.insert("headless".into(), serde_json::json!(true));
             m
@@ -160,7 +166,7 @@ async fn browser_monitor_start_read_stop() {
 
     // 2. Navigate to example.com to establish a stable session.
     client
-        .call_tool(CallToolRequestParams::new("browser_goto").with_arguments({
+        .try_call_tool(CallToolRequestParams::new("browser_goto").with_arguments({
             let mut m = serde_json::Map::new();
             m.insert("url".into(), serde_json::json!("https://example.com"));
             m
@@ -171,7 +177,7 @@ async fn browser_monitor_start_read_stop() {
     // 3. Start the network monitor, filtering for "httpbin" so we don't
     //    drown in example.com noise.
     let start_resp = client
-        .call_tool(
+        .try_call_tool(
             CallToolRequestParams::new("browser_monitor_start").with_arguments({
                 let mut m = serde_json::Map::new();
                 m.insert("url_pattern".into(), serde_json::json!("httpbin.org"));
@@ -192,7 +198,7 @@ async fn browser_monitor_start_read_stop() {
 
     // 4. Trigger a fetch to httpbin from within the page via browser_evaluate.
     client
-        .call_tool(
+        .try_call_tool(
             CallToolRequestParams::new("browser_evaluate").with_arguments({
                 let mut m = serde_json::Map::new();
                 m.insert(
@@ -211,7 +217,7 @@ async fn browser_monitor_start_read_stop() {
     tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
 
     let read_resp = client
-        .call_tool(
+        .try_call_tool(
             CallToolRequestParams::new("browser_monitor_read").with_arguments({
                 let mut m = serde_json::Map::new();
                 m.insert("handle".into(), serde_json::json!(handle));
@@ -243,7 +249,7 @@ async fn browser_monitor_start_read_stop() {
 
     // 6. Stop the monitor.
     let stop_resp = client
-        .call_tool(
+        .try_call_tool(
             CallToolRequestParams::new("browser_monitor_stop").with_arguments({
                 let mut m = serde_json::Map::new();
                 m.insert("handle".into(), serde_json::json!(handle));
@@ -256,7 +262,9 @@ async fn browser_monitor_start_read_stop() {
 
     // 7. Close.
     client
-        .call_tool(CallToolRequestParams::new("browser_close").with_arguments(Default::default()))
+        .try_call_tool(
+            CallToolRequestParams::new("browser_close").with_arguments(Default::default()),
+        )
         .await
         .expect("browser_close ok");
     client.cancel().await.expect("clean shutdown");
@@ -282,7 +290,7 @@ async fn fingerprint_generate_then_browser_open_with_persona() {
 
     // 1. Generate a persona (generative source, seed=1 for reproducibility).
     let gen_resp = client
-        .call_tool(
+        .try_call_tool(
             CallToolRequestParams::new("browser_fingerprint_generate").with_arguments({
                 let mut m = serde_json::Map::new();
                 m.insert("source".into(), serde_json::json!("generative"));
@@ -302,7 +310,7 @@ async fn fingerprint_generate_then_browser_open_with_persona() {
     // 2. Open the browser with the generated persona.
     //    A successful launch (no error returned) proves the persona is accepted.
     let open_resp = client
-        .call_tool(CallToolRequestParams::new("browser_open").with_arguments({
+        .try_call_tool(CallToolRequestParams::new("browser_open").with_arguments({
             let mut m = serde_json::Map::new();
             m.insert("headless".into(), serde_json::json!(true));
             m.insert("persona".into(), persona);
@@ -320,7 +328,9 @@ async fn fingerprint_generate_then_browser_open_with_persona() {
 
     // 3. Close.
     client
-        .call_tool(CallToolRequestParams::new("browser_close").with_arguments(Default::default()))
+        .try_call_tool(
+            CallToolRequestParams::new("browser_close").with_arguments(Default::default()),
+        )
         .await
         .expect("browser_close ok");
     client.cancel().await.expect("clean shutdown");

@@ -6,12 +6,11 @@
 
 use std::sync::Arc;
 
-use rmcp::ErrorData;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 
-use crate::errors::{McpServerError, map_error};
+use crate::errors::McpServerError;
 use crate::state::SessionState;
 use crate::tools::actions::AckOutput;
 use crate::tools::common::{EmptyInput, current_tab, lookup_frame};
@@ -55,13 +54,10 @@ pub struct FrameListOutput {
 pub async fn list(
     state: Arc<Mutex<SessionState>>,
     _: EmptyInput,
-) -> Result<FrameListOutput, ErrorData> {
+) -> Result<FrameListOutput, McpServerError> {
     let s = state.lock().await;
     let tab = current_tab(&s).await?;
-    let frames = tab
-        .frames()
-        .await
-        .map_err(|e| map_error(McpServerError::from(e)))?;
+    let frames = tab.frames().await?;
     let mut out = Vec::with_capacity(frames.len());
     for f in &frames {
         // `Frame::url` returns plain `String` (no Result) per API Reality.
@@ -97,18 +93,12 @@ pub struct FrameGotoInput {
 pub async fn frame_goto(
     state: Arc<Mutex<SessionState>>,
     input: FrameGotoInput,
-) -> Result<AckOutput, ErrorData> {
+) -> Result<AckOutput, McpServerError> {
     let s = state.lock().await;
     let tab = current_tab(&s).await?;
     let frame = lookup_frame(&tab, &input.frame_id).await?;
-    frame
-        .goto(&input.url)
-        .await
-        .map_err(|e| map_error(McpServerError::from(e)))?;
-    frame
-        .wait_for_load()
-        .await
-        .map_err(|e| map_error(McpServerError::from(e)))?;
+    frame.goto(&input.url).await?;
+    frame.wait_for_load().await?;
     Ok(AckOutput { ok: true })
 }
 
@@ -125,8 +115,6 @@ mod tests {
         let err = list(fresh(), EmptyInput {})
             .await
             .expect_err("must error without an open browser");
-        assert!(err.message.contains("browser_open"), "msg: {}", err.message);
-        let data = err.data.as_ref().expect("data populated");
-        assert_eq!(data["suggested_next"], "browser_open");
+        assert!(matches!(err, McpServerError::BrowserNotOpen), "{err:?}");
     }
 }

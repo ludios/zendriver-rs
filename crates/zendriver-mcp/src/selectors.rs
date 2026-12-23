@@ -77,8 +77,8 @@ pub struct Selector {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text_exact: Option<String>,
     /// Regex matched against each element's text, run as a JavaScript
-    /// `RegExp`. A pattern that JavaScript can't parse makes the call return
-    /// an `invalid_params` error that quotes JavaScript's `SyntaxError`. For
+    /// `RegExp`. A pattern that JavaScript can't parse makes the call fail
+    /// with an error that quotes JavaScript's `SyntaxError`. For
     /// case-insensitivity, wrap the whole pattern in a `(?i:…)` group
     /// (Chrome 125 or newer); `text_case_insensitive` doesn't apply, and JS
     /// rejects a bare `(?i)` prefix.

@@ -4,6 +4,8 @@
 // Each test binary that includes this module uses only some of it.
 #![allow(dead_code)]
 
+mod try_call;
+
 use std::process::{ExitStatus, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -11,11 +13,12 @@ use std::time::Duration;
 use rmcp::model::{CallToolRequestParams, CallToolResult};
 use rmcp::service::RunningService;
 use rmcp::transport::StreamableHttpClientTransport;
-use rmcp::{RoleClient, ServiceExt};
+use rmcp::{Peer, RoleClient, ServiceExt};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::{Child, ChildStderr, Command};
 use tokio::sync::oneshot;
+use try_call::TryCallTool as _;
 use zendriver_testkit::{ChromeTree, assert_eventually};
 
 const BIN_PATH: &str = env!("CARGO_BIN_EXE_zendriver-mcp");
@@ -82,6 +85,14 @@ async fn drain(
         }
         lines.lock().expect("stderr lines").push(line);
     }
+}
+
+/// The parameters of a call to `tool` with `arguments` (a JSON object).
+pub fn params(tool: &str, arguments: Value) -> CallToolRequestParams {
+    let Value::Object(arguments) = arguments else {
+        panic!("{tool}: arguments must be a JSON object, not {arguments}");
+    };
+    CallToolRequestParams::new(tool.to_string()).with_arguments(arguments)
 }
 
 /// The JSON a tool call returned.
@@ -159,6 +170,11 @@ impl McpServer {
         self.stderr.lock().expect("stderr lines").join("\n")
     }
 
+    /// The connected client.
+    pub fn client(&self) -> &Peer<RoleClient> {
+        self.client.as_ref().expect("client disconnected")
+    }
+
     /// Call `tool` with `arguments` (a JSON object). Returns its whole result,
     /// or the error the call or the tool reported. [`McpServer::try_call`]
     /// returns only the JSON of the result; an image, say, isn't in that.
@@ -167,19 +183,7 @@ impl McpServer {
         tool: &str,
         arguments: Value,
     ) -> Result<CallToolResult, String> {
-        let Value::Object(arguments) = arguments else {
-            panic!("{tool}: arguments must be a JSON object, not {arguments}");
-        };
-        let client = self.client.as_ref().expect("client disconnected");
-        let params = CallToolRequestParams::new(tool.to_string()).with_arguments(arguments);
-        let result = client
-            .call_tool(params)
-            .await
-            .map_err(|e| format!("{tool}: {e}"))?;
-        if result.is_error == Some(true) {
-            return Err(format!("{tool} reported an error: {:?}", result.content));
-        }
-        Ok(result)
+        self.client().try_call_tool(params(tool, arguments)).await
     }
 
     /// Call `tool` with `arguments` (a JSON object). Returns the JSON of its

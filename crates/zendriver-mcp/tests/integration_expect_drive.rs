@@ -8,10 +8,14 @@
 
 #![cfg(all(feature = "integration-tests", feature = "expect"))]
 
+#[path = "support/try_call.rs"]
+mod try_call;
+
 use rmcp::ServiceExt;
 use rmcp::model::CallToolRequestParams;
 use rmcp::transport::{ConfigureCommandExt, TokioChildProcess};
 use tokio::process::Command;
+use try_call::TryCallTool as _;
 
 const BIN_PATH: &str = env!("CARGO_BIN_EXE_zendriver-mcp");
 
@@ -29,7 +33,7 @@ async fn end_to_end_dialog_accept() {
         .expect("rmcp client init");
 
     client
-        .call_tool(CallToolRequestParams::new("browser_open").with_arguments({
+        .try_call_tool(CallToolRequestParams::new("browser_open").with_arguments({
             let mut m = serde_json::Map::new();
             m.insert("headless".into(), serde_json::json!(true));
             m
@@ -37,7 +41,7 @@ async fn end_to_end_dialog_accept() {
         .await
         .expect("browser_open ok");
     client
-        .call_tool(CallToolRequestParams::new("browser_goto").with_arguments({
+        .try_call_tool(CallToolRequestParams::new("browser_goto").with_arguments({
             let mut m = serde_json::Map::new();
             m.insert(
                 "url".into(),
@@ -51,7 +55,7 @@ async fn end_to_end_dialog_accept() {
     // Register a dialog expectation that ACCEPTS the dialog. The subscriber is
     // active by the time register returns, so the later confirm() is caught.
     let reg = client
-        .call_tool(
+        .try_call_tool(
             CallToolRequestParams::new("browser_expect_register").with_arguments({
                 let mut m = serde_json::Map::new();
                 m.insert("kind".into(), serde_json::json!("dialog"));
@@ -69,7 +73,7 @@ async fn end_to_end_dialog_accept() {
 
     // Trigger a confirm(); the spawned task accepts it, so this resolves true.
     let eval = client
-        .call_tool(
+        .try_call_tool(
             CallToolRequestParams::new("browser_evaluate_main").with_arguments({
                 let mut m = serde_json::Map::new();
                 m.insert("expression".into(), serde_json::json!("confirm('ok?')"));
@@ -87,7 +91,7 @@ async fn end_to_end_dialog_accept() {
 
     // Await the matched dialog event; it should report it was driven `accept`.
     let awaited = client
-        .call_tool(
+        .try_call_tool(
             CallToolRequestParams::new("browser_expect_await").with_arguments({
                 let mut m = serde_json::Map::new();
                 m.insert("expectation_id".into(), serde_json::json!(id));
@@ -111,7 +115,9 @@ async fn end_to_end_dialog_accept() {
     );
 
     client
-        .call_tool(CallToolRequestParams::new("browser_close").with_arguments(Default::default()))
+        .try_call_tool(
+            CallToolRequestParams::new("browser_close").with_arguments(Default::default()),
+        )
         .await
         .expect("browser_close ok");
     client.cancel().await.expect("clean shutdown");

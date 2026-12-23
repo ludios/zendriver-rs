@@ -1,9 +1,10 @@
 //! `browser_fingerprint_generate` — produce a Persona JSON from a real-device
 //! source (pool / generative). Gated by the `fingerprints` cargo feature.
 
-use rmcp::ErrorData;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+
+use crate::errors::McpServerError;
 
 /// Where the persona comes from.
 #[derive(Debug, Clone, Deserialize, JsonSchema, PartialEq, Eq)]
@@ -56,10 +57,10 @@ fn network_url() -> String {
 /// `generative` synthesizes a persona from the browserforge Bayesian network,
 /// which is downloaded on first use and cached. `pool` samples the published
 /// real-device dataset (also downloaded on first use) — and, until the pool asset
-/// is hosted (issue #25), surfaces an `internal_error`. An optional `seed` makes
+/// is hosted (issue #25), fails. An optional `seed` makes
 /// either source reproducible. Takes no `SessionState` — fingerprint generation
 /// is browser-independent.
-pub async fn generate(input: GenerateInput) -> Result<GenerateOutput, ErrorData> {
+pub async fn generate(input: GenerateInput) -> Result<GenerateOutput, McpServerError> {
     generate_from(input, &network_url()).await
 }
 
@@ -67,7 +68,7 @@ pub async fn generate(input: GenerateInput) -> Result<GenerateOutput, ErrorData>
 async fn generate_from(
     input: GenerateInput,
     network_url: &str,
-) -> Result<GenerateOutput, ErrorData> {
+) -> Result<GenerateOutput, McpServerError> {
     use zendriver::Seed;
     let seed = input.seed.map_or_else(Seed::random, Seed::from_u64);
     let persona = match input.source {
@@ -76,9 +77,7 @@ async fn generate_from(
             zendriver_fingerprints::CachePolicy::default(),
         )
         .await
-        .map_err(|e| {
-            ErrorData::internal_error(format!("generative network load failed: {e}"), None)
-        })?
+        .map_err(|e| McpServerError::Failed(format!("generative network load failed: {e}")))?
         .generate(seed),
         FpSource::Pool => {
             // NOTE: The pool release asset does not exist yet (tracked in issue
@@ -90,19 +89,16 @@ async fn generate_from(
                 zendriver_fingerprints::CachePolicy::default(),
             )
             .await
-                .map_err(|e| {
-                    ErrorData::internal_error(
-                        format!(
-                            "pool load failed (the pool asset may not be published yet — see issue #25): {e}"
-                        ),
-                        None,
-                    )
-                })?;
+            .map_err(|e| {
+                McpServerError::Failed(format!(
+                    "pool load failed (the pool asset may not be published yet — see issue #25): {e}"
+                ))
+            })?;
             set.sample(seed)
         }
     };
     let value = serde_json::to_value(&persona)
-        .map_err(|e| ErrorData::internal_error(format!("persona serialize: {e}"), None))?;
+        .map_err(|e| McpServerError::Failed(format!("persona serialize: {e}")))?;
     Ok(GenerateOutput { persona: value })
 }
 

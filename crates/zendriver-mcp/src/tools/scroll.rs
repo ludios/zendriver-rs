@@ -8,13 +8,12 @@
 
 use std::sync::Arc;
 
-use rmcp::ErrorData;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 use zendriver::ScrollOptions;
 
-use crate::errors::{McpServerError, map_error};
+use crate::errors::McpServerError;
 use crate::state::SessionState;
 use crate::tools::common::current_tab;
 
@@ -61,18 +60,17 @@ pub struct PageScrollOutput {
 /// right), with the gesture at the input's point, then report the page's
 /// resulting scroll offset.
 ///
-/// Returns an invalid-params error if only one of `x` and `y` is given.
+/// Returns an error if only one of `x` and `y` is given.
 pub async fn scroll(
     state: Arc<Mutex<SessionState>>,
     input: PageScrollInput,
-) -> Result<PageScrollOutput, ErrorData> {
+) -> Result<PageScrollOutput, McpServerError> {
     let at = match (input.x, input.y) {
         (Some(x), Some(y)) => Some((x, y)),
         (None, None) => None,
         _ => {
-            return Err(ErrorData::invalid_params(
-                "`x` and `y` must be given together".to_string(),
-                None,
+            return Err(McpServerError::InvalidInput(
+                "`x` and `y` must be given together".into(),
             ));
         }
     };
@@ -84,12 +82,10 @@ pub async fn scroll(
         speed: input.speed,
         at,
     })
-    .await
-    .map_err(|e| map_error(McpServerError::from(e)))?;
+    .await?;
     let (scroll_x, scroll_y): (f64, f64) = tab
         .evaluate_main("[window.scrollX, window.scrollY]")
-        .await
-        .map_err(|e| map_error(McpServerError::from(e)))?;
+        .await?;
     Ok(PageScrollOutput { scroll_x, scroll_y })
 }
 
@@ -113,7 +109,7 @@ mod tests {
         )
         .await
         .expect_err("expected BrowserNotOpen");
-        assert!(err.message.contains("Browser not open"));
+        assert!(matches!(err, McpServerError::BrowserNotOpen), "{err:?}");
     }
 
     /// The pairing is checked before the browser is needed, so an agent
@@ -133,9 +129,8 @@ mod tests {
                 },
             )
             .await
-            .expect_err("expected an invalid-params error");
-            assert_eq!(err.code, rmcp::model::ErrorCode::INVALID_PARAMS);
-            assert!(err.message.contains("given together"), "{}", err.message);
+            .expect_err("expected InvalidInput");
+            assert!(err.to_string().contains("given together"), "{err}");
         }
     }
 }

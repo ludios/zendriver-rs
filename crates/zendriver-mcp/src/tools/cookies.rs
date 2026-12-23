@@ -22,12 +22,11 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use rmcp::ErrorData;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 
-use crate::errors::{McpServerError, map_error};
+use crate::errors::McpServerError;
 use crate::state::SessionState;
 
 // ---------- wire types ----------------------------------------------------
@@ -292,25 +291,17 @@ pub struct CookiesGetOutput {
 pub async fn cookies_get(
     state: Arc<Mutex<SessionState>>,
     input: CookiesGetInput,
-) -> Result<CookiesGetOutput, ErrorData> {
+) -> Result<CookiesGetOutput, McpServerError> {
     let s = state.lock().await;
-    let b = s
-        .browser
-        .as_ref()
-        .ok_or_else(|| map_error(McpServerError::BrowserNotOpen))?;
+    let b = s.browser.as_ref().ok_or(McpServerError::BrowserNotOpen)?;
     let jar = b.cookies();
     let cs = match input.url.as_deref() {
         Some(u) => {
             let parsed = url::Url::parse(u)
-                .map_err(|e| ErrorData::invalid_params(format!("invalid url `{u}`: {e}"), None))?;
-            jar.for_url(&parsed)
-                .await
-                .map_err(|e| map_error(McpServerError::from(e)))?
+                .map_err(|e| McpServerError::InvalidInput(format!("invalid url `{u}`: {e}")))?;
+            jar.for_url(&parsed).await?
         }
-        None => jar
-            .all()
-            .await
-            .map_err(|e| map_error(McpServerError::from(e)))?,
+        None => jar.all().await?,
     };
     let filtered: Vec<CookieDto> = match input.name {
         Some(n) => cs
@@ -345,22 +336,16 @@ pub struct CookiesSetOutput {
 pub async fn cookies_set(
     state: Arc<Mutex<SessionState>>,
     input: CookiesSetInput,
-) -> Result<CookiesSetOutput, ErrorData> {
+) -> Result<CookiesSetOutput, McpServerError> {
     let s = state.lock().await;
-    let b = s
-        .browser
-        .as_ref()
-        .ok_or_else(|| map_error(McpServerError::BrowserNotOpen))?;
+    let b = s.browser.as_ref().ok_or(McpServerError::BrowserNotOpen)?;
     let count = input.cookies.len();
     let cookies: Vec<zendriver::Cookie> = input
         .cookies
         .into_iter()
         .map(zendriver::Cookie::from)
         .collect();
-    b.cookies()
-        .set_many(cookies)
-        .await
-        .map_err(|e| map_error(McpServerError::from(e)))?;
+    b.cookies().set_many(cookies).await?;
     Ok(CookiesSetOutput { added: count })
 }
 
@@ -395,16 +380,12 @@ pub struct CookiesDeleteOutput {
 pub async fn cookies_delete(
     state: Arc<Mutex<SessionState>>,
     input: CookiesDeleteInput,
-) -> Result<CookiesDeleteOutput, ErrorData> {
+) -> Result<CookiesDeleteOutput, McpServerError> {
     let s = state.lock().await;
-    let b = s
-        .browser
-        .as_ref()
-        .ok_or_else(|| map_error(McpServerError::BrowserNotOpen))?;
+    let b = s.browser.as_ref().ok_or(McpServerError::BrowserNotOpen)?;
     b.cookies()
         .delete(&input.name, input.domain.as_deref(), input.path.as_deref())
-        .await
-        .map_err(|e| map_error(McpServerError::from(e)))?;
+        .await?;
     Ok(CookiesDeleteOutput { deleted: true })
 }
 
@@ -421,16 +402,10 @@ pub struct CookiesClearOutput {
 pub async fn cookies_clear(
     state: Arc<Mutex<SessionState>>,
     _: crate::tools::common::EmptyInput,
-) -> Result<CookiesClearOutput, ErrorData> {
+) -> Result<CookiesClearOutput, McpServerError> {
     let s = state.lock().await;
-    let b = s
-        .browser
-        .as_ref()
-        .ok_or_else(|| map_error(McpServerError::BrowserNotOpen))?;
-    b.cookies()
-        .clear()
-        .await
-        .map_err(|e| map_error(McpServerError::from(e)))?;
+    let b = s.browser.as_ref().ok_or(McpServerError::BrowserNotOpen)?;
+    b.cookies().clear().await?;
     Ok(CookiesClearOutput { ok: true })
 }
 
@@ -475,44 +450,36 @@ pub struct CookiesPersistOutput {
 pub async fn cookies_persist(
     state: Arc<Mutex<SessionState>>,
     input: CookiesPersistInput,
-) -> Result<CookiesPersistOutput, ErrorData> {
+) -> Result<CookiesPersistOutput, McpServerError> {
     let s = state.lock().await;
-    let b = s
-        .browser
-        .as_ref()
-        .ok_or_else(|| map_error(McpServerError::BrowserNotOpen))?;
+    let b = s.browser.as_ref().ok_or(McpServerError::BrowserNotOpen)?;
     let jar = b.cookies();
     let path = PathBuf::from(&input.path);
     let count = match input.direction {
         PersistDirection::Save => {
-            let cookies = jar
-                .all()
-                .await
-                .map_err(|e| map_error(McpServerError::from(e)))?;
+            let cookies = jar.all().await?;
             let dtos: Vec<CookieDto> = cookies.into_iter().map(CookieDto::from).collect();
             let bytes = serde_json::to_vec_pretty(&dtos)
-                .map_err(|e| ErrorData::internal_error(format!("serialize cookies: {e}"), None))?;
-            tokio::fs::write(&path, &bytes).await.map_err(|e| {
-                ErrorData::internal_error(format!("write `{}`: {e}", path.display()), None)
-            })?;
+                .map_err(|e| McpServerError::Failed(format!("serialize cookies: {e}")))?;
+            tokio::fs::write(&path, &bytes)
+                .await
+                .map_err(|e| McpServerError::Failed(format!("write `{}`: {e}", path.display())))?;
             dtos.len()
         }
         PersistDirection::Load => {
-            let bytes = tokio::fs::read(&path).await.map_err(|e| {
-                ErrorData::internal_error(format!("read `{}`: {e}", path.display()), None)
-            })?;
+            let bytes = tokio::fs::read(&path)
+                .await
+                .map_err(|e| McpServerError::Failed(format!("read `{}`: {e}", path.display())))?;
             let dtos: Vec<CookieDto> = serde_json::from_slice(&bytes).map_err(|e| {
-                ErrorData::invalid_params(
-                    format!("parse `{}` as cookie JSON: {e}", path.display()),
-                    None,
-                )
+                McpServerError::InvalidInput(format!(
+                    "parse `{}` as cookie JSON: {e}",
+                    path.display()
+                ))
             })?;
             let count = dtos.len();
             let cookies: Vec<zendriver::Cookie> =
                 dtos.into_iter().map(zendriver::Cookie::from).collect();
-            jar.set_many(cookies)
-                .await
-                .map_err(|e| map_error(McpServerError::from(e)))?;
+            jar.set_many(cookies).await?;
             count
         }
     };
@@ -537,9 +504,7 @@ mod tests {
         let err = cookies_get(fresh(), CookiesGetInput::default())
             .await
             .expect_err("must error without an open browser");
-        assert!(err.message.contains("browser_open"), "msg: {}", err.message);
-        let data = err.data.as_ref().expect("data populated");
-        assert_eq!(data["suggested_next"], "browser_open");
+        assert!(matches!(err, McpServerError::BrowserNotOpen), "{err:?}");
     }
 
     #[tokio::test]
@@ -547,9 +512,7 @@ mod tests {
         let err = cookies_set(fresh(), CookiesSetInput { cookies: vec![] })
             .await
             .expect_err("must error without an open browser");
-        assert!(err.message.contains("browser_open"));
-        let data = err.data.as_ref().expect("data populated");
-        assert_eq!(data["suggested_next"], "browser_open");
+        assert!(matches!(err, McpServerError::BrowserNotOpen), "{err:?}");
     }
 
     #[tokio::test]
@@ -564,9 +527,7 @@ mod tests {
         )
         .await
         .expect_err("must error without an open browser");
-        assert!(err.message.contains("browser_open"));
-        let data = err.data.as_ref().expect("data populated");
-        assert_eq!(data["suggested_next"], "browser_open");
+        assert!(matches!(err, McpServerError::BrowserNotOpen), "{err:?}");
     }
 
     #[tokio::test]
@@ -574,9 +535,7 @@ mod tests {
         let err = cookies_clear(fresh(), EmptyInput {})
             .await
             .expect_err("must error without an open browser");
-        assert!(err.message.contains("browser_open"));
-        let data = err.data.as_ref().expect("data populated");
-        assert_eq!(data["suggested_next"], "browser_open");
+        assert!(matches!(err, McpServerError::BrowserNotOpen), "{err:?}");
     }
 
     #[tokio::test]
@@ -590,13 +549,11 @@ mod tests {
         )
         .await
         .expect_err("must error without an open browser");
-        assert!(err.message.contains("browser_open"));
-        let data = err.data.as_ref().expect("data populated");
-        assert_eq!(data["suggested_next"], "browser_open");
+        assert!(matches!(err, McpServerError::BrowserNotOpen), "{err:?}");
     }
 
     #[tokio::test]
-    async fn cookies_get_invalid_url_returns_invalid_params() {
+    async fn cookies_get_rejects_an_invalid_url() {
         // `BrowserNotOpen` is checked first, so we can't reach the URL
         // parse path without a real browser. Just smoke-check the URL
         // parser directly to lock in the error mapping shape.

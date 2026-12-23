@@ -18,7 +18,7 @@
 //!
 //! ## Selector + frame_id mutual exclusion (`browser_html`)
 //!
-//! When both are supplied, we return `invalid_params`. The Selector's own
+//! When both are supplied, we return an error. The Selector's own
 //! `frame_id` field already covers cross-frame element lookups; the
 //! tool-level `frame_id` is for *frame-document* HTML, not element HTML.
 //! Allowing both would force a choice between "selector inside that
@@ -29,14 +29,13 @@ use std::sync::Arc;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
-use rmcp::ErrorData;
 use rmcp::model::{CallToolResult, ContentBlock};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::sync::Mutex;
 
-use crate::errors::{McpServerError, map_error};
+use crate::errors::McpServerError;
 use crate::selectors::Selector;
 use crate::snapshot::html_trim;
 use crate::state::SessionState;
@@ -75,18 +74,20 @@ const fn default_true() -> bool {
 /// Return the current page's HTML.
 ///
 /// Resolution order:
-/// 1. Both `selector` and `frame_id` set → `invalid_params`.
+/// 1. Both `selector` and `frame_id` set → an error.
 /// 2. `selector` set → `el.innerHTML` of the matched element.
 /// 3. `frame_id` set → that frame's `document.documentElement.outerHTML`.
 /// 4. Neither set → the main frame's HTML.
 ///
 /// Returns a plain `String`; rmcp auto-wraps as a `text` content block.
-pub async fn html(state: Arc<Mutex<SessionState>>, input: HtmlInput) -> Result<String, ErrorData> {
+pub async fn html(
+    state: Arc<Mutex<SessionState>>,
+    input: HtmlInput,
+) -> Result<String, McpServerError> {
     if input.selector.is_some() && input.frame_id.is_some() {
-        return Err(ErrorData::invalid_params(
+        return Err(McpServerError::InvalidInput(
             "`selector` and `frame_id` are mutually exclusive — use the selector's own `frame_id` field to scope element lookup to a sub-frame."
-                .to_string(),
-            None,
+                .into(),
         ));
     }
     let s = state.lock().await;
@@ -95,29 +96,16 @@ pub async fn html(state: Arc<Mutex<SessionState>>, input: HtmlInput) -> Result<S
     let raw = if let Some(sel) = input.selector.as_ref() {
         let el = resolve(&tab, sel).await?;
         if input.outer {
-            el.outer_html()
-                .await
-                .map_err(|e| map_error(McpServerError::from(e)))?
+            el.outer_html().await?
         } else {
-            el.inner_html()
-                .await
-                .map_err(|e| map_error(McpServerError::from(e)))?
+            el.inner_html().await?
         }
     } else if let Some(fid) = input.frame_id.as_deref() {
         let frame = lookup_frame(&tab, fid).await?;
-        frame
-            .content()
-            .await
-            .map_err(|e| map_error(McpServerError::from(e)))?
+        frame.content().await?
     } else {
-        let frame = tab
-            .main_frame()
-            .await
-            .map_err(|e| map_error(McpServerError::from(e)))?;
-        frame
-            .content()
-            .await
-            .map_err(|e| map_error(McpServerError::from(e)))?
+        let frame = tab.main_frame().await?;
+        frame.content().await?
     };
 
     Ok(if input.trim {
@@ -203,7 +191,7 @@ pub struct ScreenshotInput {
 pub async fn screenshot(
     state: Arc<Mutex<SessionState>>,
     input: ScreenshotInput,
-) -> Result<CallToolResult, ErrorData> {
+) -> Result<CallToolResult, McpServerError> {
     let s = state.lock().await;
     let tab = current_tab(&s).await?;
 
@@ -215,13 +203,11 @@ pub async fn screenshot(
         let el = resolve(&tab, sel).await?;
         let bbox = el
             .bounding_box()
-            .await
-            .map_err(|e| map_error(McpServerError::from(e)))?
+            .await?
             .ok_or_else(|| {
-                ErrorData::invalid_request(
-                    "Selected element has no bounding box (likely `display: none` or detached). Cannot clip the screenshot."
-                        .to_string(),
-                    Some(json!({ "suggested_next": "browser_element_state" })),
+                McpServerError::Failed(
+                    "Selected element has no bounding box (likely `display: none` or detached), so the screenshot can't be clipped to it. Inspect it with `browser_element_state`."
+                        .into(),
                 )
             })?;
         Some(bbox)
@@ -244,16 +230,13 @@ pub async fn screenshot(
         builder = builder.clip(bbox);
     }
 
-    let bytes = builder
-        .bytes()
-        .await
-        .map_err(|e| map_error(McpServerError::from(e)))?;
+    let bytes = builder.bytes().await?;
 
     let byte_len = bytes.len();
 
     if let Some(p) = input.save_path.as_deref() {
         tokio::fs::write(p, &bytes).await.map_err(|e| {
-            ErrorData::internal_error(format!("Failed to write screenshot to `{p}`: {e}"), None)
+            McpServerError::Failed(format!("Failed to write screenshot to `{p}`: {e}"))
         })?;
     }
 
@@ -312,13 +295,11 @@ mod tests {
         )
         .await
         .expect_err("must error without an open browser");
-        assert!(err.message.contains("browser_open"), "msg: {}", err.message);
-        let data = err.data.as_ref().expect("data populated");
-        assert_eq!(data["suggested_next"], "browser_open");
+        assert!(matches!(err, McpServerError::BrowserNotOpen), "{err:?}");
     }
 
     #[tokio::test]
-    async fn html_rejects_selector_and_frame_id_combo_with_invalid_params() {
+    async fn html_rejects_selector_and_frame_id_combo() {
         // Important: mutual-exclusion check must run BEFORE the
         // browser-not-open check, so the agent gets the configuration error
         // even when no browser is open.
@@ -333,13 +314,7 @@ mod tests {
         )
         .await
         .expect_err("selector+frame_id must error");
-        assert!(
-            err.message.contains("mutually exclusive"),
-            "msg: {}",
-            err.message
-        );
-        // `invalid_params` rmcp errors carry code -32602.
-        assert_eq!(err.code.0, -32602, "expected invalid_params code");
+        assert!(err.to_string().contains("mutually exclusive"), "{err}");
     }
 
     #[tokio::test]
@@ -357,8 +332,6 @@ mod tests {
         )
         .await
         .expect_err("must error without an open browser");
-        assert!(err.message.contains("browser_open"), "msg: {}", err.message);
-        let data = err.data.as_ref().expect("data populated");
-        assert_eq!(data["suggested_next"], "browser_open");
+        assert!(matches!(err, McpServerError::BrowserNotOpen), "{err:?}");
     }
 }

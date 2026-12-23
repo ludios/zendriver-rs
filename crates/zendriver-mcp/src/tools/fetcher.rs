@@ -37,7 +37,6 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use rmcp::ErrorData;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
@@ -47,7 +46,7 @@ use tokio::sync::Mutex;
 // fetcher-channel parsing below reads naturally.
 use zendriver::{Fetcher, FetcherChannel as Channel, VersionSpec, ZendriverError};
 
-use crate::errors::{McpServerError, map_error};
+use crate::errors::McpServerError;
 use crate::state::SessionState;
 
 /// Input for `browser_install_chrome`.
@@ -103,7 +102,7 @@ pub struct InstallOutput {
 pub async fn install_chrome(
     _state: Arc<Mutex<SessionState>>,
     input: InstallInput,
-) -> Result<InstallOutput, ErrorData> {
+) -> Result<InstallOutput, McpServerError> {
     // Capture the inputs we'll echo before they're moved into the fetcher
     // configuration. Clone is cheap — these are short user-supplied
     // strings.
@@ -125,11 +124,7 @@ pub async fn install_chrome(
     if let Some(spec) = spec {
         f = f.version(spec);
     }
-    let path = f.ensure_chrome().await.map_err(|e| {
-        // Route through the lib's `From<FetcherError> for ZendriverError`
-        // so the existing `map_error` knows how to format it.
-        map_error(McpServerError::from(ZendriverError::from(e)))
-    })?;
+    let path = f.ensure_chrome().await.map_err(ZendriverError::from)?;
     Ok(InstallOutput {
         path: path.display().to_string(),
         version_requested,
@@ -143,18 +138,15 @@ pub async fn install_chrome(
 /// the lib refuse later) keeps the wire-side validation explicit so an
 /// agent sees a clear "unknown channel" message rather than a downstream
 /// `UnsupportedPlatform` that's actually about manifest coverage.
-fn parse_channel(s: &str) -> Result<Channel, ErrorData> {
+fn parse_channel(s: &str) -> Result<Channel, McpServerError> {
     match s.to_ascii_lowercase().as_str() {
         "stable" => Ok(Channel::Stable),
         "beta" => Ok(Channel::Beta),
         "dev" => Ok(Channel::Dev),
         "canary" => Ok(Channel::Canary),
-        other => Err(ErrorData::invalid_request(
-            format!(
-                "Unknown channel `{other}`. Expected one of: stable, beta, dev, canary (case-insensitive)."
-            ),
-            None,
-        )),
+        other => Err(McpServerError::InvalidInput(format!(
+            "Unknown channel `{other}`. Expected one of: stable, beta, dev, canary (case-insensitive)."
+        ))),
     }
 }
 
@@ -186,7 +178,7 @@ mod tests {
         )
         .await
         .expect_err("expected channel rejection");
-        assert!(err.message.contains("Unknown channel `frob`"));
+        assert!(err.to_string().contains("Unknown channel `frob`"));
     }
 
     #[test]
@@ -200,7 +192,7 @@ mod tests {
     #[test]
     fn parse_channel_rejects_unknown() {
         let err = parse_channel("nightly").unwrap_err();
-        assert!(err.message.contains("Unknown channel"));
-        assert!(err.message.contains("nightly"));
+        assert!(err.to_string().contains("Unknown channel"));
+        assert!(err.to_string().contains("nightly"));
     }
 }

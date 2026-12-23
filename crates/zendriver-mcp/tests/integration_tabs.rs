@@ -17,10 +17,14 @@
 
 #![cfg(feature = "integration-tests")]
 
+#[path = "support/try_call.rs"]
+mod try_call;
+
 use rmcp::ServiceExt;
 use rmcp::model::CallToolRequestParams;
 use rmcp::transport::{ConfigureCommandExt, TokioChildProcess};
 use tokio::process::Command;
+use try_call::TryCallTool as _;
 
 const BIN_PATH: &str = env!("CARGO_BIN_EXE_zendriver-mcp");
 
@@ -39,7 +43,7 @@ async fn end_to_end_tabs_lifecycle() {
 
     // 1. Launch Chrome.
     client
-        .call_tool(CallToolRequestParams::new("browser_open").with_arguments({
+        .try_call_tool(CallToolRequestParams::new("browser_open").with_arguments({
             let mut m = serde_json::Map::new();
             m.insert("headless".into(), serde_json::json!(true));
             m
@@ -49,7 +53,7 @@ async fn end_to_end_tabs_lifecycle() {
 
     // 2. Navigate to example.com on the initial tab.
     client
-        .call_tool(CallToolRequestParams::new("browser_goto").with_arguments({
+        .try_call_tool(CallToolRequestParams::new("browser_goto").with_arguments({
             let mut m = serde_json::Map::new();
             m.insert("url".into(), serde_json::json!("https://example.com"));
             m
@@ -59,7 +63,7 @@ async fn end_to_end_tabs_lifecycle() {
 
     // 3. tab_list reports 1 tab.
     let list = client
-        .call_tool(
+        .try_call_tool(
             CallToolRequestParams::new("browser_tab_list").with_arguments(Default::default()),
         )
         .await
@@ -73,7 +77,9 @@ async fn end_to_end_tabs_lifecycle() {
 
     // 4. tab_new opens another tab (about:blank).
     let new_tab = client
-        .call_tool(CallToolRequestParams::new("browser_tab_new").with_arguments(Default::default()))
+        .try_call_tool(
+            CallToolRequestParams::new("browser_tab_new").with_arguments(Default::default()),
+        )
         .await
         .expect("browser_tab_new ok");
     let new_tab_body = structured(&new_tab);
@@ -88,7 +94,7 @@ async fn end_to_end_tabs_lifecycle() {
 
     // 5. tab_list now reports 2 tabs, one of which is current.
     let list2 = client
-        .call_tool(
+        .try_call_tool(
             CallToolRequestParams::new("browser_tab_list").with_arguments(Default::default()),
         )
         .await
@@ -114,7 +120,7 @@ async fn end_to_end_tabs_lifecycle() {
 
     // 6. tab_close(None) closes the current tab — count back to 1.
     let close_resp = client
-        .call_tool(
+        .try_call_tool(
             CallToolRequestParams::new("browser_tab_close").with_arguments(Default::default()),
         )
         .await
@@ -127,7 +133,7 @@ async fn end_to_end_tabs_lifecycle() {
     );
 
     let list3 = client
-        .call_tool(
+        .try_call_tool(
             CallToolRequestParams::new("browser_tab_list").with_arguments(Default::default()),
         )
         .await
@@ -141,7 +147,7 @@ async fn end_to_end_tabs_lifecycle() {
 
     // 7. frame_list returns at least 1 frame (the main frame).
     let frames = client
-        .call_tool(
+        .try_call_tool(
             CallToolRequestParams::new("browser_frame_list").with_arguments(Default::default()),
         )
         .await
@@ -163,7 +169,9 @@ async fn end_to_end_tabs_lifecycle() {
 
     // 8. Close browser.
     client
-        .call_tool(CallToolRequestParams::new("browser_close").with_arguments(Default::default()))
+        .try_call_tool(
+            CallToolRequestParams::new("browser_close").with_arguments(Default::default()),
+        )
         .await
         .expect("browser_close ok");
 
@@ -186,7 +194,7 @@ async fn set_stealth_profile_round_trip() {
     // No browser open — set profile, then `browser_status` should report
     // the new profile + closed browser.
     let resp = client
-        .call_tool(
+        .try_call_tool(
             CallToolRequestParams::new("browser_set_stealth_profile").with_arguments({
                 let mut m = serde_json::Map::new();
                 m.insert("profile".into(), serde_json::json!("spoof_linux"));
@@ -200,7 +208,9 @@ async fn set_stealth_profile_round_trip() {
     assert_eq!(body["takes_effect_on_next_open"], serde_json::json!(false));
 
     let status = client
-        .call_tool(CallToolRequestParams::new("browser_status").with_arguments(Default::default()))
+        .try_call_tool(
+            CallToolRequestParams::new("browser_status").with_arguments(Default::default()),
+        )
         .await
         .expect("browser_status ok");
     let status_body = structured(&status);

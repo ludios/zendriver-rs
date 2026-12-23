@@ -26,12 +26,16 @@
 
 #![cfg(feature = "integration-tests")]
 
+#[path = "support/try_call.rs"]
+mod try_call;
+
 use std::io::Write;
 
 use rmcp::ServiceExt;
 use rmcp::model::CallToolRequestParams;
 use rmcp::transport::{ConfigureCommandExt, TokioChildProcess};
 use tokio::process::Command;
+use try_call::TryCallTool as _;
 
 const BIN_PATH: &str = env!("CARGO_BIN_EXE_zendriver-mcp");
 
@@ -89,7 +93,7 @@ async fn end_to_end_actions_form_smoke() {
 
     // 2. Launch headless Chrome.
     client
-        .call_tool(CallToolRequestParams::new("browser_open").with_arguments({
+        .try_call_tool(CallToolRequestParams::new("browser_open").with_arguments({
             let mut m = serde_json::Map::new();
             m.insert("headless".into(), serde_json::json!(true));
             m
@@ -99,7 +103,7 @@ async fn end_to_end_actions_form_smoke() {
 
     // 3. Navigate to the temp form.
     client
-        .call_tool(CallToolRequestParams::new("browser_goto").with_arguments({
+        .try_call_tool(CallToolRequestParams::new("browser_goto").with_arguments({
             let mut m = serde_json::Map::new();
             m.insert("url".into(), serde_json::json!(url));
             m
@@ -111,7 +115,7 @@ async fn end_to_end_actions_form_smoke() {
     //    The page's `input` handler mirrors q.value into `#echo`, so the
     //    echo text is our ground truth that the type landed.
     let type_resp = client
-        .call_tool(CallToolRequestParams::new("browser_type").with_arguments({
+        .try_call_tool(CallToolRequestParams::new("browser_type").with_arguments({
             let mut m = serde_json::Map::new();
             m.insert("css".into(), serde_json::json!("#q"));
             m.insert("text".into(), serde_json::json!("hello"));
@@ -125,7 +129,7 @@ async fn end_to_end_actions_form_smoke() {
     // 5. Verify the page saw the new value via the echo label. Use
     //    `text_attrs` preset so we get the rendered `inner_text`.
     let echo_state = client
-        .call_tool(
+        .try_call_tool(
             CallToolRequestParams::new("browser_element_state").with_arguments({
                 let mut m = serde_json::Map::new();
                 m.insert("css".into(), serde_json::json!("#echo"));
@@ -148,7 +152,7 @@ async fn end_to_end_actions_form_smoke() {
     // 6. Press Enter in the input. The keydown handler flips the marker
     //    text from "not pressed" to "pressed".
     let press_resp = client
-        .call_tool(CallToolRequestParams::new("browser_press").with_arguments({
+        .try_call_tool(CallToolRequestParams::new("browser_press").with_arguments({
             let mut m = serde_json::Map::new();
             m.insert("css".into(), serde_json::json!("#q"));
             m.insert("key".into(), serde_json::json!("Enter"));
@@ -159,7 +163,7 @@ async fn end_to_end_actions_form_smoke() {
     assert_eq!(structured(&press_resp)["ok"], serde_json::json!(true));
 
     let enter_state = client
-        .call_tool(
+        .try_call_tool(
             CallToolRequestParams::new("browser_element_state").with_arguments({
                 let mut m = serde_json::Map::new();
                 m.insert("css".into(), serde_json::json!("#enter-marker"));
@@ -178,7 +182,7 @@ async fn end_to_end_actions_form_smoke() {
 
     // 7. Click the checkbox. The page's change handler flips the marker.
     let click_resp = client
-        .call_tool(CallToolRequestParams::new("browser_click").with_arguments({
+        .try_call_tool(CallToolRequestParams::new("browser_click").with_arguments({
             let mut m = serde_json::Map::new();
             m.insert("css".into(), serde_json::json!("#cb"));
             m
@@ -188,7 +192,7 @@ async fn end_to_end_actions_form_smoke() {
     assert_eq!(structured(&click_resp)["ok"], serde_json::json!(true));
 
     let cb_state = client
-        .call_tool(
+        .try_call_tool(
             CallToolRequestParams::new("browser_element_state").with_arguments({
                 let mut m = serde_json::Map::new();
                 m.insert("css".into(), serde_json::json!("#cb-marker"));
@@ -208,7 +212,9 @@ async fn end_to_end_actions_form_smoke() {
     // 8. Close + clean up the temp file. Cleanup is best-effort — a
     //    leftover file in /tmp isn't worth failing the test for.
     client
-        .call_tool(CallToolRequestParams::new("browser_close").with_arguments(Default::default()))
+        .try_call_tool(
+            CallToolRequestParams::new("browser_close").with_arguments(Default::default()),
+        )
         .await
         .expect("browser_close ok");
     let _ = std::fs::remove_file(&path);

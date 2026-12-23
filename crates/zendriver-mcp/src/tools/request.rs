@@ -4,13 +4,12 @@ use std::collections::HashMap;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
-use rmcp::ErrorData;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use tokio::sync::Mutex;
 
-use crate::errors::map_error;
+use crate::errors::McpServerError;
 use crate::state::SessionState;
 use crate::tools::common::current_tab;
 
@@ -67,11 +66,10 @@ pub struct RequestOutput {
 pub async fn request(
     state: Arc<Mutex<SessionState>>,
     input: RequestInput,
-) -> Result<RequestOutput, ErrorData> {
+) -> Result<RequestOutput, McpServerError> {
     if input.json.is_some() && input.body.is_some() {
-        return Err(ErrorData::invalid_params(
-            "set only one of `json` or `body`",
-            None,
+        return Err(McpServerError::InvalidInput(
+            "set only one of `json` or `body`".into(),
         ));
     }
     let s = state.lock().await;
@@ -92,14 +90,14 @@ pub async fn request(
     if let Some(j) = &input.json {
         rb = rb
             .json(j)
-            .map_err(|e| ErrorData::invalid_params(format!("json body: {e}"), None))?;
+            .map_err(|e| McpServerError::InvalidInput(format!("json body: {e}")))?;
     } else if let Some(b) = &input.body {
         rb = rb.body(b.clone().into_bytes());
     }
     if input.bypass_cors {
         rb = rb.bypass_cors();
     }
-    let resp = rb.send().await.map_err(map_error)?;
+    let resp = rb.send().await?;
     let body_bytes = resp.bytes().to_vec();
     Ok(RequestOutput {
         status: resp.status(),
@@ -125,7 +123,7 @@ mod tests {
             json: Some(serde_json::json!({"key": "value"})),
             bypass_cors: false,
         };
-        // Both fields set — the handler would return invalid_params.
+        // Both fields set — the handler would return an error.
         assert!(input.json.is_some() && input.body.is_some());
     }
 

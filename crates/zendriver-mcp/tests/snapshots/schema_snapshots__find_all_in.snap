@@ -58,7 +58,7 @@ properties:
       - string
       - "null"
   text_regex:
-    description: "Regex matched against each element's text, run as a JavaScript\n`RegExp`. A pattern that JavaScript can't parse makes the call return\nan `invalid_params` error that quotes JavaScript's `SyntaxError`. For\ncase-insensitivity, wrap the whole pattern in a `(?i:…)` group\n(Chrome 125 or newer); `text_case_insensitive` doesn't apply, and JS\nrejects a bare `(?i)` prefix."
+    description: "Regex matched against each element's text, run as a JavaScript\n`RegExp`. A pattern that JavaScript can't parse makes the call fail\nwith an error that quotes JavaScript's `SyntaxError`. For\ncase-insensitivity, wrap the whole pattern in a `(?i:…)` group\n(Chrome 125 or newer); `text_case_insensitive` doesn't apply, and JS\nrejects a bare `(?i)` prefix."
     type:
       - string
       - "null"

@@ -22,7 +22,7 @@ properties:
     type: boolean
     default: false
   file_chooser_paths:
-    description: "File-chooser only: absolute paths (on the MCP host) to feed into the\nchooser the instant it opens, via `DOM.setFileInputFiles`. Required\nfor `kind: file_chooser` — an empty list clears the input instead of\nattaching anything, which is rarely what's wanted, so an empty/absent\nlist surfaces an `invalid_request` rather than silently no-op'ing."
+    description: "File-chooser only: absolute paths (on the MCP host) to feed into the\nchooser the instant it opens, via `DOM.setFileInputFiles`. Required\nfor `kind: file_chooser` — an empty list clears the input instead of\nattaching anything, which is rarely what's wanted, so an empty/absent\nlist is an error rather than silently no-op'ing."
     type: array
     default: []
     items:

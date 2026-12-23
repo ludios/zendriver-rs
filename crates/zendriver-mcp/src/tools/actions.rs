@@ -15,7 +15,7 @@
 //!
 //! [`parse_key`] accepts named special keys (case-insensitive: "Enter",
 //! "enter", "ENTER" all work) AND single ASCII characters (typed as
-//! `Key::Char(c)`). Unknown names surface as `invalid_params` listing the
+//! `Key::Char(c)`). Unknown names surface as an error listing the
 //! accepted special-key names — surfacing typos to the agent rather than
 //! silently mis-firing as a `Char` literal.
 //!
@@ -30,13 +30,12 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use rmcp::ErrorData;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 use zendriver::{ClickOptions, Key, KeySequence, MouseButton, NavigationExpectation, SpecialKey};
 
-use crate::errors::{McpServerError, map_error};
+use crate::errors::McpServerError;
 use crate::selectors::Selector;
 use crate::state::SessionState;
 use crate::tools::common::{ModifierArg, current_tab, modifiers_to_bits};
@@ -85,9 +84,9 @@ impl From<MouseButtonArg> for MouseButton {
 /// Accepts (case-insensitive) every variant of
 /// [`zendriver::SpecialKey`] by its CamelCase name, OR a single ASCII
 /// character which becomes [`Key::Char(c)`][zendriver::Key::Char].
-/// Unknown multi-character strings surface as `invalid_params` listing
+/// Unknown multi-character strings surface as an error listing
 /// every accepted special-key name.
-pub fn parse_key(s: &str) -> Result<Key, ErrorData> {
+pub fn parse_key(s: &str) -> Result<Key, McpServerError> {
     // Single-char fast path: any single Unicode scalar becomes Char(c).
     let mut chars = s.chars();
     if let (Some(c), None) = (chars.next(), chars.next()) {
@@ -128,12 +127,9 @@ pub fn parse_key(s: &str) -> Result<Key, ErrorData> {
         "f11" => SpecialKey::F11,
         "f12" => SpecialKey::F12,
         _ => {
-            return Err(ErrorData::invalid_params(
-                format!(
-                    "Unknown key `{s}`. Accepted special keys: Enter, Tab, Escape, Backspace, Delete, Space, ArrowUp, ArrowDown, ArrowLeft, ArrowRight, Home, End, PageUp, PageDown, Insert, CapsLock, NumLock, ScrollLock, PrintScreen, Pause, ContextMenu, F1..F12. Single characters (e.g. `a`, `?`) are typed as `Key::Char`."
-                ),
-                None,
-            ));
+            return Err(McpServerError::InvalidInput(format!(
+                "Unknown key `{s}`. Accepted special keys: Enter, Tab, Escape, Backspace, Delete, Space, ArrowUp, ArrowDown, ArrowLeft, ArrowRight, Home, End, PageUp, PageDown, Insert, CapsLock, NumLock, ScrollLock, PrintScreen, Pause, ContextMenu, F1..F12. Single characters (e.g. `a`, `?`) are typed as `Key::Char`."
+            )));
         }
     };
     Ok(Key::Special(special))
@@ -184,11 +180,9 @@ fn arm_navigation(
 }
 
 /// Wait for the navigation that `armed` was set up for, if any.
-async fn await_navigation(armed: Option<NavigationExpectation>) -> Result<(), ErrorData> {
+async fn await_navigation(armed: Option<NavigationExpectation>) -> Result<(), McpServerError> {
     if let Some(navigation) = armed {
-        navigation
-            .await
-            .map_err(|e| map_error(McpServerError::from(e)))?;
+        navigation.await?;
     }
     Ok(())
 }
@@ -202,7 +196,7 @@ async fn await_navigation(armed: Option<NavigationExpectation>) -> Result<(), Er
 pub async fn click(
     state: Arc<Mutex<SessionState>>,
     input: ClickInput,
-) -> Result<AckOutput, ErrorData> {
+) -> Result<AckOutput, McpServerError> {
     let s = state.lock().await;
     let tab = current_tab(&s).await?;
     let el = resolve(&tab, &input.selector).await?;
@@ -212,9 +206,7 @@ pub async fn click(
         ..Default::default()
     };
     let navigation = arm_navigation(&tab, input.wait_for_navigation, input.navigation_timeout_ms);
-    el.click_with(opts)
-        .await
-        .map_err(|e| map_error(McpServerError::from(e)))?;
+    el.click_with(opts).await?;
     // Other tools go on while the page loads.
     drop(s);
     await_navigation(navigation).await?;
@@ -235,13 +227,11 @@ pub struct HoverInput {
 pub async fn hover(
     state: Arc<Mutex<SessionState>>,
     input: HoverInput,
-) -> Result<AckOutput, ErrorData> {
+) -> Result<AckOutput, McpServerError> {
     let s = state.lock().await;
     let tab = current_tab(&s).await?;
     let el = resolve(&tab, &input.selector).await?;
-    el.hover()
-        .await
-        .map_err(|e| map_error(McpServerError::from(e)))?;
+    el.hover().await?;
     Ok(AckOutput { ok: true })
 }
 
@@ -263,13 +253,14 @@ pub struct TapInput {
 /// — for pages that branch on touch vs mouse input. Touch only (no pen /
 /// pressure / tilt); see [`zendriver::Element::tap`]'s rustdoc for the
 /// touch-capability-emulation caveat.
-pub async fn tap(state: Arc<Mutex<SessionState>>, input: TapInput) -> Result<AckOutput, ErrorData> {
+pub async fn tap(
+    state: Arc<Mutex<SessionState>>,
+    input: TapInput,
+) -> Result<AckOutput, McpServerError> {
     let s = state.lock().await;
     let tab = current_tab(&s).await?;
     let el = resolve(&tab, &input.selector).await?;
-    el.tap()
-        .await
-        .map_err(|e| map_error(McpServerError::from(e)))?;
+    el.tap().await?;
     Ok(AckOutput { ok: true })
 }
 
@@ -297,18 +288,14 @@ pub struct TypeInput {
 pub async fn type_text(
     state: Arc<Mutex<SessionState>>,
     input: TypeInput,
-) -> Result<AckOutput, ErrorData> {
+) -> Result<AckOutput, McpServerError> {
     let s = state.lock().await;
     let tab = current_tab(&s).await?;
     let el = resolve(&tab, &input.selector).await?;
     if input.clear_first {
-        el.clear()
-            .await
-            .map_err(|e| map_error(McpServerError::from(e)))?;
+        el.clear().await?;
     }
-    el.type_text(&input.text)
-        .await
-        .map_err(|e| map_error(McpServerError::from(e)))?;
+    el.type_text(&input.text).await?;
     Ok(AckOutput { ok: true })
 }
 
@@ -347,7 +334,7 @@ pub struct PressInput {
 pub async fn press(
     state: Arc<Mutex<SessionState>>,
     input: PressInput,
-) -> Result<AckOutput, ErrorData> {
+) -> Result<AckOutput, McpServerError> {
     let key = parse_key(&input.key)?;
     let mods = modifiers_to_bits(&input.modifiers);
     let s = state.lock().await;
@@ -355,13 +342,9 @@ pub async fn press(
     let el = resolve(&tab, &input.selector).await?;
     let navigation = arm_navigation(&tab, input.wait_for_navigation, input.navigation_timeout_ms);
     if mods.is_empty() {
-        el.press(key)
-            .await
-            .map_err(|e| map_error(McpServerError::from(e)))?;
+        el.press(key).await?;
     } else {
-        el.press_with(key, mods)
-            .await
-            .map_err(|e| map_error(McpServerError::from(e)))?;
+        el.press_with(key, mods).await?;
     }
     // Other tools go on while the page loads.
     drop(s);
@@ -405,7 +388,7 @@ pub struct KeySequenceInput {
 pub async fn key_sequence(
     state: Arc<Mutex<SessionState>>,
     input: KeySequenceInput,
-) -> Result<AckOutput, ErrorData> {
+) -> Result<AckOutput, McpServerError> {
     // Build the lib sequence up front so a bad key name fails before we touch
     // the browser.
     let mut seq = KeySequence::new();
@@ -425,9 +408,8 @@ pub async fn key_sequence(
                 }
             }
             _ => {
-                return Err(ErrorData::invalid_params(
-                    "each sequence step must set exactly one of `text` or `key`".to_string(),
-                    None,
+                return Err(McpServerError::InvalidInput(
+                    "each sequence step must set exactly one of `text` or `key`".into(),
                 ));
             }
         }
@@ -435,9 +417,7 @@ pub async fn key_sequence(
     let s = state.lock().await;
     let tab = current_tab(&s).await?;
     let el = resolve(&tab, &input.selector).await?;
-    el.type_keys(seq)
-        .await
-        .map_err(|e| map_error(McpServerError::from(e)))?;
+    el.type_keys(seq).await?;
     Ok(AckOutput { ok: true })
 }
 
@@ -478,15 +458,14 @@ pub struct SetValueInput {
 pub async fn set_value(
     state: Arc<Mutex<SessionState>>,
     input: SetValueInput,
-) -> Result<AckOutput, ErrorData> {
+) -> Result<AckOutput, McpServerError> {
     let s = state.lock().await;
     let tab = current_tab(&s).await?;
     let el = resolve(&tab, &input.selector).await?;
     match input.mode {
         SetValueMode::Value => el.set_value(&input.value).await,
         SetValueMode::Text => el.set_text(&input.value).await,
-    }
-    .map_err(|e| map_error(McpServerError::from(e)))?;
+    }?;
     Ok(AckOutput { ok: true })
 }
 
@@ -519,15 +498,14 @@ pub struct ClearInput {
 pub async fn clear(
     state: Arc<Mutex<SessionState>>,
     input: ClearInput,
-) -> Result<AckOutput, ErrorData> {
+) -> Result<AckOutput, McpServerError> {
     let s = state.lock().await;
     let tab = current_tab(&s).await?;
     let el = resolve(&tab, &input.selector).await?;
     match input.mode {
         ClearMode::Value => el.clear().await,
         ClearMode::Backspace => el.clear_by_deleting().await,
-    }
-    .map_err(|e| map_error(McpServerError::from(e)))?;
+    }?;
     Ok(AckOutput { ok: true })
 }
 
@@ -545,13 +523,11 @@ pub struct FocusInput {
 pub async fn focus(
     state: Arc<Mutex<SessionState>>,
     input: FocusInput,
-) -> Result<AckOutput, ErrorData> {
+) -> Result<AckOutput, McpServerError> {
     let s = state.lock().await;
     let tab = current_tab(&s).await?;
     let el = resolve(&tab, &input.selector).await?;
-    el.focus()
-        .await
-        .map_err(|e| map_error(McpServerError::from(e)))?;
+    el.focus().await?;
     Ok(AckOutput { ok: true })
 }
 
@@ -570,13 +546,11 @@ pub struct ScrollInput {
 pub async fn scroll_into_view(
     state: Arc<Mutex<SessionState>>,
     input: ScrollInput,
-) -> Result<AckOutput, ErrorData> {
+) -> Result<AckOutput, McpServerError> {
     let s = state.lock().await;
     let tab = current_tab(&s).await?;
     let el = resolve(&tab, &input.selector).await?;
-    el.scroll_into_view()
-        .await
-        .map_err(|e| map_error(McpServerError::from(e)))?;
+    el.scroll_into_view().await?;
     Ok(AckOutput { ok: true })
 }
 
@@ -610,13 +584,11 @@ pub struct UploadInput {
 pub async fn upload(
     state: Arc<Mutex<SessionState>>,
     input: UploadInput,
-) -> Result<AckOutput, ErrorData> {
+) -> Result<AckOutput, McpServerError> {
     let s = state.lock().await;
     let tab = current_tab(&s).await?;
     let el = resolve(&tab, &input.selector).await?;
-    el.upload_files(&input.paths)
-        .await
-        .map_err(|e| map_error(McpServerError::from(e)))?;
+    el.upload_files(&input.paths).await?;
     Ok(AckOutput { ok: true })
 }
 
@@ -648,11 +620,10 @@ mod tests {
         }
     }
 
-    /// Convenience: assert `err` carries the `browser_open` suggestion.
-    fn assert_suggests_browser_open(err: &ErrorData) {
-        assert!(err.message.contains("browser_open"), "msg: {}", err.message);
-        let data = err.data.as_ref().expect("data populated");
-        assert_eq!(data["suggested_next"], "browser_open");
+    /// Convenience: assert `err` is the one that tells the agent to call
+    /// `browser_open`.
+    fn assert_suggests_browser_open(err: &McpServerError) {
+        assert!(matches!(err, McpServerError::BrowserNotOpen), "{err:?}");
     }
 
     #[tokio::test]
@@ -836,16 +807,12 @@ mod tests {
     #[test]
     fn parse_key_rejects_unknown_special_with_accepted_list() {
         let err = parse_key("Zomg").expect_err("unknown key must error");
-        assert!(
-            err.message.contains("Unknown key `Zomg`"),
-            "msg: {}",
-            err.message
-        );
+        assert!(err.to_string().contains("Unknown key `Zomg`"), "{err}");
         // The error must list valid alternatives so an agent can recover
         // without external docs — sample a few well-known names.
-        assert!(err.message.contains("Enter"), "msg: {}", err.message);
-        assert!(err.message.contains("Backspace"), "msg: {}", err.message);
-        assert!(err.message.contains("F1..F12"), "msg: {}", err.message);
+        assert!(err.to_string().contains("Enter"), "{err}");
+        assert!(err.to_string().contains("Backspace"), "{err}");
+        assert!(err.to_string().contains("F1..F12"), "{err}");
     }
 
     #[test]

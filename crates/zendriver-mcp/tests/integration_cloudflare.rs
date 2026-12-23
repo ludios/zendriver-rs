@@ -28,10 +28,14 @@
 
 #![cfg(all(feature = "integration-tests", feature = "cloudflare"))]
 
+#[path = "support/try_call.rs"]
+mod try_call;
+
 use rmcp::ServiceExt;
 use rmcp::model::CallToolRequestParams;
 use rmcp::transport::{ConfigureCommandExt, TokioChildProcess};
 use tokio::process::Command;
+use try_call::TryCallTool as _;
 
 const BIN_PATH: &str = env!("CARGO_BIN_EXE_zendriver-mcp");
 
@@ -54,7 +58,7 @@ async fn end_to_end_solve_turnstile() {
 
     // 1. Launch headless Chrome.
     client
-        .call_tool(CallToolRequestParams::new("browser_open").with_arguments({
+        .try_call_tool(CallToolRequestParams::new("browser_open").with_arguments({
             let mut m = serde_json::Map::new();
             m.insert("headless".into(), serde_json::json!(true));
             m
@@ -67,7 +71,7 @@ async fn end_to_end_solve_turnstile() {
     //    look at it parsed ends the call as `already_clear`, which this
     //    best-effort test accepts.
     client
-        .call_tool(CallToolRequestParams::new("browser_goto").with_arguments({
+        .try_call_tool(CallToolRequestParams::new("browser_goto").with_arguments({
             let mut m = serde_json::Map::new();
             m.insert("url".into(), serde_json::json!(TURNSTILE_DEMO_URL));
             m
@@ -78,7 +82,7 @@ async fn end_to_end_solve_turnstile() {
     // 3. Drive the bypass with a long timeout so a slow challenge still
     //    has room to resolve.
     let solve_resp = client
-        .call_tool(
+        .try_call_tool(
             CallToolRequestParams::new("browser_solve_turnstile").with_arguments({
                 let mut m = serde_json::Map::new();
                 m.insert("timeout_ms".into(), serde_json::json!(45_000_u64));
@@ -115,7 +119,9 @@ async fn end_to_end_solve_turnstile() {
 
     // 4. Close.
     client
-        .call_tool(CallToolRequestParams::new("browser_close").with_arguments(Default::default()))
+        .try_call_tool(
+            CallToolRequestParams::new("browser_close").with_arguments(Default::default()),
+        )
         .await
         .expect("browser_close ok");
     client.cancel().await.expect("clean shutdown");

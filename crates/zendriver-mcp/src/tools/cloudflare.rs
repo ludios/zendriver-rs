@@ -33,7 +33,6 @@
 use std::sync::{Arc, PoisonError};
 use std::time::Duration;
 
-use rmcp::ErrorData;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
@@ -41,7 +40,7 @@ use zendriver::{
     ClearanceOutcome, ClickPolicy, CloudflareBypass, TurnstileSelectors, ZendriverError,
 };
 
-use crate::errors::{McpServerError, map_error};
+use crate::errors::McpServerError;
 use crate::state::SessionState;
 use crate::tools::common::current_tab;
 
@@ -285,7 +284,7 @@ pub struct SolveOutput {
 pub async fn solve_turnstile(
     state: Arc<Mutex<SessionState>>,
     input: SolveInput,
-) -> Result<SolveOutput, ErrorData> {
+) -> Result<SolveOutput, McpServerError> {
     let s = state.lock().await;
     let tab = current_tab(&s).await?;
     let returned_tokens = Arc::clone(&s.turnstile_tokens);
@@ -329,10 +328,8 @@ pub async fn solve_turnstile(
             token: None,
         }),
         // Everything else (CDP call failed, JS error) is a real error the
-        // agent should surface. Route through the lib's
-        // `From<CloudflareError> for ZendriverError` so the existing
-        // `map_error` knows how to format it.
-        Err(other) => Err(map_error(McpServerError::from(ZendriverError::from(other)))),
+        // agent should surface.
+        Err(other) => Err(ZendriverError::from(other).into()),
     }
 }
 
@@ -365,7 +362,7 @@ mod tests {
         )
         .await
         .expect_err("expected BrowserNotOpen");
-        assert!(err.message.contains("Browser not open"));
+        assert!(matches!(err, McpServerError::BrowserNotOpen), "{err:?}");
     }
 
     /// The tool's promise is that an agent can follow Cloudflare's markup

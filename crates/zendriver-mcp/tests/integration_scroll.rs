@@ -10,10 +10,14 @@
 
 #![cfg(feature = "integration-tests")]
 
+#[path = "support/try_call.rs"]
+mod try_call;
+
 use rmcp::ServiceExt;
 use rmcp::model::CallToolRequestParams;
 use rmcp::transport::{ConfigureCommandExt, TokioChildProcess};
 use tokio::process::Command;
+use try_call::TryCallTool as _;
 
 const BIN_PATH: &str = env!("CARGO_BIN_EXE_zendriver-mcp");
 
@@ -34,7 +38,7 @@ async fn end_to_end_scroll_and_mouse() {
         .expect("rmcp client init");
 
     client
-        .call_tool(CallToolRequestParams::new("browser_open").with_arguments({
+        .try_call_tool(CallToolRequestParams::new("browser_open").with_arguments({
             let mut m = serde_json::Map::new();
             m.insert("headless".into(), serde_json::json!(true));
             m
@@ -42,7 +46,7 @@ async fn end_to_end_scroll_and_mouse() {
         .await
         .expect("browser_open ok");
     client
-        .call_tool(CallToolRequestParams::new("browser_goto").with_arguments({
+        .try_call_tool(CallToolRequestParams::new("browser_goto").with_arguments({
             let mut m = serde_json::Map::new();
             m.insert("url".into(), serde_json::json!(TALL_PAGE));
             m
@@ -52,7 +56,7 @@ async fn end_to_end_scroll_and_mouse() {
 
     // Scroll down 1000px; positive dy = down.
     let scroll_resp = client
-        .call_tool(
+        .try_call_tool(
             CallToolRequestParams::new("browser_scroll").with_arguments({
                 let mut m = serde_json::Map::new();
                 m.insert("dy".into(), serde_json::json!(1000.0));
@@ -69,7 +73,7 @@ async fn end_to_end_scroll_and_mouse() {
 
     // `x` / `y` reach Chrome, which refuses a point outside the viewport.
     let outside = client
-        .call_tool(
+        .try_call_tool(
             CallToolRequestParams::new("browser_scroll").with_arguments({
                 let mut m = serde_json::Map::new();
                 m.insert("dy".into(), serde_json::json!(100.0));
@@ -87,7 +91,7 @@ async fn end_to_end_scroll_and_mouse() {
 
     // Mouse move smoke — should not error.
     let mouse_resp = client
-        .call_tool(CallToolRequestParams::new("browser_mouse").with_arguments({
+        .try_call_tool(CallToolRequestParams::new("browser_mouse").with_arguments({
             let mut m = serde_json::Map::new();
             m.insert("action".into(), serde_json::json!("move"));
             m.insert("x".into(), serde_json::json!(50.0));
@@ -104,7 +108,9 @@ async fn end_to_end_scroll_and_mouse() {
     );
 
     client
-        .call_tool(CallToolRequestParams::new("browser_close").with_arguments(Default::default()))
+        .try_call_tool(
+            CallToolRequestParams::new("browser_close").with_arguments(Default::default()),
+        )
         .await
         .expect("browser_close ok");
     client.cancel().await.expect("clean shutdown");

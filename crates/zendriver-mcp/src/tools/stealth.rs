@@ -8,13 +8,12 @@
 
 use std::sync::Arc;
 
-use rmcp::ErrorData;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 use zendriver::UserAgentOverride;
 
-use crate::errors::{McpServerError, map_error};
+use crate::errors::McpServerError;
 use crate::state::{SessionState, StealthOverrides, StealthProfileChoice};
 use crate::tools::actions::AckOutput;
 use crate::tools::common::current_tab;
@@ -54,7 +53,7 @@ pub struct SetStealthProfileOutput {
 pub async fn set_stealth_profile(
     state: Arc<Mutex<SessionState>>,
     input: SetStealthProfileInput,
-) -> Result<SetStealthProfileOutput, ErrorData> {
+) -> Result<SetStealthProfileOutput, McpServerError> {
     let mut s = state.lock().await;
     s.stealth_profile_choice = input.profile;
     s.stealth_overrides = input.overrides.clone();
@@ -88,7 +87,7 @@ pub struct SetUserAgentInput {
 pub async fn set_user_agent(
     state: Arc<Mutex<SessionState>>,
     input: SetUserAgentInput,
-) -> Result<AckOutput, ErrorData> {
+) -> Result<AckOutput, McpServerError> {
     let s = state.lock().await;
     let tab = current_tab(&s).await?;
     tab.set_user_agent_with(UserAgentOverride {
@@ -96,8 +95,7 @@ pub async fn set_user_agent(
         accept_language: input.accept_language,
         platform: input.platform,
     })
-    .await
-    .map_err(|e| map_error(McpServerError::from(e)))?;
+    .await?;
     Ok(AckOutput { ok: true })
 }
 

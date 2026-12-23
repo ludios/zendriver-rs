@@ -26,10 +26,14 @@
 
 #![cfg(all(feature = "integration-tests", feature = "fetcher"))]
 
+#[path = "support/try_call.rs"]
+mod try_call;
+
 use rmcp::ServiceExt;
 use rmcp::model::CallToolRequestParams;
 use rmcp::transport::{ConfigureCommandExt, TokioChildProcess};
 use tokio::process::Command;
+use try_call::TryCallTool as _;
 
 const BIN_PATH: &str = env!("CARGO_BIN_EXE_zendriver-mcp");
 
@@ -56,7 +60,7 @@ async fn end_to_end_install_chrome_to_tempdir() {
         .to_string();
 
     let install_resp = client
-        .call_tool(
+        .try_call_tool(
             CallToolRequestParams::new("browser_install_chrome").with_arguments({
                 let mut m = serde_json::Map::new();
                 m.insert("cache_dir".into(), serde_json::json!(cache_path));

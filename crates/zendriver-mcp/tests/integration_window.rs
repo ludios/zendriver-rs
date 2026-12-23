@@ -13,10 +13,14 @@
 
 #![cfg(feature = "integration-tests")]
 
+#[path = "support/try_call.rs"]
+mod try_call;
+
 use rmcp::ServiceExt;
 use rmcp::model::CallToolRequestParams;
 use rmcp::transport::{ConfigureCommandExt, TokioChildProcess};
 use tokio::process::Command;
+use try_call::TryCallTool as _;
 
 const BIN_PATH: &str = env!("CARGO_BIN_EXE_zendriver-mcp");
 
@@ -34,7 +38,7 @@ async fn end_to_end_window_resize() {
         .expect("rmcp client init");
 
     client
-        .call_tool(CallToolRequestParams::new("browser_open").with_arguments({
+        .try_call_tool(CallToolRequestParams::new("browser_open").with_arguments({
             let mut m = serde_json::Map::new();
             m.insert("headless".into(), serde_json::json!(true));
             m
@@ -44,7 +48,7 @@ async fn end_to_end_window_resize() {
 
     // Resize to 800x600.
     let set_resp = client
-        .call_tool(
+        .try_call_tool(
             CallToolRequestParams::new("browser_set_window").with_arguments({
                 let mut m = serde_json::Map::new();
                 m.insert("mode".into(), serde_json::json!("size"));
@@ -69,7 +73,7 @@ async fn end_to_end_window_resize() {
 
     // Read it back.
     let get_resp = client
-        .call_tool(
+        .try_call_tool(
             CallToolRequestParams::new("browser_get_window").with_arguments(Default::default()),
         )
         .await
@@ -82,7 +86,9 @@ async fn end_to_end_window_resize() {
     );
 
     client
-        .call_tool(CallToolRequestParams::new("browser_close").with_arguments(Default::default()))
+        .try_call_tool(
+            CallToolRequestParams::new("browser_close").with_arguments(Default::default()),
+        )
         .await
         .expect("browser_close ok");
     client.cancel().await.expect("clean shutdown");

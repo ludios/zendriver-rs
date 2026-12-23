@@ -22,10 +22,14 @@
 
 #![cfg(feature = "integration-tests")]
 
+#[path = "support/try_call.rs"]
+mod try_call;
+
 use rmcp::ServiceExt;
 use rmcp::model::CallToolRequestParams;
 use rmcp::transport::{ConfigureCommandExt, TokioChildProcess};
 use tokio::process::Command;
+use try_call::TryCallTool as _;
 
 const BIN_PATH: &str = env!("CARGO_BIN_EXE_zendriver-mcp");
 
@@ -52,7 +56,7 @@ async fn end_to_end_cookies_storage_lifecycle() {
 
     // 1. Launch Chrome.
     client
-        .call_tool(CallToolRequestParams::new("browser_open").with_arguments({
+        .try_call_tool(CallToolRequestParams::new("browser_open").with_arguments({
             let mut m = serde_json::Map::new();
             m.insert("headless".into(), serde_json::json!(true));
             m
@@ -64,7 +68,7 @@ async fn end_to_end_cookies_storage_lifecycle() {
     // `Set-Cookie: foo=bar; Path=/`, which Chrome commits before
     // navigation completes.
     client
-        .call_tool(CallToolRequestParams::new("browser_goto").with_arguments({
+        .try_call_tool(CallToolRequestParams::new("browser_goto").with_arguments({
             let mut m = serde_json::Map::new();
             m.insert(
                 "url".into(),
@@ -78,7 +82,7 @@ async fn end_to_end_cookies_storage_lifecycle() {
 
     // 3. cookies_get returns at least one cookie named `foo` with value `bar`.
     let get_initial = client
-        .call_tool(
+        .try_call_tool(
             CallToolRequestParams::new("browser_cookies_get").with_arguments({
                 let mut m = serde_json::Map::new();
                 m.insert("name".into(), serde_json::json!("foo"));
@@ -109,7 +113,7 @@ async fn end_to_end_cookies_storage_lifecycle() {
 
     // 4. Persist (save).
     let save = client
-        .call_tool(
+        .try_call_tool(
             CallToolRequestParams::new("browser_cookies_persist").with_arguments({
                 let mut m = serde_json::Map::new();
                 m.insert("direction".into(), serde_json::json!("save"));
@@ -131,7 +135,7 @@ async fn end_to_end_cookies_storage_lifecycle() {
 
     // 5. Clear everything.
     let clear = client
-        .call_tool(
+        .try_call_tool(
             CallToolRequestParams::new("browser_cookies_clear").with_arguments(Default::default()),
         )
         .await
@@ -140,7 +144,7 @@ async fn end_to_end_cookies_storage_lifecycle() {
 
     // 6. cookies_get(name=foo) now returns empty.
     let get_after_clear = client
-        .call_tool(
+        .try_call_tool(
             CallToolRequestParams::new("browser_cookies_get").with_arguments({
                 let mut m = serde_json::Map::new();
                 m.insert("name".into(), serde_json::json!("foo"));
@@ -158,7 +162,7 @@ async fn end_to_end_cookies_storage_lifecycle() {
 
     // 7. Persist (load) — restore from tempfile.
     let load = client
-        .call_tool(
+        .try_call_tool(
             CallToolRequestParams::new("browser_cookies_persist").with_arguments({
                 let mut m = serde_json::Map::new();
                 m.insert("direction".into(), serde_json::json!("load"));
@@ -176,7 +180,7 @@ async fn end_to_end_cookies_storage_lifecycle() {
 
     // 8. cookies_get(name=foo) returns the restored cookie.
     let get_after_load = client
-        .call_tool(
+        .try_call_tool(
             CallToolRequestParams::new("browser_cookies_get").with_arguments({
                 let mut m = serde_json::Map::new();
                 m.insert("name".into(), serde_json::json!("foo"));
@@ -194,7 +198,7 @@ async fn end_to_end_cookies_storage_lifecycle() {
 
     // 9. Storage flow — switch to example.com so we have a stable origin.
     client
-        .call_tool(CallToolRequestParams::new("browser_goto").with_arguments({
+        .try_call_tool(CallToolRequestParams::new("browser_goto").with_arguments({
             let mut m = serde_json::Map::new();
             m.insert("url".into(), serde_json::json!("https://example.com"));
             m
@@ -204,7 +208,7 @@ async fn end_to_end_cookies_storage_lifecycle() {
 
     // 10. storage_set local key1=val1.
     let set = client
-        .call_tool(
+        .try_call_tool(
             CallToolRequestParams::new("browser_storage_set").with_arguments({
                 let mut m = serde_json::Map::new();
                 m.insert("kind".into(), serde_json::json!("local"));
@@ -219,7 +223,7 @@ async fn end_to_end_cookies_storage_lifecycle() {
 
     // 11. storage_get local key1 — returns { values: { key1: "val1" } }.
     let get = client
-        .call_tool(
+        .try_call_tool(
             CallToolRequestParams::new("browser_storage_get").with_arguments({
                 let mut m = serde_json::Map::new();
                 m.insert("kind".into(), serde_json::json!("local"));
@@ -238,7 +242,7 @@ async fn end_to_end_cookies_storage_lifecycle() {
 
     // 12. storage_clear local → storage_get returns empty.
     let clear_storage = client
-        .call_tool(
+        .try_call_tool(
             CallToolRequestParams::new("browser_storage_clear").with_arguments({
                 let mut m = serde_json::Map::new();
                 m.insert("kind".into(), serde_json::json!("local"));
@@ -250,7 +254,7 @@ async fn end_to_end_cookies_storage_lifecycle() {
     assert_eq!(structured(&clear_storage)["ok"], serde_json::json!(true));
 
     let get_after_storage_clear = client
-        .call_tool(
+        .try_call_tool(
             CallToolRequestParams::new("browser_storage_get").with_arguments({
                 let mut m = serde_json::Map::new();
                 m.insert("kind".into(), serde_json::json!("local"));
@@ -268,7 +272,9 @@ async fn end_to_end_cookies_storage_lifecycle() {
 
     // 13. Close browser.
     client
-        .call_tool(CallToolRequestParams::new("browser_close").with_arguments(Default::default()))
+        .try_call_tool(
+            CallToolRequestParams::new("browser_close").with_arguments(Default::default()),
+        )
         .await
         .expect("browser_close ok");
 

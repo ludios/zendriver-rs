@@ -9,11 +9,10 @@
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
-use rmcp::ErrorData;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::errors::{McpServerError, map_error};
+use crate::errors::McpServerError;
 use crate::state::SessionState;
 
 /// Maximum blob size (bytes) returned inline as base64 before the caller is
@@ -42,40 +41,32 @@ pub struct EmptyInput {}
 /// - [`McpServerError::BrowserNotOpen`] if `state.browser` is `None`.
 /// - [`McpServerError::NoCurrentTab`] if no tab matches
 ///   `state.current_tab_id` (or `current_tab_id` is unset).
-pub async fn current_tab(s: &SessionState) -> Result<zendriver::Tab, ErrorData> {
-    let b = s
-        .browser
-        .as_ref()
-        .ok_or_else(|| map_error(McpServerError::BrowserNotOpen))?;
+pub async fn current_tab(s: &SessionState) -> Result<zendriver::Tab, McpServerError> {
+    let b = s.browser.as_ref().ok_or(McpServerError::BrowserNotOpen)?;
     let id = s
         .current_tab_id
         .as_deref()
-        .ok_or_else(|| map_error(McpServerError::NoCurrentTab))?;
+        .ok_or(McpServerError::NoCurrentTab)?;
     let tabs = b.tabs().await;
     tabs.into_iter()
         .find(|t| t.target_id() == id)
-        .ok_or_else(|| map_error(McpServerError::NoCurrentTab))
+        .ok_or(McpServerError::NoCurrentTab)
 }
 
 /// Look up a [`zendriver::Frame`] on `tab` by id.
 ///
-/// Surfaces [`ZendriverError::FrameNotFound`] through the standard error
-/// pipeline (which adds a `browser_frame_list` suggestion) when no frame
-/// matches. Shared by `eval`, `frames`, and `navigation`.
+/// [`zendriver::ZendriverError::FrameNotFound`] when no frame matches.
 pub async fn lookup_frame(
     tab: &zendriver::Tab,
     frame_id: &str,
-) -> Result<zendriver::Frame, ErrorData> {
-    let frames = tab
-        .frames()
-        .await
-        .map_err(|e| map_error(McpServerError::from(e)))?;
+) -> Result<zendriver::Frame, McpServerError> {
+    let frames = tab.frames().await?;
     frames
         .into_iter()
         .find(|f| f.id() == frame_id)
         .ok_or_else(|| {
-            map_error(McpServerError::from(
-                zendriver::ZendriverError::FrameNotFound(frame_id.to_string()),
+            McpServerError::from(zendriver::ZendriverError::FrameNotFound(
+                frame_id.to_string(),
             ))
         })
 }
@@ -139,11 +130,10 @@ pub struct BlobOutput {
 /// - The file write fails (`save_path` set).
 /// - The blob exceeds [`MAX_INLINE_BYTES`] and no `save_path` was given (the
 ///   error message directs the caller to set one).
-pub fn blob_output(bytes: &[u8], save_path: Option<String>) -> Result<BlobOutput, ErrorData> {
+pub fn blob_output(bytes: &[u8], save_path: Option<String>) -> Result<BlobOutput, McpServerError> {
     let byte_len = bytes.len();
     if let Some(path) = save_path {
-        std::fs::write(&path, bytes)
-            .map_err(|e| map_error(McpServerError::from(zendriver::ZendriverError::from(e))))?;
+        std::fs::write(&path, bytes).map_err(zendriver::ZendriverError::from)?;
         return Ok(BlobOutput {
             saved_path: Some(path),
             byte_len,
@@ -151,12 +141,9 @@ pub fn blob_output(bytes: &[u8], save_path: Option<String>) -> Result<BlobOutput
         });
     }
     if byte_len > MAX_INLINE_BYTES {
-        return Err(ErrorData::invalid_params(
-            format!(
-                "Blob is {byte_len} bytes, over the {MAX_INLINE_BYTES}-byte inline limit. Pass `save_path` to write it to disk on the MCP server host instead of inlining it."
-            ),
-            None,
-        ));
+        return Err(McpServerError::InvalidInput(format!(
+            "Blob is {byte_len} bytes, over the {MAX_INLINE_BYTES}-byte inline limit. Pass `save_path` to write it to disk on the MCP server host instead of inlining it."
+        )));
     }
     Ok(BlobOutput {
         saved_path: None,

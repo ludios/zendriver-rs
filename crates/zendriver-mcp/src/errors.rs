@@ -1,16 +1,14 @@
-//! MCP-layer errors + mapping to rmcp's wire format.
+//! The error that every tool returns.
 //!
-//! Two error kinds:
-//! - [`McpServerError`] — MCP-server-specific concerns that don't exist in
-//!   the zendriver lib (e.g. "browser not open", "expectation not found").
-//!   These wrap a [`zendriver::ZendriverError`] when the underlying cause
-//!   is a lib failure.
-//! - [`rmcp::ErrorData`] — wire format expected by rmcp. Built by
-//!   [`map_error`], which also attaches `_meta.suggested_next` hints so an
-//!   agent client knows which tool to call to recover.
+//! A tool that fails, on a wrong argument included, answers with a result
+//! whose `isError` is `true`, as the MCP specification asks, so that the
+//! model reads what went wrong and can correct itself. rmcp makes that result
+//! from a [`McpServerError`], because it implements [`IntoContents`]; the
+//! text is the error's [`Display`](std::fmt::Display), which also names the
+//! tool to call next where one can help. An [`rmcp::ErrorData`] would become
+//! a JSON-RPC error instead, of which some clients show the model little.
 
-use rmcp::ErrorData;
-use serde_json::json;
+use rmcp::model::{ContentBlock, IntoContents};
 use zendriver::ZendriverError;
 
 /// MCP-server-layer error.
@@ -45,74 +43,57 @@ pub enum McpServerError {
     #[error("The server is shutting down, so it opens no browser.")]
     ShuttingDown,
 
-    /// Wrapped lib failure.
-    #[error(transparent)]
+    /// The arguments can't be used, alone or together. The text says why.
+    #[error("{0}")]
+    InvalidInput(String),
+
+    /// Something else failed outside the library, a file access say. The
+    /// text says what.
+    #[error("{0}")]
+    Failed(String),
+
+    /// The library failed.
+    #[error("{}", zendriver_text(.0))]
     Zendriver(#[from] ZendriverError),
 }
 
-/// Map any [`McpServerError`]-convertible error into an rmcp wire error.
-///
-/// Attaches `_meta.suggested_next` (an MCP-spec metadata field) pointing
-/// the agent at the tool it should likely call next.
-pub fn map_error(err: impl Into<McpServerError>) -> ErrorData {
-    let err: McpServerError = err.into();
-    let (msg, suggested_next) = match &err {
-        McpServerError::BrowserNotOpen => (err.to_string(), Some("browser_open")),
-        McpServerError::BrowserAlreadyOpen => (err.to_string(), Some("browser_close")),
-        McpServerError::NoCurrentTab => (err.to_string(), Some("browser_tab_new")),
-        McpServerError::ExpectationNotFound(_) => {
-            (err.to_string(), Some("browser_expect_register"))
-        }
-        McpServerError::RuleNotFound(_) => (err.to_string(), Some("browser_intercept_list_rules")),
-        McpServerError::ShuttingDown => (err.to_string(), None),
-        McpServerError::Zendriver(ze) => map_zendriver(ze),
-    };
-    let data = suggested_next.map(|hint| json!({ "suggested_next": hint }));
-    ErrorData::invalid_request(msg, data)
+impl IntoContents for McpServerError {
+    fn into_contents(self) -> Vec<ContentBlock> {
+        self.to_string().into_contents()
+    }
 }
 
-fn map_zendriver(err: &ZendriverError) -> (String, Option<&'static str>) {
+/// What a tool says when the library failed with `err`: for some errors more
+/// than the library's own text, so that the agent knows what to do next.
+fn zendriver_text(err: &ZendriverError) -> String {
     match err {
-        ZendriverError::ElementNotFound { selector } => (
-            format!(
-                "No element matched `{selector}`. Try `browser_html` to inspect current page."
-            ),
-            Some("browser_html"),
+        ZendriverError::ElementNotFound { selector } => {
+            format!("No element matched `{selector}`. Try `browser_html` to inspect current page.")
+        }
+        ZendriverError::Timeout(d) => format!(
+            "Operation timed out after {d:?}. Retry with a larger `timeout_ms` or inspect with `browser_html`."
         ),
-        ZendriverError::Timeout(d) => (
-            format!(
-                "Operation timed out after {d:?}. Retry with a larger `timeout_ms` or inspect with `browser_html`."
-            ),
-            Some("browser_html"),
+        ZendriverError::NotActionable(_, reason) => format!(
+            "Element not actionable: {reason}. Inspect with `browser_html` or wait for the page to settle."
         ),
-        ZendriverError::NotActionable(_, reason) => (
-            format!(
-                "Element not actionable: {reason}. Inspect with `browser_html` or wait for the page to settle."
-            ),
-            Some("browser_html"),
-        ),
-        ZendriverError::TabNotFound(id) => (
-            format!("Tab `{id}` not found. Use `browser_tab_list` to enumerate live tabs."),
-            Some("browser_tab_list"),
-        ),
-        ZendriverError::FrameNotFound(id) => (
-            format!("Frame `{id}` not found. Use `browser_frame_list` to enumerate frames."),
-            Some("browser_frame_list"),
-        ),
-        ZendriverError::Navigation(msg) => (format!("Navigation failed: {msg}"), None),
-        ZendriverError::JsException(msg) => (
-            format!("JavaScript exception during evaluation: {msg}"),
-            None,
-        ),
-        ZendriverError::ElementStale => (
-            "Element handle is stale. Re-run the find before retrying.".into(),
-            Some("browser_find"),
-        ),
-        ZendriverError::NotRefreshable => (
-            "Element handle is not refreshable (came from raw JS eval). Re-find it with a selector.".into(),
-            Some("browser_find"),
-        ),
-        _ => (err.to_string(), None),
+        ZendriverError::TabNotFound(id) => {
+            format!("Tab `{id}` not found. Use `browser_tab_list` to enumerate live tabs.")
+        }
+        ZendriverError::FrameNotFound(id) => {
+            format!("Frame `{id}` not found. Use `browser_frame_list` to enumerate frames.")
+        }
+        ZendriverError::Navigation(msg) => format!("Navigation failed: {msg}"),
+        ZendriverError::JsException(msg) => {
+            format!("JavaScript exception during evaluation: {msg}")
+        }
+        ZendriverError::ElementStale => {
+            "Element handle is stale. Re-run the find before retrying.".into()
+        }
+        ZendriverError::NotRefreshable => {
+            "Element handle is not refreshable (came from raw JS eval). Re-find it with a selector."
+                .into()
+        }
+        _ => err.to_string(),
     }
 }
 
@@ -120,64 +101,47 @@ fn map_zendriver(err: &ZendriverError) -> (String, Option<&'static str>) {
 mod tests {
     use super::*;
 
+    /// Each of these errors names the tool that can help.
     #[test]
-    fn browser_not_open_suggests_browser_open() {
-        let e = map_error(McpServerError::BrowserNotOpen);
-        assert!(e.message.contains("browser_open"));
-        let data = e.data.as_ref().expect("data populated");
-        assert_eq!(data["suggested_next"], "browser_open");
-    }
-
-    #[test]
-    fn browser_already_open_suggests_browser_close() {
-        let e = map_error(McpServerError::BrowserAlreadyOpen);
-        assert!(e.message.contains("browser_close"));
-        let data = e.data.as_ref().expect("data populated");
-        assert_eq!(data["suggested_next"], "browser_close");
-    }
-
-    #[test]
-    fn element_not_found_suggests_html() {
-        let inner = ZendriverError::ElementNotFound {
+    fn the_text_names_the_tool_to_call_next() {
+        let missing = ZendriverError::ElementNotFound {
             selector: "css(button.primary)".into(),
         };
-        let e = map_error(McpServerError::from(inner));
-        assert!(e.message.contains("`css(button.primary)`"));
-        let data = e.data.as_ref().expect("data populated");
-        assert_eq!(data["suggested_next"], "browser_html");
+        let cases: [(McpServerError, &str); 7] = [
+            (McpServerError::BrowserNotOpen, "`browser_open`"),
+            (McpServerError::BrowserAlreadyOpen, "`browser_close`"),
+            (McpServerError::NoCurrentTab, "`browser_tab_new`"),
+            (
+                McpServerError::ExpectationNotFound("e1".into()),
+                "`browser_expect_register`",
+            ),
+            (
+                McpServerError::RuleNotFound("r1".into()),
+                "`browser_intercept_list_rules`",
+            ),
+            (missing.into(), "`browser_html`"),
+            (
+                ZendriverError::TabNotFound("T9".into()).into(),
+                "`browser_tab_list`",
+            ),
+        ];
+        for (err, tool) in cases {
+            assert!(err.to_string().contains(tool), "{err}");
+        }
     }
 
     /// A tab that wasn't set up (on `browser_open`, the main tab, say) is
-    /// reported with its cause, and with no hint: `browser_tab_list` can't
-    /// help, as no tab was registered, and none at all is open when
+    /// reported with its cause, and without naming a tool: `browser_tab_list`
+    /// can't help, as no tab was registered, and none at all is open when
     /// `browser_open` fails.
     #[test]
     fn tab_setup_names_its_cause_and_no_next_tool() {
-        let inner = ZendriverError::TabSetup {
+        let err = McpServerError::from(ZendriverError::TabSetup {
             target_id: "T1".into(),
             reason: "Chrome detached the target first".into(),
-        };
-        let e = map_error(McpServerError::from(inner));
-        assert!(
-            e.message.contains("Chrome detached the target first"),
-            "{}",
-            e.message
-        );
-        assert!(e.data.is_none(), "{:?}", e.data);
-    }
-
-    #[test]
-    fn from_zendriver_error_lets_question_mark_work() {
-        // Smoke: `?` operator goes ZendriverError -> McpServerError -> ErrorData.
-        fn inner() -> Result<(), McpServerError> {
-            let z: zendriver::Result<()> = Err(ZendriverError::TabNotFound("T9".into()));
-            z?;
-            Ok(())
-        }
-        let e = map_error(inner().unwrap_err());
-        assert_eq!(
-            e.data.as_ref().unwrap()["suggested_next"],
-            "browser_tab_list"
-        );
+        });
+        let text = err.to_string();
+        assert!(text.contains("Chrome detached the target first"), "{text}");
+        assert!(!text.contains("browser_"), "{text}");
     }
 }

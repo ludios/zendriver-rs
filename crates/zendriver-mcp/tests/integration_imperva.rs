@@ -21,15 +21,19 @@
 //! WAF, or drop Imperva entirely. The test accepts any of the four terminal
 //! outcomes (`token_acquired`, `challenge_gone`, `already_clear`, `timeout`)
 //! as a pass and only fails on a structural error (CAPTCHA-without-solver /
-//! CDP / JS exception, which surface here as a `call_tool` failure). Use it
+//! CDP / JS exception, which surface here as a `try_call_tool` failure). Use it
 //! as a manual smoke when iterating on imperva integration, not as a CI gate.
 
 #![cfg(all(feature = "integration-tests", feature = "imperva"))]
+
+#[path = "support/try_call.rs"]
+mod try_call;
 
 use rmcp::ServiceExt;
 use rmcp::model::CallToolRequestParams;
 use rmcp::transport::{ConfigureCommandExt, TokioChildProcess};
 use tokio::process::Command;
+use try_call::TryCallTool as _;
 
 const BIN_PATH: &str = env!("CARGO_BIN_EXE_zendriver-mcp");
 
@@ -53,7 +57,7 @@ async fn end_to_end_solve_imperva() {
     // 1. Launch headless Chrome (stealth is on by default — required for
     //    Imperva).
     client
-        .call_tool(CallToolRequestParams::new("browser_open").with_arguments({
+        .try_call_tool(CallToolRequestParams::new("browser_open").with_arguments({
             let mut m = serde_json::Map::new();
             m.insert("headless".into(), serde_json::json!(true));
             m
@@ -63,7 +67,7 @@ async fn end_to_end_solve_imperva() {
 
     // 2. Navigate to the protected page.
     client
-        .call_tool(CallToolRequestParams::new("browser_goto").with_arguments({
+        .try_call_tool(CallToolRequestParams::new("browser_goto").with_arguments({
             let mut m = serde_json::Map::new();
             m.insert("url".into(), serde_json::json!(IMPERVA_URL));
             m
@@ -73,7 +77,7 @@ async fn end_to_end_solve_imperva() {
 
     // 3. Drive the bypass with a long timeout.
     let solve_resp = client
-        .call_tool(
+        .try_call_tool(
             CallToolRequestParams::new("browser_solve_imperva").with_arguments({
                 let mut m = serde_json::Map::new();
                 m.insert("timeout_ms".into(), serde_json::json!(45_000_u64));
@@ -109,7 +113,9 @@ async fn end_to_end_solve_imperva() {
 
     // 4. Close.
     client
-        .call_tool(CallToolRequestParams::new("browser_close").with_arguments(Default::default()))
+        .try_call_tool(
+            CallToolRequestParams::new("browser_close").with_arguments(Default::default()),
+        )
         .await
         .expect("browser_close ok");
     client.cancel().await.expect("clean shutdown");

@@ -25,12 +25,11 @@
 
 use std::sync::Arc;
 
-use rmcp::ErrorData;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 
-use crate::errors::{McpServerError, map_error};
+use crate::errors::McpServerError;
 use crate::state::SessionState;
 use crate::tools::common::{current_tab, lookup_frame};
 
@@ -72,19 +71,14 @@ pub struct EvalOutput {
 pub async fn evaluate(
     state: Arc<Mutex<SessionState>>,
     input: EvalInput,
-) -> Result<EvalOutput, ErrorData> {
+) -> Result<EvalOutput, McpServerError> {
     let s = state.lock().await;
     let tab = current_tab(&s).await?;
     let value: serde_json::Value = if let Some(fid) = input.frame_id.as_deref() {
         let frame = lookup_frame(&tab, fid).await?;
-        frame
-            .evaluate(&input.expression)
-            .await
-            .map_err(|e| map_error(McpServerError::from(e)))?
+        frame.evaluate(&input.expression).await?
     } else {
-        tab.evaluate(&input.expression)
-            .await
-            .map_err(|e| map_error(McpServerError::from(e)))?
+        tab.evaluate(&input.expression).await?
     };
     Ok(EvalOutput { value })
 }
@@ -97,19 +91,14 @@ pub async fn evaluate(
 pub async fn evaluate_main(
     state: Arc<Mutex<SessionState>>,
     input: EvalInput,
-) -> Result<EvalOutput, ErrorData> {
+) -> Result<EvalOutput, McpServerError> {
     let s = state.lock().await;
     let tab = current_tab(&s).await?;
     let value: serde_json::Value = if let Some(fid) = input.frame_id.as_deref() {
         let frame = lookup_frame(&tab, fid).await?;
-        frame
-            .evaluate_main(&input.expression)
-            .await
-            .map_err(|e| map_error(McpServerError::from(e)))?
+        frame.evaluate_main(&input.expression).await?
     } else {
-        tab.evaluate_main(&input.expression)
-            .await
-            .map_err(|e| map_error(McpServerError::from(e)))?
+        tab.evaluate_main(&input.expression).await?
     };
     Ok(EvalOutput { value })
 }
@@ -134,9 +123,7 @@ mod tests {
         )
         .await
         .expect_err("must error without an open browser");
-        assert!(err.message.contains("browser_open"), "msg: {}", err.message);
-        let data = err.data.as_ref().expect("data populated");
-        assert_eq!(data["suggested_next"], "browser_open");
+        assert!(matches!(err, McpServerError::BrowserNotOpen), "{err:?}");
     }
 
     #[tokio::test]
@@ -151,8 +138,6 @@ mod tests {
         )
         .await
         .expect_err("must error without an open browser");
-        assert!(err.message.contains("browser_open"), "msg: {}", err.message);
-        let data = err.data.as_ref().expect("data populated");
-        assert_eq!(data["suggested_next"], "browser_open");
+        assert!(matches!(err, McpServerError::BrowserNotOpen), "{err:?}");
     }
 }

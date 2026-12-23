@@ -49,7 +49,6 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
-use rmcp::ErrorData;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -59,7 +58,7 @@ use zendriver::{
     MatchedRequest, MatchedResponse, UrlMatcher, ZendriverError,
 };
 
-use crate::errors::{McpServerError, map_error};
+use crate::errors::McpServerError;
 use crate::state::{ExpectationHandle, ExpectationId, SessionState};
 use crate::tools::common::current_tab;
 
@@ -143,10 +142,10 @@ impl ExpectMatcher {
     /// flagging that on the schema would be nicer, but a serde validator
     /// would be intrusive; document the precedence here and let agents pick
     /// one.
-    fn into_url_matcher(self) -> Result<UrlMatcher, ErrorData> {
+    fn into_url_matcher(self) -> Result<UrlMatcher, McpServerError> {
         if let Some(re) = self.url_regex {
             let compiled = regex::Regex::new(&re).map_err(|e| {
-                ErrorData::invalid_request(format!("invalid url_regex `{re}`: {e}"), None)
+                McpServerError::InvalidInput(format!("invalid url_regex `{re}`: {e}"))
             })?;
             return Ok(UrlMatcher::Regex(compiled));
         }
@@ -196,7 +195,7 @@ pub struct RegisterInput {
     /// chooser the instant it opens, via `DOM.setFileInputFiles`. Required
     /// for `kind: file_chooser` — an empty list clears the input instead of
     /// attaching anything, which is rarely what's wanted, so an empty/absent
-    /// list surfaces an `invalid_request` rather than silently no-op'ing.
+    /// list is an error rather than silently no-op'ing.
     #[serde(default)]
     pub file_chooser_paths: Vec<String>,
 }
@@ -223,7 +222,7 @@ pub struct RegisterOutput {
 pub async fn register(
     state: Arc<Mutex<SessionState>>,
     input: RegisterInput,
-) -> Result<RegisterOutput, ErrorData> {
+) -> Result<RegisterOutput, McpServerError> {
     let pre_await = Duration::from_millis(input.pre_await_timeout_ms);
     let matcher = input.matcher.unwrap_or_default().into_url_matcher()?;
     let kind = input.kind;
@@ -235,9 +234,8 @@ pub async fn register(
     let save_to = input.save_to;
     let file_chooser_paths = input.file_chooser_paths;
     if matches!(kind, ExpectKind::FileChooser) && file_chooser_paths.is_empty() {
-        return Err(ErrorData::invalid_request(
-            "kind: file_chooser requires a non-empty file_chooser_paths",
-            None,
+        return Err(McpServerError::InvalidInput(
+            "kind: file_chooser requires a non-empty file_chooser_paths".into(),
         ));
     }
 
@@ -292,11 +290,7 @@ pub async fn register(
             // the tab's browser context). Surface
             // its setup error inline instead of stashing the expectation —
             // a registration we can never await isn't worth recording.
-            let exp = tab
-                .expect_download()
-                .await
-                .map_err(|e| map_error(McpServerError::from(e)))?
-                .timeout(pre_await);
+            let exp = tab.expect_download().await?.timeout(pre_await);
             tokio::spawn(async move {
                 let msg = match exp.matched().await {
                     Ok(m) => download_to_json(m, save_to).await,
@@ -312,8 +306,7 @@ pub async fn register(
             // same reasoning as the Download arm above.
             let exp = tab
                 .expect_file_chooser(&file_chooser_paths)
-                .await
-                .map_err(|e| map_error(McpServerError::from(e)))?
+                .await?
                 .timeout(pre_await);
             tokio::spawn(async move {
                 let msg = exp
@@ -389,16 +382,12 @@ pub struct AwaitOutput {
 pub async fn await_expectation(
     state: Arc<Mutex<SessionState>>,
     input: AwaitInput,
-) -> Result<AwaitOutput, ErrorData> {
+) -> Result<AwaitOutput, McpServerError> {
     let handle = {
         let mut s = state.lock().await;
         s.expectations
             .remove(&input.expectation_id)
-            .ok_or_else(|| {
-                map_error(McpServerError::ExpectationNotFound(
-                    input.expectation_id.clone(),
-                ))
-            })?
+            .ok_or_else(|| McpServerError::ExpectationNotFound(input.expectation_id.clone()))?
     };
     let ExpectationHandle { rx, task, .. } = handle;
 
@@ -408,34 +397,28 @@ pub async fn await_expectation(
             // Outer timeout fired — abort the spawned task so its
             // `.matched()` future stops holding a subscription stream open.
             task.abort();
-            Err(ErrorData::invalid_request(
-                format!(
-                    "expectation `{}` await_timed_out after {:?}",
-                    input.expectation_id, outer
-                ),
-                None,
-            ))
+            Err(McpServerError::Failed(format!(
+                "Expectation `{}` wasn't met within {outer:?}, and is no longer registered.",
+                input.expectation_id
+            )))
         }
         Ok(Err(_recv)) => {
             // Sender dropped without sending — spawned task panicked or was
             // aborted externally. The task may still be in a transient
             // state; abort defensively to be sure.
             task.abort();
-            Err(ErrorData::invalid_request(
-                format!(
-                    "expectation `{}` channel_closed (spawned task ended without sending)",
-                    input.expectation_id
-                ),
-                None,
-            ))
+            Err(McpServerError::Failed(format!(
+                "Expectation `{}` ended without a result.",
+                input.expectation_id
+            )))
         }
         Ok(Ok(Err(err_str))) => {
             // Spawned task produced an error — lib-level failure or inner
-            // pre_await_timeout fired. Surface it on the wire.
-            Err(ErrorData::invalid_request(
-                format!("expectation `{}` failed: {err_str}", input.expectation_id),
-                None,
-            ))
+            // pre_await_timeout fired.
+            Err(McpServerError::Failed(format!(
+                "Expectation `{}` failed: {err_str}",
+                input.expectation_id
+            )))
         }
         Ok(Ok(Ok(event))) => Ok(AwaitOutput {
             expectation_id: input.expectation_id,
@@ -470,16 +453,12 @@ pub struct CancelOutput {
 pub async fn cancel(
     state: Arc<Mutex<SessionState>>,
     input: CancelInput,
-) -> Result<CancelOutput, ErrorData> {
+) -> Result<CancelOutput, McpServerError> {
     let mut s = state.lock().await;
     let handle = s
         .expectations
         .remove(&input.expectation_id)
-        .ok_or_else(|| {
-            map_error(McpServerError::ExpectationNotFound(
-                input.expectation_id.clone(),
-            ))
-        })?;
+        .ok_or_else(|| McpServerError::ExpectationNotFound(input.expectation_id.clone()))?;
     handle.task.abort();
     Ok(CancelOutput { cancelled: true })
 }
@@ -665,7 +644,7 @@ mod tests {
         }
         .into_url_matcher()
         .expect_err("expected invalid regex");
-        assert!(err.message.contains("invalid url_regex"));
+        assert!(err.to_string().contains("invalid url_regex"));
     }
 
     #[tokio::test]
@@ -680,8 +659,10 @@ mod tests {
         )
         .await
         .expect_err("expected ExpectationNotFound");
-        let data = err.data.as_ref().expect("data populated");
-        assert_eq!(data["suggested_next"], "browser_expect_register");
+        assert!(
+            matches!(err, McpServerError::ExpectationNotFound(_)),
+            "{err:?}"
+        );
     }
 
     #[tokio::test]
@@ -695,8 +676,10 @@ mod tests {
         )
         .await
         .expect_err("expected ExpectationNotFound");
-        let data = err.data.as_ref().expect("data populated");
-        assert_eq!(data["suggested_next"], "browser_expect_register");
+        assert!(
+            matches!(err, McpServerError::ExpectationNotFound(_)),
+            "{err:?}"
+        );
     }
 
     #[tokio::test]
@@ -717,7 +700,7 @@ mod tests {
         )
         .await
         .expect_err("expected BrowserNotOpen");
-        assert!(err.message.contains("Browser not open"));
+        assert!(matches!(err, McpServerError::BrowserNotOpen), "{err:?}");
     }
 
     /// `kind: file_chooser` with no `file_chooser_paths` must reject before
@@ -740,7 +723,7 @@ mod tests {
             },
         )
         .await
-        .expect_err("expected invalid_request");
-        assert!(err.message.contains("file_chooser_paths"));
+        .expect_err("expected InvalidInput");
+        assert!(err.to_string().contains("file_chooser_paths"));
     }
 }

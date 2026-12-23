@@ -16,10 +16,14 @@
 
 #![cfg(feature = "integration-tests")]
 
+#[path = "support/try_call.rs"]
+mod try_call;
+
 use rmcp::ServiceExt;
 use rmcp::model::CallToolRequestParams;
 use rmcp::transport::{ConfigureCommandExt, TokioChildProcess};
 use tokio::process::Command;
+use try_call::TryCallTool as _;
 
 const BIN_PATH: &str = env!("CARGO_BIN_EXE_zendriver-mcp");
 
@@ -38,7 +42,7 @@ async fn end_to_end_open_goto_close() {
 
     // 1. Launch Chrome.
     let open = client
-        .call_tool(CallToolRequestParams::new("browser_open").with_arguments({
+        .try_call_tool(CallToolRequestParams::new("browser_open").with_arguments({
             let mut m = serde_json::Map::new();
             m.insert("headless".into(), serde_json::json!(true));
             m
@@ -50,7 +54,7 @@ async fn end_to_end_open_goto_close() {
 
     // 2. Navigate to example.com.
     let goto = client
-        .call_tool(CallToolRequestParams::new("browser_goto").with_arguments({
+        .try_call_tool(CallToolRequestParams::new("browser_goto").with_arguments({
             let mut m = serde_json::Map::new();
             m.insert("url".into(), serde_json::json!("https://example.com"));
             m
@@ -67,7 +71,9 @@ async fn end_to_end_open_goto_close() {
 
     // 3. Status should now report open + a current tab.
     let status = client
-        .call_tool(CallToolRequestParams::new("browser_status").with_arguments(Default::default()))
+        .try_call_tool(
+            CallToolRequestParams::new("browser_status").with_arguments(Default::default()),
+        )
         .await
         .expect("browser_status ok");
     let status_body = structured(&status);
@@ -76,7 +82,9 @@ async fn end_to_end_open_goto_close() {
 
     // 4. Close.
     let close = client
-        .call_tool(CallToolRequestParams::new("browser_close").with_arguments(Default::default()))
+        .try_call_tool(
+            CallToolRequestParams::new("browser_close").with_arguments(Default::default()),
+        )
         .await
         .expect("browser_close ok");
     assert_eq!(structured(&close)["ok"], serde_json::json!(true));

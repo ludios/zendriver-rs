@@ -15,12 +15,11 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use rmcp::ErrorData;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 
-use crate::errors::{McpServerError, map_error};
+use crate::errors::McpServerError;
 use crate::state::SessionState;
 use crate::tools::common::current_tab;
 
@@ -73,27 +72,19 @@ pub struct StorageGetOutput {
 pub async fn storage_get(
     state: Arc<Mutex<SessionState>>,
     input: StorageGetInput,
-) -> Result<StorageGetOutput, ErrorData> {
+) -> Result<StorageGetOutput, McpServerError> {
     let s = state.lock().await;
     let tab = current_tab(&s).await?;
     let storage = pick_storage(&tab, input.kind);
     let values = match input.key {
         Some(k) => {
-            let v = storage
-                .get(&k)
-                .await
-                .map_err(|e| map_error(McpServerError::from(e)))?;
+            let v = storage.get(&k).await?;
             match v {
                 Some(value) => BTreeMap::from([(k, value)]),
                 None => BTreeMap::new(),
             }
         }
-        None => storage
-            .get_all()
-            .await
-            .map_err(|e| map_error(McpServerError::from(e)))?
-            .into_iter()
-            .collect(),
+        None => storage.get_all().await?.into_iter().collect(),
     };
     Ok(StorageGetOutput { values })
 }
@@ -123,14 +114,11 @@ pub struct StorageSetOutput {
 pub async fn storage_set(
     state: Arc<Mutex<SessionState>>,
     input: StorageSetInput,
-) -> Result<StorageSetOutput, ErrorData> {
+) -> Result<StorageSetOutput, McpServerError> {
     let s = state.lock().await;
     let tab = current_tab(&s).await?;
     let storage = pick_storage(&tab, input.kind);
-    storage
-        .set(&input.key, &input.value)
-        .await
-        .map_err(|e| map_error(McpServerError::from(e)))?;
+    storage.set(&input.key, &input.value).await?;
     Ok(StorageSetOutput { ok: true })
 }
 
@@ -158,15 +146,12 @@ pub struct StorageDeleteOutput {
 pub async fn storage_delete(
     state: Arc<Mutex<SessionState>>,
     input: StorageDeleteInput,
-) -> Result<StorageDeleteOutput, ErrorData> {
+) -> Result<StorageDeleteOutput, McpServerError> {
     let s = state.lock().await;
     let tab = current_tab(&s).await?;
     let storage = pick_storage(&tab, input.kind);
     // The lib calls this `remove`, not `delete`, to match the Storage API.
-    storage
-        .remove(&input.key)
-        .await
-        .map_err(|e| map_error(McpServerError::from(e)))?;
+    storage.remove(&input.key).await?;
     Ok(StorageDeleteOutput { deleted: true })
 }
 
@@ -191,14 +176,11 @@ pub struct StorageClearOutput {
 pub async fn storage_clear(
     state: Arc<Mutex<SessionState>>,
     input: StorageClearInput,
-) -> Result<StorageClearOutput, ErrorData> {
+) -> Result<StorageClearOutput, McpServerError> {
     let s = state.lock().await;
     let tab = current_tab(&s).await?;
     let storage = pick_storage(&tab, input.kind);
-    storage
-        .clear()
-        .await
-        .map_err(|e| map_error(McpServerError::from(e)))?;
+    storage.clear().await?;
     Ok(StorageClearOutput { ok: true })
 }
 
@@ -221,9 +203,7 @@ mod tests {
         )
         .await
         .expect_err("must error without an open browser");
-        assert!(err.message.contains("browser_open"), "msg: {}", err.message);
-        let data = err.data.as_ref().expect("data populated");
-        assert_eq!(data["suggested_next"], "browser_open");
+        assert!(matches!(err, McpServerError::BrowserNotOpen), "{err:?}");
     }
 
     #[tokio::test]
@@ -238,9 +218,7 @@ mod tests {
         )
         .await
         .expect_err("must error without an open browser");
-        assert!(err.message.contains("browser_open"));
-        let data = err.data.as_ref().expect("data populated");
-        assert_eq!(data["suggested_next"], "browser_open");
+        assert!(matches!(err, McpServerError::BrowserNotOpen), "{err:?}");
     }
 
     #[tokio::test]
@@ -254,9 +232,7 @@ mod tests {
         )
         .await
         .expect_err("must error without an open browser");
-        assert!(err.message.contains("browser_open"));
-        let data = err.data.as_ref().expect("data populated");
-        assert_eq!(data["suggested_next"], "browser_open");
+        assert!(matches!(err, McpServerError::BrowserNotOpen), "{err:?}");
     }
 
     #[tokio::test]
@@ -269,9 +245,7 @@ mod tests {
         )
         .await
         .expect_err("must error without an open browser");
-        assert!(err.message.contains("browser_open"));
-        let data = err.data.as_ref().expect("data populated");
-        assert_eq!(data["suggested_next"], "browser_open");
+        assert!(matches!(err, McpServerError::BrowserNotOpen), "{err:?}");
     }
 
     #[test]

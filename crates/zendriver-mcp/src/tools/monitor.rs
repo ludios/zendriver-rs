@@ -40,7 +40,6 @@ use std::sync::Arc;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use futures::StreamExt;
-use rmcp::ErrorData;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
@@ -49,7 +48,7 @@ use zendriver::{
     BoundedBody, FrameDirection, NetworkDeliveryBoundary, NetworkEvent, ZendriverError,
 };
 
-use crate::errors::map_error;
+use crate::errors::McpServerError;
 use crate::state::{MONITOR_BUFFER_CAP, MonitorBuffer, MonitorEvent, MonitorState, SessionState};
 use crate::tools::common::current_tab;
 
@@ -115,7 +114,7 @@ pub struct StartOutput {
 pub async fn start(
     state: Arc<Mutex<SessionState>>,
     input: StartInput,
-) -> Result<StartOutput, ErrorData> {
+) -> Result<StartOutput, McpServerError> {
     let tab = {
         let s = state.lock().await;
         current_tab(&s).await?
@@ -125,7 +124,7 @@ pub async fn start(
     if let Some(p) = &input.url_pattern {
         mb = mb.url_pattern(p.clone());
     }
-    let mut stream = mb.start().await.map_err(map_error)?;
+    let mut stream = mb.start().await?;
 
     // Build the shared ring + cancel token FIRST, then spawn the drain task
     // capturing clones, then construct `MonitorState` with the real join
@@ -377,7 +376,7 @@ pub struct ReadOutput {
 pub async fn read(
     state: Arc<Mutex<SessionState>>,
     input: ReadInput,
-) -> Result<ReadOutput, ErrorData> {
+) -> Result<ReadOutput, McpServerError> {
     let mon = {
         let s = state.lock().await;
         s.monitors.get(&input.handle).cloned()
@@ -435,7 +434,7 @@ pub struct StopOutput {
 pub async fn stop(
     state: Arc<Mutex<SessionState>>,
     input: StopInput,
-) -> Result<StopOutput, ErrorData> {
+) -> Result<StopOutput, McpServerError> {
     let Some(mon) = state.lock().await.monitors.remove(&input.handle) else {
         return Ok(StopOutput { stopped: false });
     };
@@ -445,14 +444,11 @@ pub async fn stop(
     Ok(StopOutput { stopped: true })
 }
 
-/// Wire error for a `read` / `stop` against a handle that isn't registered.
-fn unknown_handle(handle: &str) -> ErrorData {
-    ErrorData::invalid_params(
-        format!(
-            "unknown monitor handle `{handle}`. Start one with `browser_monitor_start`; the handle may have already been stopped."
-        ),
-        None,
-    )
+/// The error of a `read` / `stop` against a handle that isn't registered.
+fn unknown_handle(handle: &str) -> McpServerError {
+    McpServerError::InvalidInput(format!(
+        "unknown monitor handle `{handle}`. Start one with `browser_monitor_start`; the handle may have already been stopped."
+    ))
 }
 
 #[cfg(test)]
@@ -550,7 +546,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn read_unknown_handle_is_invalid_params() {
+    async fn read_rejects_an_unknown_handle() {
         let state = Arc::new(Mutex::new(SessionState::new()));
         let err = read(
             state,
@@ -561,7 +557,7 @@ mod tests {
         )
         .await
         .expect_err("expected unknown-handle error");
-        assert!(err.message.contains("unknown monitor handle"));
+        assert!(err.to_string().contains("unknown monitor handle"));
     }
 
     #[tokio::test]

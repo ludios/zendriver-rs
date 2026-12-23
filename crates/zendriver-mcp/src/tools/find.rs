@@ -18,7 +18,7 @@
 //!
 //! The wire `role: String` is mapped to [`zendriver::AriaRole`] via a
 //! match against the same shortlist the lib enumerates. Unknown role
-//! strings yield [`rmcp::ErrorData::invalid_params`] listing the accepted
+//! strings yield [`McpServerError::InvalidInput`] listing the accepted
 //! variants — surfacing the typo to the agent rather than silently falling
 //! back to `AriaRole::Other` (which would query a role named `<typo>`,
 //! which matches nothing).
@@ -27,14 +27,13 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use rmcp::ErrorData;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 use zendriver::query::FindAllBuilder;
-use zendriver::{AriaRole, Element, FindBuilder, Tab};
+use zendriver::{AriaRole, Element, FindBuilder, Tab, ZendriverError};
 
-use crate::errors::{McpServerError, map_error};
+use crate::errors::McpServerError;
 use crate::selectors::{AttrOp, Selector};
 use crate::state::SessionState;
 use crate::tools::common::{current_tab, lookup_frame};
@@ -49,9 +48,9 @@ use crate::tools::common::{current_tab, lookup_frame};
 /// [`zendriver::ZendriverError::ElementNotFound`] to the caller — tools that want to
 /// swallow it (e.g. `browser_find` returning `found: false`) must do so
 /// themselves; the helper does NOT call `one_or_none` for them.
-pub async fn resolve(tab: &Tab, sel: &Selector) -> Result<Element, ErrorData> {
+pub async fn resolve(tab: &Tab, sel: &Selector) -> Result<Element, McpServerError> {
     sel.validate()
-        .map_err(|e| ErrorData::invalid_params(e.to_string(), None))?;
+        .map_err(|e| McpServerError::InvalidInput(e.to_string()))?;
     // Frame lookup must happen BEFORE the builder is constructed so the
     // borrow checker is happy — `in_frame(&frame)` takes a reference, and
     // we need a stable owned `Frame` to borrow from.
@@ -81,9 +80,9 @@ pub async fn resolve_all(
     tab: &Tab,
     sel: &Selector,
     limit: usize,
-) -> Result<Vec<Element>, ErrorData> {
+) -> Result<Vec<Element>, McpServerError> {
     sel.validate()
-        .map_err(|e| ErrorData::invalid_params(e.to_string(), None))?;
+        .map_err(|e| McpServerError::InvalidInput(e.to_string()))?;
     let frame_handle = if let Some(fid) = sel.frame_id.as_deref() {
         Some(lookup_frame(tab, fid).await?)
     } else {
@@ -107,20 +106,18 @@ pub async fn resolve_all(
 /// Map an error from running a [`Selector`]'s query. A `JsException` means
 /// that the page threw while running the query, which almost always means
 /// that its `css`, `xpath` or regex is invalid, so it becomes an
-/// `invalid_params` error that says so; any other error goes through
-/// [`map_error`].
-fn map_resolve_error(e: zendriver::ZendriverError) -> ErrorData {
-    if let zendriver::ZendriverError::JsException(m) = &e {
-        let message = format!(
+/// [`McpServerError::InvalidInput`] that says so.
+fn map_resolve_error(e: ZendriverError) -> McpServerError {
+    match e {
+        ZendriverError::JsException(m) => McpServerError::InvalidInput(format!(
             "The page threw while running the selector, so its css, xpath or regex is probably invalid: {m}"
-        );
-        return ErrorData::invalid_params(message, None);
+        )),
+        e => e.into(),
     }
-    map_error(McpServerError::from(e))
 }
 
 /// Apply a [`Selector`]'s chosen kind onto a query builder, returning the
-/// configured builder (or an `invalid_params` `ErrorData`).
+/// configured builder (or [`McpServerError::InvalidInput`]).
 ///
 /// Generated once per builder type ([`FindBuilder`] for single-match,
 /// [`FindAllBuilder`] for multi-match) because the lib exposes the two as
@@ -204,11 +201,9 @@ macro_rules! apply_selector_to {
             })
         } else {
             // `validate()` already enforces exactly-one-of, so this branch is
-            // unreachable in practice — return invalid_params just in case.
-            Err(ErrorData::invalid_params(
-                "Selector has no selector kind set (validate() should have caught this)"
-                    .to_string(),
-                None,
+            // unreachable in practice — return an error just in case.
+            Err(McpServerError::InvalidInput(
+                "Selector has no selector kind set (validate() should have caught this)".into(),
             ))
         }
     }};
@@ -218,7 +213,7 @@ macro_rules! apply_selector_to {
 fn apply_selector<'a>(
     builder: FindBuilder<'a>,
     sel: &Selector,
-) -> Result<FindBuilder<'a>, ErrorData> {
+) -> Result<FindBuilder<'a>, McpServerError> {
     apply_selector_to!(builder, sel)
 }
 
@@ -226,7 +221,7 @@ fn apply_selector<'a>(
 fn apply_selector_all<'a>(
     builder: FindAllBuilder<'a>,
     sel: &Selector,
-) -> Result<FindAllBuilder<'a>, ErrorData> {
+) -> Result<FindAllBuilder<'a>, McpServerError> {
     apply_selector_to!(builder, sel)
 }
 
@@ -248,10 +243,10 @@ fn apply_modifiers_all<'a>(mut builder: FindAllBuilder<'a>, sel: &Selector) -> F
 /// Map the wire `role` string onto a [`zendriver::AriaRole`].
 ///
 /// We accept lowercase ARIA role names. Unknown values surface an
-/// `invalid_params` error listing the accepted roles, so an agent that
+/// error listing the accepted roles, so an agent that
 /// typos `"buttn"` gets a clean signal rather than `AriaRole::Other`
 /// silently querying a role named `buttn`, which matches nothing.
-fn parse_role(s: &str) -> Result<AriaRole, ErrorData> {
+fn parse_role(s: &str) -> Result<AriaRole, McpServerError> {
     match s {
         "button" => Ok(AriaRole::Button),
         "link" => Ok(AriaRole::Link),
@@ -274,12 +269,9 @@ fn parse_role(s: &str) -> Result<AriaRole, ErrorData> {
         "cell" => Ok(AriaRole::Cell),
         "columnheader" => Ok(AriaRole::Columnheader),
         "rowheader" => Ok(AriaRole::Rowheader),
-        other => Err(ErrorData::invalid_params(
-            format!(
-                "Unknown ARIA role `{other}`. Accepted: button, link, textbox, combobox, checkbox, radio, tab, menu, menuitem, dialog, heading, banner, navigation, main, article, list, listitem, row, cell, columnheader, rowheader."
-            ),
-            None,
-        )),
+        other => Err(McpServerError::InvalidInput(format!(
+            "Unknown ARIA role `{other}`. Accepted: button, link, textbox, combobox, checkbox, radio, tab, menu, menuitem, dialog, heading, banner, navigation, main, article, list, listitem, row, cell, columnheader, rowheader."
+        ))),
     }
 }
 
@@ -343,7 +335,7 @@ pub struct ElementDescriptor {
 /// failures usually mean the element went stale and the caller should
 /// re-find). The tag probe is intentionally swallowed to `None` — see
 /// the [`ElementDescriptor::tag`] doc for the rationale.
-pub async fn describe(el: &Element) -> Result<ElementDescriptor, ErrorData> {
+pub async fn describe(el: &Element) -> Result<ElementDescriptor, McpServerError> {
     // Best-effort tag probe — falls back to None on any failure.
     let tag: Option<String> = el.evaluate::<String>("el.tagName.toLowerCase()").await.ok();
 
@@ -357,20 +349,11 @@ pub async fn describe(el: &Element) -> Result<ElementDescriptor, ErrorData> {
         .take(200)
         .collect();
 
-    let attrs_map = el
-        .attrs()
-        .await
-        .map_err(|e| map_error(McpServerError::from(e)))?;
+    let attrs_map = el.attrs().await?;
     let attrs: BTreeMap<String, String> = attrs_map.into_iter().collect();
 
-    let visible = el
-        .is_visible()
-        .await
-        .map_err(|e| map_error(McpServerError::from(e)))?;
-    let enabled = el
-        .is_enabled()
-        .await
-        .map_err(|e| map_error(McpServerError::from(e)))?;
+    let visible = el.is_visible().await?;
+    let enabled = el.is_enabled().await?;
     let bounding_box = el
         .bounding_box()
         .await
@@ -416,7 +399,7 @@ pub struct FindOutput {
 pub async fn find(
     state: Arc<Mutex<SessionState>>,
     input: FindInput,
-) -> Result<FindOutput, ErrorData> {
+) -> Result<FindOutput, McpServerError> {
     let s = state.lock().await;
     let tab = current_tab(&s).await?;
     match resolve(&tab, &input.selector).await {
@@ -427,26 +410,12 @@ pub async fn find(
                 element: Some(desc),
             })
         }
-        Err(err) if is_not_found(&err) => Ok(FindOutput {
+        Err(McpServerError::Zendriver(ZendriverError::ElementNotFound { .. })) => Ok(FindOutput {
             found: false,
             element: None,
         }),
         Err(err) => Err(err),
     }
-}
-
-/// `true` when the `ErrorData` was produced by mapping an
-/// [`zendriver::ZendriverError::ElementNotFound`]. We rely on the
-/// `_meta.suggested_next == "browser_html"` marker that `map_error`
-/// attaches to that variant — checking the message would be brittle
-/// across translation tweaks.
-fn is_not_found(err: &ErrorData) -> bool {
-    err.data
-        .as_ref()
-        .and_then(|v| v.get("suggested_next"))
-        .and_then(|v| v.as_str())
-        == Some("browser_html")
-        && err.message.contains("No element matched")
 }
 
 // ---------- browser_find_all ----------------------------------------------
@@ -480,7 +449,7 @@ pub struct FindAllOutput {
 pub async fn find_all(
     state: Arc<Mutex<SessionState>>,
     input: FindAllInput,
-) -> Result<FindAllOutput, ErrorData> {
+) -> Result<FindAllOutput, McpServerError> {
     let s = state.lock().await;
     let tab = current_tab(&s).await?;
     let els = resolve_all(&tab, &input.selector, input.limit).await?;
@@ -528,9 +497,7 @@ mod tests {
         )
         .await
         .expect_err("must error without an open browser");
-        assert!(err.message.contains("browser_open"), "msg: {}", err.message);
-        let data = err.data.as_ref().expect("data populated");
-        assert_eq!(data["suggested_next"], "browser_open");
+        assert!(matches!(err, McpServerError::BrowserNotOpen), "{err:?}");
     }
 
     #[tokio::test]
@@ -544,23 +511,20 @@ mod tests {
         )
         .await
         .expect_err("must error without an open browser");
-        assert!(err.message.contains("browser_open"));
-        let data = err.data.as_ref().expect("data populated");
-        assert_eq!(data["suggested_next"], "browser_open");
+        assert!(matches!(err, McpServerError::BrowserNotOpen), "{err:?}");
     }
 
     #[test]
     fn parse_role_rejects_unknown_role_with_enum_list() {
         let err = parse_role("buttn").expect_err("typo must error");
         assert!(
-            err.message.contains("Unknown ARIA role `buttn`"),
-            "msg: {}",
-            err.message
+            err.to_string().contains("Unknown ARIA role `buttn`"),
+            "{err}"
         );
         // The error must list valid alternatives so an agent can recover
         // without external docs.
-        assert!(err.message.contains("button"));
-        assert!(err.message.contains("textbox"));
+        assert!(err.to_string().contains("button"));
+        assert!(err.to_string().contains("textbox"));
     }
 
     #[test]

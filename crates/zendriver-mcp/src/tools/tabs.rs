@@ -3,7 +3,7 @@
 //!
 //! Each handler is a free async fn that locks the shared
 //! [`SessionState`][crate::state::SessionState] internally and returns a
-//! typed output (or an [`rmcp::ErrorData`]). The thin `#[tool]` wrappers in
+//! typed output (or an [`McpServerError`](crate::errors::McpServerError)). The thin `#[tool]` wrappers in
 //! [`crate::server`] forward to these.
 //!
 //! All tools use [`TabSummary`] as their per-tab projection. The `is_current`
@@ -26,12 +26,11 @@
 
 use std::sync::Arc;
 
-use rmcp::ErrorData;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 
-use crate::errors::{McpServerError, map_error};
+use crate::errors::McpServerError;
 use crate::state::SessionState;
 use crate::tools::common::EmptyInput;
 
@@ -86,18 +85,14 @@ pub struct TabListOutput {
 
 /// Enumerate all live tabs.
 ///
-/// Returns an empty list when no browser is open is NOT the contract —
-/// we return [`McpServerError::BrowserNotOpen`] instead, so the agent gets
-/// a `suggested_next: browser_open` hint.
+/// Without an open browser this is [`McpServerError::BrowserNotOpen`], whose
+/// text tells the agent to open one, rather than an empty list.
 pub async fn list(
     state: Arc<Mutex<SessionState>>,
     _: EmptyInput,
-) -> Result<TabListOutput, ErrorData> {
+) -> Result<TabListOutput, McpServerError> {
     let s = state.lock().await;
-    let b = s
-        .browser
-        .as_ref()
-        .ok_or_else(|| map_error(McpServerError::BrowserNotOpen))?;
+    let b = s.browser.as_ref().ok_or(McpServerError::BrowserNotOpen)?;
     let tabs = b.tabs().await;
     let mut out = Vec::with_capacity(tabs.len());
     let current = s.current_tab_id.as_deref();
@@ -137,21 +132,12 @@ const fn default_true() -> bool {
 pub async fn new_tab(
     state: Arc<Mutex<SessionState>>,
     input: TabNewInput,
-) -> Result<TabSummary, ErrorData> {
+) -> Result<TabSummary, McpServerError> {
     let mut s = state.lock().await;
-    let b = s
-        .browser
-        .as_ref()
-        .ok_or_else(|| map_error(McpServerError::BrowserNotOpen))?;
+    let b = s.browser.as_ref().ok_or(McpServerError::BrowserNotOpen)?;
     let tab = match input.url.as_deref() {
-        Some(u) => b
-            .new_tab_at(u)
-            .await
-            .map_err(|e| map_error(McpServerError::from(e)))?,
-        None => b
-            .new_tab()
-            .await
-            .map_err(|e| map_error(McpServerError::from(e)))?,
+        Some(u) => b.new_tab_at(u).await?,
+        None => b.new_tab().await?,
     };
     let id = tab.target_id().to_string();
     if input.activate {
@@ -186,21 +172,16 @@ pub struct TabSwitchInput {
 pub async fn switch(
     state: Arc<Mutex<SessionState>>,
     input: TabSwitchInput,
-) -> Result<TabSummary, ErrorData> {
+) -> Result<TabSummary, McpServerError> {
     let mut s = state.lock().await;
-    let b = s
-        .browser
-        .as_ref()
-        .ok_or_else(|| map_error(McpServerError::BrowserNotOpen))?;
+    let b = s.browser.as_ref().ok_or(McpServerError::BrowserNotOpen)?;
     let tabs = b.tabs().await;
     let tab = tabs
         .iter()
         .find(|t| t.target_id() == input.tab_id)
         .cloned()
         .ok_or_else(|| {
-            map_error(McpServerError::from(
-                zendriver::ZendriverError::TabNotFound(input.tab_id.clone()),
-            ))
+            McpServerError::from(zendriver::ZendriverError::TabNotFound(input.tab_id.clone()))
         })?;
     s.current_tab_id = Some(input.tab_id.clone());
     let current = s.current_tab_id.as_deref();
@@ -263,18 +244,15 @@ pub struct TabCloseOutput {
 pub async fn close(
     state: Arc<Mutex<SessionState>>,
     input: TabCloseInput,
-) -> Result<TabCloseOutput, ErrorData> {
+) -> Result<TabCloseOutput, McpServerError> {
     let mut s = state.lock().await;
-    let b = s
-        .browser
-        .as_ref()
-        .ok_or_else(|| map_error(McpServerError::BrowserNotOpen))?;
+    let b = s.browser.as_ref().ok_or(McpServerError::BrowserNotOpen)?;
     let target_id = match input.tab_id {
         Some(id) => id,
         None => s
             .current_tab_id
             .clone()
-            .ok_or_else(|| map_error(McpServerError::NoCurrentTab))?,
+            .ok_or(McpServerError::NoCurrentTab)?,
     };
     let tabs = b.tabs().await;
     let tab = tabs
@@ -282,13 +260,9 @@ pub async fn close(
         .find(|t| t.target_id() == target_id)
         .cloned()
         .ok_or_else(|| {
-            map_error(McpServerError::from(
-                zendriver::ZendriverError::TabNotFound(target_id.clone()),
-            ))
+            McpServerError::from(zendriver::ZendriverError::TabNotFound(target_id.clone()))
         })?;
-    tab.close()
-        .await
-        .map_err(|e| map_error(McpServerError::from(e)))?;
+    tab.close().await?;
 
     // Tear down tab-scoped expectations/rules for the closed tab — see the
     // `close` doc comment above and `drain_tab_scoped`'s own doc comment.
@@ -380,30 +354,21 @@ pub struct TabActivateOutput {
 pub async fn activate(
     state: Arc<Mutex<SessionState>>,
     input: TabActivateInput,
-) -> Result<TabActivateOutput, ErrorData> {
+) -> Result<TabActivateOutput, McpServerError> {
     let mut s = state.lock().await;
-    let b = s
-        .browser
-        .as_ref()
-        .ok_or_else(|| map_error(McpServerError::BrowserNotOpen))?;
+    let b = s.browser.as_ref().ok_or(McpServerError::BrowserNotOpen)?;
     let tabs = b.tabs().await;
     let tab = tabs
         .iter()
         .find(|t| t.target_id() == input.tab_id)
         .cloned()
         .ok_or_else(|| {
-            map_error(McpServerError::from(
-                zendriver::ZendriverError::TabNotFound(input.tab_id.clone()),
-            ))
+            McpServerError::from(zendriver::ZendriverError::TabNotFound(input.tab_id.clone()))
         })?;
-    tab.activate()
-        .await
-        .map_err(|e| map_error(McpServerError::from(e)))?;
+    tab.activate().await?;
     // Also raise the page within its window (`Page.bringToFront`) so the
     // activated tab is actually frontmost, not just the CDP-active target.
-    tab.bring_to_front()
-        .await
-        .map_err(|e| map_error(McpServerError::from(e)))?;
+    tab.bring_to_front().await?;
     s.current_tab_id = Some(input.tab_id.clone());
     Ok(TabActivateOutput { id: input.tab_id })
 }
@@ -421,9 +386,7 @@ mod tests {
         let err = list(fresh(), EmptyInput {})
             .await
             .expect_err("must error without an open browser");
-        assert!(err.message.contains("browser_open"), "msg: {}", err.message);
-        let data = err.data.as_ref().expect("data populated");
-        assert_eq!(data["suggested_next"], "browser_open");
+        assert!(matches!(err, McpServerError::BrowserNotOpen), "{err:?}");
     }
 
     #[tokio::test]
@@ -437,9 +400,7 @@ mod tests {
         )
         .await
         .expect_err("must error without an open browser");
-        assert!(err.message.contains("browser_open"));
-        let data = err.data.as_ref().expect("data populated");
-        assert_eq!(data["suggested_next"], "browser_open");
+        assert!(matches!(err, McpServerError::BrowserNotOpen), "{err:?}");
     }
 
     #[tokio::test]
@@ -452,9 +413,7 @@ mod tests {
         )
         .await
         .expect_err("must error without an open browser");
-        assert!(err.message.contains("browser_open"));
-        let data = err.data.as_ref().expect("data populated");
-        assert_eq!(data["suggested_next"], "browser_open");
+        assert!(matches!(err, McpServerError::BrowserNotOpen), "{err:?}");
     }
 
     #[tokio::test]
@@ -462,9 +421,7 @@ mod tests {
         let err = close(fresh(), TabCloseInput::default())
             .await
             .expect_err("must error without an open browser");
-        assert!(err.message.contains("browser_open"));
-        let data = err.data.as_ref().expect("data populated");
-        assert_eq!(data["suggested_next"], "browser_open");
+        assert!(matches!(err, McpServerError::BrowserNotOpen), "{err:?}");
     }
 
     #[tokio::test]
@@ -477,9 +434,7 @@ mod tests {
         )
         .await
         .expect_err("must error without an open browser");
-        assert!(err.message.contains("browser_open"));
-        let data = err.data.as_ref().expect("data populated");
-        assert_eq!(data["suggested_next"], "browser_open");
+        assert!(matches!(err, McpServerError::BrowserNotOpen), "{err:?}");
     }
 
     /// `drain_tab_scoped` must reap only the closed tab's entries: an

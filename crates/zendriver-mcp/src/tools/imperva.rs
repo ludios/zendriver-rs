@@ -27,13 +27,12 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use rmcp::ErrorData;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 use zendriver::{ImpervaClearanceOutcome, ZendriverError};
 
-use crate::errors::{McpServerError, map_error};
+use crate::errors::McpServerError;
 use crate::state::SessionState;
 use crate::tools::common::current_tab;
 
@@ -108,7 +107,7 @@ pub struct SolveImpervaOutput {
 pub async fn solve_imperva(
     state: Arc<Mutex<SessionState>>,
     input: SolveImpervaInput,
-) -> Result<SolveImpervaOutput, ErrorData> {
+) -> Result<SolveImpervaOutput, McpServerError> {
     let s = state.lock().await;
     let tab = current_tab(&s).await?;
     // `tab.imperva()` borrows `tab` for the bypass's lifetime; the builder
@@ -143,9 +142,8 @@ pub async fn solve_imperva(
             reese84: None,
         }),
         // Everything else (CAPTCHA-without-solver, CDP failure, JS error) is a
-        // real error. Route through `From<ImpervaError> for ZendriverError` so
-        // the existing `map_error` knows how to format it.
-        Err(other) => Err(map_error(McpServerError::from(ZendriverError::from(other)))),
+        // real error.
+        Err(other) => Err(ZendriverError::from(other).into()),
     }
 }
 
@@ -172,6 +170,6 @@ mod tests {
         )
         .await
         .expect_err("expected BrowserNotOpen");
-        assert!(err.message.contains("Browser not open"));
+        assert!(matches!(err, McpServerError::BrowserNotOpen), "{err:?}");
     }
 }

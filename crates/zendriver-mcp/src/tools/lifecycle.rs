@@ -3,19 +3,18 @@
 //!
 //! Each handler is a free async fn that locks the shared
 //! [`SessionState`][crate::state::SessionState] internally and returns a
-//! typed output (or an [`rmcp::ErrorData`]). The thin `#[tool]` wrappers in
+//! typed output (or an [`McpServerError`](crate::errors::McpServerError)). The thin `#[tool]` wrappers in
 //! [`crate::server`] forward to these.
 
 use std::sync::Arc;
 
-use rmcp::ErrorData;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 use zendriver::Browser;
 use zendriver::stealth::{Platform, StealthProfile};
 
-use crate::errors::{McpServerError, map_error};
+use crate::errors::McpServerError;
 use crate::state::{
     InputProfileChoice, SessionState, StealthOverrides, StealthPlatformChoice, StealthProfileChoice,
 };
@@ -230,13 +229,13 @@ pub struct OpenOutput {
 pub async fn open(
     state: Arc<Mutex<SessionState>>,
     input: OpenInput,
-) -> Result<OpenOutput, ErrorData> {
+) -> Result<OpenOutput, McpServerError> {
     let mut s = state.lock().await;
     if s.shutting_down {
-        return Err(map_error(McpServerError::ShuttingDown));
+        return Err(McpServerError::ShuttingDown);
     }
     if s.browser.is_some() {
-        return Err(map_error(McpServerError::BrowserAlreadyOpen));
+        return Err(McpServerError::BrowserAlreadyOpen);
     }
     let profile = input.stealth_profile.unwrap_or(s.stealth_profile_choice);
     let stealth = apply_overrides(stealth_profile_for(profile), &s.stealth_overrides);
@@ -255,7 +254,7 @@ pub async fn open(
     }
     if let Some(p) = &input.persona {
         let persona = zendriver::Persona::try_from_json(&p.to_string())
-            .map_err(|e| ErrorData::invalid_params(format!("invalid persona JSON: {e}"), None))?;
+            .map_err(|e| McpServerError::InvalidInput(format!("invalid persona JSON: {e}")))?;
         builder = builder.persona(persona);
     }
     // An empty `proxy` means none: some clients send "" for every optional
@@ -310,9 +309,9 @@ pub async fn open(
     }
     #[cfg(not(feature = "tracker-blocking"))]
     if input.block_trackers.unwrap_or(false) || input.tracker_blocklist.is_some() {
-        return Err(ErrorData::invalid_params(
-            "tracker blocking requested but this server was built without the `tracker-blocking` feature".to_string(),
-            None,
+        return Err(McpServerError::InvalidInput(
+            "tracker blocking requested but this server was built without the `tracker-blocking` feature"
+                .into(),
         ));
     }
     // Read the resolved input profile before `.launch()` consumes `builder`
@@ -320,10 +319,7 @@ pub async fn open(
     // the stealth profile implies), the single source of truth for the
     // echoed output field below.
     let input_profile_choice = input_profile_choice_for(&builder.resolved_input_profile());
-    let browser = builder
-        .launch()
-        .await
-        .map_err(|e| map_error(McpServerError::from(e)))?;
+    let browser = builder.launch().await?;
     // Best-effort: a failed version query must not fail `browser_open` — the
     // browser is already up and otherwise usable, so we just log and leave
     // the field empty.
@@ -529,7 +525,7 @@ pub struct CloseOutput {
 pub async fn close(
     state: Arc<Mutex<SessionState>>,
     _: EmptyInput,
-) -> Result<CloseOutput, ErrorData> {
+) -> Result<CloseOutput, McpServerError> {
     let mut s = state.lock().await;
 
     #[cfg(feature = "expect")]
@@ -561,9 +557,7 @@ pub async fn close(
     }
 
     if let Some(b) = s.browser.take() {
-        b.close()
-            .await
-            .map_err(|e| map_error(McpServerError::from(e)))?;
+        b.close().await?;
     }
     s.current_tab_id = None;
     Ok(CloseOutput { ok: true })
@@ -600,7 +594,7 @@ pub struct StatusOutput {
 pub async fn status(
     state: Arc<Mutex<SessionState>>,
     _: EmptyInput,
-) -> Result<StatusOutput, ErrorData> {
+) -> Result<StatusOutput, McpServerError> {
     let s = state.lock().await;
     let Some(b) = s.browser.as_ref() else {
         return Ok(StatusOutput {

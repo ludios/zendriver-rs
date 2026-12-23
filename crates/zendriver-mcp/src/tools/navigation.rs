@@ -8,13 +8,12 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use rmcp::ErrorData;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 use zendriver::{IdleLossPolicy, IdleOptions, ReadyState, ReloadOptions, UrlMatcher};
 
-use crate::errors::{McpServerError, map_error};
+use crate::errors::McpServerError;
 use crate::state::SessionState;
 use crate::tools::actions::AckOutput;
 use crate::tools::common::{EmptyInput, current_tab, lookup_frame};
@@ -72,16 +71,16 @@ const fn default_wait() -> WaitFor {
 
 /// Wait as `wait_for` says for the navigation that `tab` last started, then
 /// report the page it reached.
-async fn waited_output(tab: &zendriver::Tab, wait_for: WaitFor) -> Result<NavOutput, ErrorData> {
+async fn waited_output(
+    tab: &zendriver::Tab,
+    wait_for: WaitFor,
+) -> Result<NavOutput, McpServerError> {
     match wait_for {
-        WaitFor::Load => tab
-            .wait_for_load()
-            .await
-            .map_err(|e| map_error(McpServerError::from(e)))?,
-        WaitFor::Idle => tab
-            .wait_for_idle_with(Duration::from_millis(5000), Duration::from_millis(500))
-            .await
-            .map_err(|e| map_error(McpServerError::from(e)))?,
+        WaitFor::Load => tab.wait_for_load().await?,
+        WaitFor::Idle => {
+            tab.wait_for_idle_with(Duration::from_millis(5000), Duration::from_millis(500))
+                .await?
+        }
         WaitFor::None => {}
     }
     Ok(nav_output(tab).await)
@@ -91,12 +90,10 @@ async fn waited_output(tab: &zendriver::Tab, wait_for: WaitFor) -> Result<NavOut
 pub async fn goto(
     state: Arc<Mutex<SessionState>>,
     input: GotoInput,
-) -> Result<NavOutput, ErrorData> {
+) -> Result<NavOutput, McpServerError> {
     let s = state.lock().await;
     let tab = current_tab(&s).await?;
-    tab.goto(&input.url)
-        .await
-        .map_err(|e| map_error(McpServerError::from(e)))?;
+    tab.goto(&input.url).await?;
     waited_output(&tab, input.wait_for).await
 }
 
@@ -115,12 +112,10 @@ pub struct HistoryInput {
 pub async fn back(
     state: Arc<Mutex<SessionState>>,
     input: HistoryInput,
-) -> Result<NavOutput, ErrorData> {
+) -> Result<NavOutput, McpServerError> {
     let s = state.lock().await;
     let tab = current_tab(&s).await?;
-    tab.back()
-        .await
-        .map_err(|e| map_error(McpServerError::from(e)))?;
+    tab.back().await?;
     waited_output(&tab, input.wait_for).await
 }
 
@@ -129,12 +124,10 @@ pub async fn back(
 pub async fn forward(
     state: Arc<Mutex<SessionState>>,
     input: HistoryInput,
-) -> Result<NavOutput, ErrorData> {
+) -> Result<NavOutput, McpServerError> {
     let s = state.lock().await;
     let tab = current_tab(&s).await?;
-    tab.forward()
-        .await
-        .map_err(|e| map_error(McpServerError::from(e)))?;
+    tab.forward().await?;
     waited_output(&tab, input.wait_for).await
 }
 
@@ -156,7 +149,7 @@ pub struct ReloadInput {
 pub async fn reload(
     state: Arc<Mutex<SessionState>>,
     input: ReloadInput,
-) -> Result<NavOutput, ErrorData> {
+) -> Result<NavOutput, McpServerError> {
     let s = state.lock().await;
     let tab = current_tab(&s).await?;
     if input.ignore_cache {
@@ -164,12 +157,9 @@ pub async fn reload(
             ignore_cache: true,
             ..ReloadOptions::default()
         })
-        .await
-        .map_err(|e| map_error(McpServerError::from(e)))?;
+        .await?;
     } else {
-        tab.reload()
-            .await
-            .map_err(|e| map_error(McpServerError::from(e)))?;
+        tab.reload().await?;
     }
     waited_output(&tab, input.wait_for).await
 }
@@ -213,23 +203,16 @@ pub struct WaitForLoadInput {
 pub async fn wait_for_load(
     state: Arc<Mutex<SessionState>>,
     input: WaitForLoadInput,
-) -> Result<NavOutput, ErrorData> {
+) -> Result<NavOutput, McpServerError> {
     let s = state.lock().await;
     let tab = current_tab(&s).await?;
     if let Some(fid) = input.frame_id.as_deref() {
         let frame = lookup_frame(&tab, fid).await?;
-        frame
-            .wait_for_load()
-            .await
-            .map_err(|e| map_error(McpServerError::from(e)))?;
+        frame.wait_for_load().await?;
     } else if let Some(rs) = input.ready_state {
-        tab.wait_for_ready_state(rs.into())
-            .await
-            .map_err(|e| map_error(McpServerError::from(e)))?;
+        tab.wait_for_ready_state(rs.into()).await?;
     } else {
-        tab.wait_for_load()
-            .await
-            .map_err(|e| map_error(McpServerError::from(e)))?;
+        tab.wait_for_load().await?;
     }
     Ok(nav_output(&tab).await)
 }
@@ -239,12 +222,10 @@ pub async fn wait_for_load(
 pub async fn bypass_insecure_warning(
     state: Arc<Mutex<SessionState>>,
     _: EmptyInput,
-) -> Result<AckOutput, ErrorData> {
+) -> Result<AckOutput, McpServerError> {
     let s = state.lock().await;
     let tab = current_tab(&s).await?;
-    tab.bypass_insecure_connection_warning()
-        .await
-        .map_err(|e| map_error(McpServerError::from(e)))?;
+    tab.bypass_insecure_connection_warning().await?;
     Ok(AckOutput { ok: true })
 }
 
@@ -274,19 +255,17 @@ const fn default_url_wait_ms() -> u64 {
 }
 
 /// The [`UrlMatcher`] that `input` asks for.
-fn url_matcher(input: &WaitForUrlInput) -> Result<UrlMatcher, ErrorData> {
+fn url_matcher(input: &WaitForUrlInput) -> Result<UrlMatcher, McpServerError> {
     match (&input.url_substr, &input.url_regex) {
-        (Some(substr), None) if substr.is_empty() => Err(ErrorData::invalid_params(
-            "url_substr is empty, which every URL contains",
-            None,
+        (Some(substr), None) if substr.is_empty() => Err(McpServerError::InvalidInput(
+            "url_substr is empty, which every URL contains".into(),
         )),
         (Some(substr), None) => Ok(UrlMatcher::Substring(substr.clone())),
         (None, Some(re)) => regex::Regex::new(re)
             .map(UrlMatcher::Regex)
-            .map_err(|e| ErrorData::invalid_params(format!("invalid url_regex `{re}`: {e}"), None)),
-        _ => Err(ErrorData::invalid_params(
-            "set exactly one of url_substr / url_regex",
-            None,
+            .map_err(|e| McpServerError::InvalidInput(format!("invalid url_regex `{re}`: {e}"))),
+        _ => Err(McpServerError::InvalidInput(
+            "set exactly one of url_substr / url_regex".into(),
         )),
     }
 }
@@ -299,14 +278,13 @@ fn url_matcher(input: &WaitForUrlInput) -> Result<UrlMatcher, ErrorData> {
 pub async fn wait_for_url(
     state: Arc<Mutex<SessionState>>,
     input: WaitForUrlInput,
-) -> Result<NavOutput, ErrorData> {
+) -> Result<NavOutput, McpServerError> {
     let matcher = url_matcher(&input)?;
     let tab = current_tab(&*state.lock().await).await?;
     let reached = tab
         .wait_for_url(matcher)
         .timeout(Duration::from_millis(input.timeout_ms))
-        .await
-        .map_err(|e| map_error(McpServerError::from(e)))?;
+        .await?;
     let mut output = nav_output(&tab).await;
     output.url = reached.url.to_string();
     Ok(output)
@@ -367,7 +345,7 @@ pub struct IdleOutput {
 pub async fn wait_for_idle(
     state: Arc<Mutex<SessionState>>,
     input: IdleInput,
-) -> Result<IdleOutput, ErrorData> {
+) -> Result<IdleOutput, McpServerError> {
     let s = state.lock().await;
     let tab = current_tab(&s).await?;
     tab.wait_for_idle_opts(IdleOptions {
@@ -380,8 +358,7 @@ pub async fn wait_for_idle(
             IdleLossPolicy::Lenient
         },
     })
-    .await
-    .map_err(|e| map_error(McpServerError::from(e)))?;
+    .await?;
     Ok(IdleOutput { idle: true })
 }
 
@@ -401,9 +378,7 @@ mod tests {
         )
         .await
         .expect_err("must error without an open browser");
-        assert!(err.message.contains("browser_open"), "msg: {}", err.message);
-        let data = err.data.as_ref().expect("data populated");
-        assert_eq!(data["suggested_next"], "browser_open");
+        assert!(matches!(err, McpServerError::BrowserNotOpen), "{err:?}");
     }
 
     #[tokio::test]
@@ -412,9 +387,7 @@ mod tests {
         let err = back(state, HistoryInput::default())
             .await
             .expect_err("must error without an open browser");
-        assert!(err.message.contains("browser_open"));
-        let data = err.data.as_ref().expect("data populated");
-        assert_eq!(data["suggested_next"], "browser_open");
+        assert!(matches!(err, McpServerError::BrowserNotOpen), "{err:?}");
     }
 
     #[tokio::test]
@@ -423,9 +396,7 @@ mod tests {
         let err = forward(state, HistoryInput::default())
             .await
             .expect_err("must error without an open browser");
-        assert!(err.message.contains("browser_open"));
-        let data = err.data.as_ref().expect("data populated");
-        assert_eq!(data["suggested_next"], "browser_open");
+        assert!(matches!(err, McpServerError::BrowserNotOpen), "{err:?}");
     }
 
     #[tokio::test]
@@ -434,9 +405,7 @@ mod tests {
         let err = reload(state, ReloadInput::default())
             .await
             .expect_err("must error without an open browser");
-        assert!(err.message.contains("browser_open"));
-        let data = err.data.as_ref().expect("data populated");
-        assert_eq!(data["suggested_next"], "browser_open");
+        assert!(matches!(err, McpServerError::BrowserNotOpen), "{err:?}");
     }
 
     #[tokio::test]
@@ -445,9 +414,7 @@ mod tests {
         let err = wait_for_idle(state, IdleInput::default())
             .await
             .expect_err("must error without an open browser");
-        assert!(err.message.contains("browser_open"));
-        let data = err.data.as_ref().expect("data populated");
-        assert_eq!(data["suggested_next"], "browser_open");
+        assert!(matches!(err, McpServerError::BrowserNotOpen), "{err:?}");
     }
 
     /// A `WaitForUrlInput` with `url_substr` and `url_regex` as given, and
@@ -466,9 +433,7 @@ mod tests {
         let err = wait_for_url(state, wait_for_url_input(Some("/x"), None))
             .await
             .expect_err("must error without an open browser");
-        assert!(err.message.contains("browser_open"));
-        let data = err.data.as_ref().expect("data populated");
-        assert_eq!(data["suggested_next"], "browser_open");
+        assert!(matches!(err, McpServerError::BrowserNotOpen), "{err:?}");
     }
 
     #[test]
@@ -485,11 +450,7 @@ mod tests {
         ];
         for (substr, re, says) in rejected {
             let err = url_matcher(&wait_for_url_input(substr, re)).expect_err("rejected");
-            assert!(
-                err.message.contains(says),
-                "{substr:?} {re:?}: {}",
-                err.message
-            );
+            assert!(err.to_string().contains(says), "{substr:?} {re:?}: {err}");
         }
     }
 }

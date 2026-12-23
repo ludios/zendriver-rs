@@ -5,10 +5,11 @@
 //! What it could not do was find one: naming a GPU meant already knowing the
 //! exact string a driver reports, which is not knowledge an agent has.
 
-use rmcp::ErrorData;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use zendriver::stealth::{GpuDevice, Platform};
+
+use crate::errors::McpServerError;
 
 /// Which platform's devices to list.
 #[derive(Debug, Clone, Copy, Deserialize, JsonSchema, PartialEq, Eq)]
@@ -88,7 +89,7 @@ const DEFAULT_LIMIT: usize = 25;
 ///
 /// Takes no `SessionState`: the catalogue is a compiled-in table, so this
 /// answers without a browser.
-pub fn devices(input: GpuDevicesInput) -> Result<GpuDevicesOutput, ErrorData> {
+pub fn devices(input: GpuDevicesInput) -> Result<GpuDevicesOutput, McpServerError> {
     let hits = GpuDevice::search(input.query.as_deref(), input.platform.map(Into::into));
     let total_matched = hits.len();
     let limit = input.limit.unwrap_or(DEFAULT_LIMIT);

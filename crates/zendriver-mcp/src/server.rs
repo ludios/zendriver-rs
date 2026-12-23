@@ -24,9 +24,10 @@ use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::CallToolResult;
 use rmcp::transport::stdio;
-use rmcp::{ErrorData, Json, ServiceExt, tool, tool_handler, tool_router};
+use rmcp::{Json, ServiceExt, tool, tool_handler, tool_router};
 use tokio::sync::Mutex;
 
+use crate::errors::McpServerError;
 use crate::state::SessionState;
 #[cfg(feature = "cloudflare")]
 use crate::tools::cloudflare;
@@ -83,7 +84,7 @@ impl ZendriverServer {
     pub async fn browser_open(
         &self,
         Parameters(input): Parameters<lifecycle::OpenInput>,
-    ) -> Result<Json<lifecycle::OpenOutput>, ErrorData> {
+    ) -> Result<Json<lifecycle::OpenOutput>, McpServerError> {
         lifecycle::open(self.state.clone(), input).await.map(Json)
     }
 
@@ -95,7 +96,7 @@ impl ZendriverServer {
     pub async fn browser_close(
         &self,
         Parameters(input): Parameters<EmptyInput>,
-    ) -> Result<Json<lifecycle::CloseOutput>, ErrorData> {
+    ) -> Result<Json<lifecycle::CloseOutput>, McpServerError> {
         lifecycle::close(self.state.clone(), input).await.map(Json)
     }
 
@@ -107,7 +108,7 @@ impl ZendriverServer {
     pub async fn browser_status(
         &self,
         Parameters(input): Parameters<EmptyInput>,
-    ) -> Result<Json<lifecycle::StatusOutput>, ErrorData> {
+    ) -> Result<Json<lifecycle::StatusOutput>, McpServerError> {
         lifecycle::status(self.state.clone(), input).await.map(Json)
     }
 
@@ -121,7 +122,7 @@ impl ZendriverServer {
     pub async fn browser_goto(
         &self,
         Parameters(input): Parameters<navigation::GotoInput>,
-    ) -> Result<Json<navigation::NavOutput>, ErrorData> {
+    ) -> Result<Json<navigation::NavOutput>, McpServerError> {
         navigation::goto(self.state.clone(), input).await.map(Json)
     }
 
@@ -133,7 +134,7 @@ impl ZendriverServer {
     pub async fn browser_back(
         &self,
         Parameters(input): Parameters<navigation::HistoryInput>,
-    ) -> Result<Json<navigation::NavOutput>, ErrorData> {
+    ) -> Result<Json<navigation::NavOutput>, McpServerError> {
         navigation::back(self.state.clone(), input).await.map(Json)
     }
 
@@ -145,7 +146,7 @@ impl ZendriverServer {
     pub async fn browser_forward(
         &self,
         Parameters(input): Parameters<navigation::HistoryInput>,
-    ) -> Result<Json<navigation::NavOutput>, ErrorData> {
+    ) -> Result<Json<navigation::NavOutput>, McpServerError> {
         navigation::forward(self.state.clone(), input)
             .await
             .map(Json)
@@ -159,7 +160,7 @@ impl ZendriverServer {
     pub async fn browser_reload(
         &self,
         Parameters(input): Parameters<navigation::ReloadInput>,
-    ) -> Result<Json<navigation::NavOutput>, ErrorData> {
+    ) -> Result<Json<navigation::NavOutput>, McpServerError> {
         navigation::reload(self.state.clone(), input)
             .await
             .map(Json)
@@ -174,7 +175,7 @@ impl ZendriverServer {
     pub async fn browser_wait_for_idle(
         &self,
         Parameters(input): Parameters<navigation::IdleInput>,
-    ) -> Result<Json<navigation::IdleOutput>, ErrorData> {
+    ) -> Result<Json<navigation::IdleOutput>, McpServerError> {
         navigation::wait_for_idle(self.state.clone(), input)
             .await
             .map(Json)
@@ -190,7 +191,7 @@ impl ZendriverServer {
     pub async fn browser_tab_list(
         &self,
         Parameters(input): Parameters<EmptyInput>,
-    ) -> Result<Json<tabs::TabListOutput>, ErrorData> {
+    ) -> Result<Json<tabs::TabListOutput>, McpServerError> {
         tabs::list(self.state.clone(), input).await.map(Json)
     }
 
@@ -202,7 +203,7 @@ impl ZendriverServer {
     pub async fn browser_tab_new(
         &self,
         Parameters(input): Parameters<tabs::TabNewInput>,
-    ) -> Result<Json<tabs::TabSummary>, ErrorData> {
+    ) -> Result<Json<tabs::TabSummary>, McpServerError> {
         tabs::new_tab(self.state.clone(), input).await.map(Json)
     }
 
@@ -214,7 +215,7 @@ impl ZendriverServer {
     pub async fn browser_tab_switch(
         &self,
         Parameters(input): Parameters<tabs::TabSwitchInput>,
-    ) -> Result<Json<tabs::TabSummary>, ErrorData> {
+    ) -> Result<Json<tabs::TabSummary>, McpServerError> {
         tabs::switch(self.state.clone(), input).await.map(Json)
     }
 
@@ -226,7 +227,7 @@ impl ZendriverServer {
     pub async fn browser_tab_close(
         &self,
         Parameters(input): Parameters<tabs::TabCloseInput>,
-    ) -> Result<Json<tabs::TabCloseOutput>, ErrorData> {
+    ) -> Result<Json<tabs::TabCloseOutput>, McpServerError> {
         tabs::close(self.state.clone(), input).await.map(Json)
     }
 
@@ -238,7 +239,7 @@ impl ZendriverServer {
     pub async fn browser_tab_activate(
         &self,
         Parameters(input): Parameters<tabs::TabActivateInput>,
-    ) -> Result<Json<tabs::TabActivateOutput>, ErrorData> {
+    ) -> Result<Json<tabs::TabActivateOutput>, McpServerError> {
         tabs::activate(self.state.clone(), input).await.map(Json)
     }
 
@@ -252,7 +253,7 @@ impl ZendriverServer {
     pub async fn browser_frame_list(
         &self,
         Parameters(input): Parameters<EmptyInput>,
-    ) -> Result<Json<frames::FrameListOutput>, ErrorData> {
+    ) -> Result<Json<frames::FrameListOutput>, McpServerError> {
         frames::list(self.state.clone(), input).await.map(Json)
     }
 
@@ -266,7 +267,7 @@ impl ZendriverServer {
     pub async fn browser_set_stealth_profile(
         &self,
         Parameters(input): Parameters<stealth::SetStealthProfileInput>,
-    ) -> Result<Json<stealth::SetStealthProfileOutput>, ErrorData> {
+    ) -> Result<Json<stealth::SetStealthProfileOutput>, McpServerError> {
         stealth::set_stealth_profile(self.state.clone(), input)
             .await
             .map(Json)
@@ -280,7 +281,7 @@ impl ZendriverServer {
     pub async fn browser_set_user_agent(
         &self,
         Parameters(input): Parameters<stealth::SetUserAgentInput>,
-    ) -> Result<Json<actions::AckOutput>, ErrorData> {
+    ) -> Result<Json<actions::AckOutput>, McpServerError> {
         stealth::set_user_agent(self.state.clone(), input)
             .await
             .map(Json)
@@ -291,24 +292,24 @@ impl ZendriverServer {
     /// Resolve a Selector to one element and return its descriptor.
     #[tool(
         name = "browser_find",
-        description = "Resolve a Selector to a single element on the current tab. Selector supports single-selector mode (css/xpath/text/text_exact/text_regex/role) or predicate mode (tag + attrs + text* combinable AND-ed filters). Returns `{ found: false, element: null }` when no element matches within the selector's timeout (instead of an error) — agents can branch on existence without try/catch. A selector whose css, xpath or regex the page can't run is an `invalid_params` error instead."
+        description = "Resolve a Selector to a single element on the current tab. Selector supports single-selector mode (css/xpath/text/text_exact/text_regex/role) or predicate mode (tag + attrs + text* combinable AND-ed filters). Returns `{ found: false, element: null }` when no element matches within the selector's timeout (instead of an error) — agents can branch on existence without try/catch. A selector whose css, xpath or regex the page can't run is an error instead."
     )]
     pub async fn browser_find(
         &self,
         Parameters(input): Parameters<find::FindInput>,
-    ) -> Result<Json<find::FindOutput>, ErrorData> {
+    ) -> Result<Json<find::FindOutput>, McpServerError> {
         find::find(self.state.clone(), input).await.map(Json)
     }
 
     /// Resolve a Selector to ALL matches (up to `limit`).
     #[tool(
         name = "browser_find_all",
-        description = "Resolve a Selector to ALL matching elements on the current tab (up to `limit`, default 50). Selector supports single-selector mode (css/xpath/text/text_exact/text_regex/role) or predicate mode (tag + attrs + text* combinable AND-ed filters). `{ elements: [] }` is returned when nothing matches, instead of an error; a selector whose css, xpath or regex the page can't run is an `invalid_params` error."
+        description = "Resolve a Selector to ALL matching elements on the current tab (up to `limit`, default 50). Selector supports single-selector mode (css/xpath/text/text_exact/text_regex/role) or predicate mode (tag + attrs + text* combinable AND-ed filters). `{ elements: [] }` is returned when nothing matches, instead of an error; a selector whose css, xpath or regex the page can't run is an error."
     )]
     pub async fn browser_find_all(
         &self,
         Parameters(input): Parameters<find::FindAllInput>,
-    ) -> Result<Json<find::FindAllOutput>, ErrorData> {
+    ) -> Result<Json<find::FindAllOutput>, McpServerError> {
         find::find_all(self.state.clone(), input).await.map(Json)
     }
 
@@ -322,7 +323,7 @@ impl ZendriverServer {
     pub async fn browser_element_state(
         &self,
         Parameters(input): Parameters<reads::ElementStateInput>,
-    ) -> Result<Json<reads::ElementState>, ErrorData> {
+    ) -> Result<Json<reads::ElementState>, McpServerError> {
         reads::element_state(self.state.clone(), input)
             .await
             .map(Json)
@@ -336,7 +337,7 @@ impl ZendriverServer {
     pub async fn browser_get_links(
         &self,
         Parameters(input): Parameters<reads::GetLinksInput>,
-    ) -> Result<Json<reads::GetLinksOutput>, ErrorData> {
+    ) -> Result<Json<reads::GetLinksOutput>, McpServerError> {
         reads::get_links(self.state.clone(), input).await.map(Json)
     }
 
@@ -348,7 +349,7 @@ impl ZendriverServer {
     pub async fn browser_search_resources(
         &self,
         Parameters(input): Parameters<reads::SearchResourcesInput>,
-    ) -> Result<Json<reads::SearchResourcesOutput>, ErrorData> {
+    ) -> Result<Json<reads::SearchResourcesOutput>, McpServerError> {
         reads::search_resources(self.state.clone(), input)
             .await
             .map(Json)
@@ -362,7 +363,7 @@ impl ZendriverServer {
     pub async fn browser_bypass_insecure_warning(
         &self,
         Parameters(input): Parameters<EmptyInput>,
-    ) -> Result<Json<actions::AckOutput>, ErrorData> {
+    ) -> Result<Json<actions::AckOutput>, McpServerError> {
         navigation::bypass_insecure_warning(self.state.clone(), input)
             .await
             .map(Json)
@@ -379,7 +380,7 @@ impl ZendriverServer {
     pub async fn browser_click(
         &self,
         Parameters(input): Parameters<actions::ClickInput>,
-    ) -> Result<Json<actions::AckOutput>, ErrorData> {
+    ) -> Result<Json<actions::AckOutput>, McpServerError> {
         actions::click(self.state.clone(), input).await.map(Json)
     }
 
@@ -391,7 +392,7 @@ impl ZendriverServer {
     pub async fn browser_hover(
         &self,
         Parameters(input): Parameters<actions::HoverInput>,
-    ) -> Result<Json<actions::AckOutput>, ErrorData> {
+    ) -> Result<Json<actions::AckOutput>, McpServerError> {
         actions::hover(self.state.clone(), input).await.map(Json)
     }
 
@@ -403,7 +404,7 @@ impl ZendriverServer {
     pub async fn browser_tap(
         &self,
         Parameters(input): Parameters<actions::TapInput>,
-    ) -> Result<Json<actions::AckOutput>, ErrorData> {
+    ) -> Result<Json<actions::AckOutput>, McpServerError> {
         actions::tap(self.state.clone(), input).await.map(Json)
     }
 
@@ -415,7 +416,7 @@ impl ZendriverServer {
     pub async fn browser_type(
         &self,
         Parameters(input): Parameters<actions::TypeInput>,
-    ) -> Result<Json<actions::AckOutput>, ErrorData> {
+    ) -> Result<Json<actions::AckOutput>, McpServerError> {
         actions::type_text(self.state.clone(), input)
             .await
             .map(Json)
@@ -430,7 +431,7 @@ impl ZendriverServer {
     pub async fn browser_press(
         &self,
         Parameters(input): Parameters<actions::PressInput>,
-    ) -> Result<Json<actions::AckOutput>, ErrorData> {
+    ) -> Result<Json<actions::AckOutput>, McpServerError> {
         actions::press(self.state.clone(), input).await.map(Json)
     }
 
@@ -442,7 +443,7 @@ impl ZendriverServer {
     pub async fn browser_set_value(
         &self,
         Parameters(input): Parameters<actions::SetValueInput>,
-    ) -> Result<Json<actions::AckOutput>, ErrorData> {
+    ) -> Result<Json<actions::AckOutput>, McpServerError> {
         actions::set_value(self.state.clone(), input)
             .await
             .map(Json)
@@ -456,7 +457,7 @@ impl ZendriverServer {
     pub async fn browser_clear(
         &self,
         Parameters(input): Parameters<actions::ClearInput>,
-    ) -> Result<Json<actions::AckOutput>, ErrorData> {
+    ) -> Result<Json<actions::AckOutput>, McpServerError> {
         actions::clear(self.state.clone(), input).await.map(Json)
     }
 
@@ -468,7 +469,7 @@ impl ZendriverServer {
     pub async fn browser_focus(
         &self,
         Parameters(input): Parameters<actions::FocusInput>,
-    ) -> Result<Json<actions::AckOutput>, ErrorData> {
+    ) -> Result<Json<actions::AckOutput>, McpServerError> {
         actions::focus(self.state.clone(), input).await.map(Json)
     }
 
@@ -480,7 +481,7 @@ impl ZendriverServer {
     pub async fn browser_scroll_into_view(
         &self,
         Parameters(input): Parameters<actions::ScrollInput>,
-    ) -> Result<Json<actions::AckOutput>, ErrorData> {
+    ) -> Result<Json<actions::AckOutput>, McpServerError> {
         actions::scroll_into_view(self.state.clone(), input)
             .await
             .map(Json)
@@ -494,7 +495,7 @@ impl ZendriverServer {
     pub async fn browser_upload(
         &self,
         Parameters(input): Parameters<actions::UploadInput>,
-    ) -> Result<Json<actions::AckOutput>, ErrorData> {
+    ) -> Result<Json<actions::AckOutput>, McpServerError> {
         actions::upload(self.state.clone(), input).await.map(Json)
     }
 
@@ -508,7 +509,7 @@ impl ZendriverServer {
     pub async fn browser_html(
         &self,
         Parameters(input): Parameters<snapshot::HtmlInput>,
-    ) -> Result<String, ErrorData> {
+    ) -> Result<String, McpServerError> {
         snapshot::html(self.state.clone(), input).await
     }
 
@@ -520,7 +521,7 @@ impl ZendriverServer {
     pub async fn browser_screenshot(
         &self,
         Parameters(input): Parameters<snapshot::ScreenshotInput>,
-    ) -> Result<CallToolResult, ErrorData> {
+    ) -> Result<CallToolResult, McpServerError> {
         snapshot::screenshot(self.state.clone(), input).await
     }
 
@@ -534,7 +535,7 @@ impl ZendriverServer {
     pub async fn browser_evaluate(
         &self,
         Parameters(input): Parameters<eval::EvalInput>,
-    ) -> Result<Json<eval::EvalOutput>, ErrorData> {
+    ) -> Result<Json<eval::EvalOutput>, McpServerError> {
         eval::evaluate(self.state.clone(), input).await.map(Json)
     }
 
@@ -546,7 +547,7 @@ impl ZendriverServer {
     pub async fn browser_evaluate_main(
         &self,
         Parameters(input): Parameters<eval::EvalInput>,
-    ) -> Result<Json<eval::EvalOutput>, ErrorData> {
+    ) -> Result<Json<eval::EvalOutput>, McpServerError> {
         eval::evaluate_main(self.state.clone(), input)
             .await
             .map(Json)
@@ -562,7 +563,7 @@ impl ZendriverServer {
     pub async fn browser_cookies_get(
         &self,
         Parameters(input): Parameters<cookies::CookiesGetInput>,
-    ) -> Result<Json<cookies::CookiesGetOutput>, ErrorData> {
+    ) -> Result<Json<cookies::CookiesGetOutput>, McpServerError> {
         cookies::cookies_get(self.state.clone(), input)
             .await
             .map(Json)
@@ -576,7 +577,7 @@ impl ZendriverServer {
     pub async fn browser_cookies_set(
         &self,
         Parameters(input): Parameters<cookies::CookiesSetInput>,
-    ) -> Result<Json<cookies::CookiesSetOutput>, ErrorData> {
+    ) -> Result<Json<cookies::CookiesSetOutput>, McpServerError> {
         cookies::cookies_set(self.state.clone(), input)
             .await
             .map(Json)
@@ -590,7 +591,7 @@ impl ZendriverServer {
     pub async fn browser_cookies_delete(
         &self,
         Parameters(input): Parameters<cookies::CookiesDeleteInput>,
-    ) -> Result<Json<cookies::CookiesDeleteOutput>, ErrorData> {
+    ) -> Result<Json<cookies::CookiesDeleteOutput>, McpServerError> {
         cookies::cookies_delete(self.state.clone(), input)
             .await
             .map(Json)
@@ -604,7 +605,7 @@ impl ZendriverServer {
     pub async fn browser_cookies_clear(
         &self,
         Parameters(input): Parameters<EmptyInput>,
-    ) -> Result<Json<cookies::CookiesClearOutput>, ErrorData> {
+    ) -> Result<Json<cookies::CookiesClearOutput>, McpServerError> {
         cookies::cookies_clear(self.state.clone(), input)
             .await
             .map(Json)
@@ -618,7 +619,7 @@ impl ZendriverServer {
     pub async fn browser_cookies_persist(
         &self,
         Parameters(input): Parameters<cookies::CookiesPersistInput>,
-    ) -> Result<Json<cookies::CookiesPersistOutput>, ErrorData> {
+    ) -> Result<Json<cookies::CookiesPersistOutput>, McpServerError> {
         cookies::cookies_persist(self.state.clone(), input)
             .await
             .map(Json)
@@ -634,7 +635,7 @@ impl ZendriverServer {
     pub async fn browser_request(
         &self,
         Parameters(input): Parameters<request::RequestInput>,
-    ) -> Result<Json<request::RequestOutput>, ErrorData> {
+    ) -> Result<Json<request::RequestOutput>, McpServerError> {
         request::request(self.state.clone(), input).await.map(Json)
     }
 
@@ -648,7 +649,7 @@ impl ZendriverServer {
     pub async fn browser_storage_get(
         &self,
         Parameters(input): Parameters<storage::StorageGetInput>,
-    ) -> Result<Json<storage::StorageGetOutput>, ErrorData> {
+    ) -> Result<Json<storage::StorageGetOutput>, McpServerError> {
         storage::storage_get(self.state.clone(), input)
             .await
             .map(Json)
@@ -662,7 +663,7 @@ impl ZendriverServer {
     pub async fn browser_storage_set(
         &self,
         Parameters(input): Parameters<storage::StorageSetInput>,
-    ) -> Result<Json<storage::StorageSetOutput>, ErrorData> {
+    ) -> Result<Json<storage::StorageSetOutput>, McpServerError> {
         storage::storage_set(self.state.clone(), input)
             .await
             .map(Json)
@@ -676,7 +677,7 @@ impl ZendriverServer {
     pub async fn browser_storage_delete(
         &self,
         Parameters(input): Parameters<storage::StorageDeleteInput>,
-    ) -> Result<Json<storage::StorageDeleteOutput>, ErrorData> {
+    ) -> Result<Json<storage::StorageDeleteOutput>, McpServerError> {
         storage::storage_delete(self.state.clone(), input)
             .await
             .map(Json)
@@ -690,7 +691,7 @@ impl ZendriverServer {
     pub async fn browser_storage_clear(
         &self,
         Parameters(input): Parameters<storage::StorageClearInput>,
-    ) -> Result<Json<storage::StorageClearOutput>, ErrorData> {
+    ) -> Result<Json<storage::StorageClearOutput>, McpServerError> {
         storage::storage_clear(self.state.clone(), input)
             .await
             .map(Json)
@@ -707,7 +708,7 @@ impl ZendriverServer {
     pub async fn browser_scroll(
         &self,
         Parameters(input): Parameters<scroll::PageScrollInput>,
-    ) -> Result<Json<scroll::PageScrollOutput>, ErrorData> {
+    ) -> Result<Json<scroll::PageScrollOutput>, McpServerError> {
         scroll::scroll(self.state.clone(), input).await.map(Json)
     }
 
@@ -719,7 +720,7 @@ impl ZendriverServer {
     pub async fn browser_get_window(
         &self,
         Parameters(_): Parameters<EmptyInput>,
-    ) -> Result<Json<window::WindowBoundsDto>, ErrorData> {
+    ) -> Result<Json<window::WindowBoundsDto>, McpServerError> {
         window::get_window(self.state.clone()).await.map(Json)
     }
 
@@ -731,7 +732,7 @@ impl ZendriverServer {
     pub async fn browser_set_window(
         &self,
         Parameters(input): Parameters<window::SetWindowInput>,
-    ) -> Result<Json<window::WindowBoundsDto>, ErrorData> {
+    ) -> Result<Json<window::WindowBoundsDto>, McpServerError> {
         window::set_window(self.state.clone(), input)
             .await
             .map(Json)
@@ -745,7 +746,7 @@ impl ZendriverServer {
     pub async fn browser_pdf(
         &self,
         Parameters(input): Parameters<pdf::PdfInput>,
-    ) -> Result<Json<crate::tools::common::BlobOutput>, ErrorData> {
+    ) -> Result<Json<crate::tools::common::BlobOutput>, McpServerError> {
         pdf::pdf(self.state.clone(), input).await.map(Json)
     }
 
@@ -757,7 +758,7 @@ impl ZendriverServer {
     pub async fn browser_save_mhtml(
         &self,
         Parameters(input): Parameters<pdf::SaveMhtmlInput>,
-    ) -> Result<Json<crate::tools::common::BlobOutput>, ErrorData> {
+    ) -> Result<Json<crate::tools::common::BlobOutput>, McpServerError> {
         pdf::save_mhtml(self.state.clone(), input).await.map(Json)
     }
 
@@ -769,7 +770,7 @@ impl ZendriverServer {
     pub async fn browser_mouse(
         &self,
         Parameters(input): Parameters<mouse::MouseInput>,
-    ) -> Result<Json<actions::AckOutput>, ErrorData> {
+    ) -> Result<Json<actions::AckOutput>, McpServerError> {
         mouse::mouse(self.state.clone(), input).await.map(Json)
     }
 
@@ -783,7 +784,7 @@ impl ZendriverServer {
     pub async fn browser_key_sequence(
         &self,
         Parameters(input): Parameters<actions::KeySequenceInput>,
-    ) -> Result<Json<actions::AckOutput>, ErrorData> {
+    ) -> Result<Json<actions::AckOutput>, McpServerError> {
         actions::key_sequence(self.state.clone(), input)
             .await
             .map(Json)
@@ -797,7 +798,7 @@ impl ZendriverServer {
     pub async fn browser_download(
         &self,
         Parameters(input): Parameters<download::DownloadInput>,
-    ) -> Result<Json<download::DownloadOutput>, ErrorData> {
+    ) -> Result<Json<download::DownloadOutput>, McpServerError> {
         download::download(self.state.clone(), input)
             .await
             .map(Json)
@@ -811,7 +812,7 @@ impl ZendriverServer {
     pub async fn browser_set_download_path(
         &self,
         Parameters(input): Parameters<download::SetDownloadPathInput>,
-    ) -> Result<Json<actions::AckOutput>, ErrorData> {
+    ) -> Result<Json<actions::AckOutput>, McpServerError> {
         download::set_download_path(self.state.clone(), input)
             .await
             .map(Json)
@@ -825,7 +826,7 @@ impl ZendriverServer {
     pub async fn browser_wait_for_load(
         &self,
         Parameters(input): Parameters<navigation::WaitForLoadInput>,
-    ) -> Result<Json<navigation::NavOutput>, ErrorData> {
+    ) -> Result<Json<navigation::NavOutput>, McpServerError> {
         navigation::wait_for_load(self.state.clone(), input)
             .await
             .map(Json)
@@ -839,7 +840,7 @@ impl ZendriverServer {
     pub async fn browser_wait_for_url(
         &self,
         Parameters(input): Parameters<navigation::WaitForUrlInput>,
-    ) -> Result<Json<navigation::NavOutput>, ErrorData> {
+    ) -> Result<Json<navigation::NavOutput>, McpServerError> {
         navigation::wait_for_url(self.state.clone(), input)
             .await
             .map(Json)
@@ -853,7 +854,7 @@ impl ZendriverServer {
     pub async fn browser_frame_goto(
         &self,
         Parameters(input): Parameters<frames::FrameGotoInput>,
-    ) -> Result<Json<actions::AckOutput>, ErrorData> {
+    ) -> Result<Json<actions::AckOutput>, McpServerError> {
         frames::frame_goto(self.state.clone(), input)
             .await
             .map(Json)
@@ -877,7 +878,7 @@ impl ZendriverServer {
     pub async fn browser_intercept_add_rule(
         &self,
         Parameters(input): Parameters<intercept::AddRuleInput>,
-    ) -> Result<Json<intercept::AddRuleOutput>, ErrorData> {
+    ) -> Result<Json<intercept::AddRuleOutput>, McpServerError> {
         intercept::add_rule(self.state.clone(), input)
             .await
             .map(Json)
@@ -891,7 +892,7 @@ impl ZendriverServer {
     pub async fn browser_intercept_move_rule(
         &self,
         Parameters(input): Parameters<intercept::MoveRuleInput>,
-    ) -> Result<Json<intercept::RulesOutput>, ErrorData> {
+    ) -> Result<Json<intercept::RulesOutput>, McpServerError> {
         intercept::move_rule(self.state.clone(), input)
             .await
             .map(Json)
@@ -905,7 +906,7 @@ impl ZendriverServer {
     pub async fn browser_intercept_remove_rule(
         &self,
         Parameters(input): Parameters<intercept::RemoveRuleInput>,
-    ) -> Result<Json<intercept::RulesOutput>, ErrorData> {
+    ) -> Result<Json<intercept::RulesOutput>, McpServerError> {
         intercept::remove_rule(self.state.clone(), input)
             .await
             .map(Json)
@@ -919,7 +920,7 @@ impl ZendriverServer {
     pub async fn browser_intercept_list_rules(
         &self,
         Parameters(input): Parameters<intercept::ListRulesInput>,
-    ) -> Result<Json<intercept::ListRulesOutput>, ErrorData> {
+    ) -> Result<Json<intercept::ListRulesOutput>, McpServerError> {
         intercept::list_rules(self.state.clone(), input)
             .await
             .map(Json)
@@ -933,7 +934,7 @@ impl ZendriverServer {
     pub async fn browser_intercept_clear_rules(
         &self,
         Parameters(input): Parameters<EmptyInput>,
-    ) -> Result<Json<intercept::RulesOutput>, ErrorData> {
+    ) -> Result<Json<intercept::RulesOutput>, McpServerError> {
         intercept::clear_rules(self.state.clone(), input)
             .await
             .map(Json)
@@ -959,7 +960,7 @@ impl ZendriverServer {
     pub async fn browser_expect_register(
         &self,
         Parameters(input): Parameters<expect::RegisterInput>,
-    ) -> Result<Json<expect::RegisterOutput>, ErrorData> {
+    ) -> Result<Json<expect::RegisterOutput>, McpServerError> {
         expect::register(self.state.clone(), input).await.map(Json)
     }
 
@@ -971,7 +972,7 @@ impl ZendriverServer {
     pub async fn browser_expect_await(
         &self,
         Parameters(input): Parameters<expect::AwaitInput>,
-    ) -> Result<Json<expect::AwaitOutput>, ErrorData> {
+    ) -> Result<Json<expect::AwaitOutput>, McpServerError> {
         expect::await_expectation(self.state.clone(), input)
             .await
             .map(Json)
@@ -985,7 +986,7 @@ impl ZendriverServer {
     pub async fn browser_expect_cancel(
         &self,
         Parameters(input): Parameters<expect::CancelInput>,
-    ) -> Result<Json<expect::CancelOutput>, ErrorData> {
+    ) -> Result<Json<expect::CancelOutput>, McpServerError> {
         expect::cancel(self.state.clone(), input).await.map(Json)
     }
 }
@@ -1007,7 +1008,7 @@ impl ZendriverServer {
     pub async fn browser_solve_turnstile(
         &self,
         Parameters(input): Parameters<cloudflare::SolveInput>,
-    ) -> Result<Json<cloudflare::SolveOutput>, ErrorData> {
+    ) -> Result<Json<cloudflare::SolveOutput>, McpServerError> {
         cloudflare::solve_turnstile(self.state.clone(), input)
             .await
             .map(Json)
@@ -1030,7 +1031,7 @@ impl ZendriverServer {
     pub async fn browser_solve_imperva(
         &self,
         Parameters(input): Parameters<imperva::SolveImpervaInput>,
-    ) -> Result<Json<imperva::SolveImpervaOutput>, ErrorData> {
+    ) -> Result<Json<imperva::SolveImpervaOutput>, McpServerError> {
         imperva::solve_imperva(self.state.clone(), input)
             .await
             .map(Json)
@@ -1053,7 +1054,7 @@ impl ZendriverServer {
     pub async fn browser_solve_datadome(
         &self,
         Parameters(input): Parameters<datadome::SolveDataDomeInput>,
-    ) -> Result<Json<datadome::SolveDataDomeOutput>, ErrorData> {
+    ) -> Result<Json<datadome::SolveDataDomeOutput>, McpServerError> {
         datadome::solve_datadome(self.state.clone(), input)
             .await
             .map(Json)
@@ -1078,7 +1079,7 @@ impl ZendriverServer {
     pub async fn browser_install_chrome(
         &self,
         Parameters(input): Parameters<fetcher::InstallInput>,
-    ) -> Result<Json<fetcher::InstallOutput>, ErrorData> {
+    ) -> Result<Json<fetcher::InstallOutput>, McpServerError> {
         fetcher::install_chrome(self.state.clone(), input)
             .await
             .map(Json)
@@ -1100,7 +1101,7 @@ impl ZendriverServer {
     pub fn browser_gpu_devices(
         &self,
         Parameters(input): Parameters<gpu::GpuDevicesInput>,
-    ) -> Result<Json<gpu::GpuDevicesOutput>, ErrorData> {
+    ) -> Result<Json<gpu::GpuDevicesOutput>, McpServerError> {
         gpu::devices(input).map(Json)
     }
 }
@@ -1121,7 +1122,7 @@ impl ZendriverServer {
     pub async fn browser_fingerprint_generate(
         &self,
         Parameters(input): Parameters<fingerprints::GenerateInput>,
-    ) -> Result<Json<fingerprints::GenerateOutput>, ErrorData> {
+    ) -> Result<Json<fingerprints::GenerateOutput>, McpServerError> {
         fingerprints::generate(input).await.map(Json)
     }
 }
@@ -1142,7 +1143,7 @@ impl ZendriverServer {
     pub async fn browser_monitor_start(
         &self,
         Parameters(input): Parameters<monitor::StartInput>,
-    ) -> Result<Json<monitor::StartOutput>, ErrorData> {
+    ) -> Result<Json<monitor::StartOutput>, McpServerError> {
         monitor::start(self.state.clone(), input).await.map(Json)
     }
 
@@ -1154,7 +1155,7 @@ impl ZendriverServer {
     pub async fn browser_monitor_read(
         &self,
         Parameters(input): Parameters<monitor::ReadInput>,
-    ) -> Result<Json<monitor::ReadOutput>, ErrorData> {
+    ) -> Result<Json<monitor::ReadOutput>, McpServerError> {
         monitor::read(self.state.clone(), input).await.map(Json)
     }
 
@@ -1166,7 +1167,7 @@ impl ZendriverServer {
     pub async fn browser_monitor_stop(
         &self,
         Parameters(input): Parameters<monitor::StopInput>,
-    ) -> Result<Json<monitor::StopOutput>, ErrorData> {
+    ) -> Result<Json<monitor::StopOutput>, McpServerError> {
         monitor::stop(self.state.clone(), input).await.map(Json)
     }
 }
@@ -1312,7 +1313,7 @@ mod tests {
         let err = crate::tools::lifecycle::open(state.clone(), input)
             .await
             .unwrap_err();
-        assert!(err.message.contains("shutting down"), "{err:?}");
+        assert!(err.to_string().contains("shutting down"), "{err:?}");
         assert!(state.lock().await.browser.is_none());
     }
 

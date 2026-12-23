@@ -41,7 +41,6 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use rmcp::ErrorData;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
@@ -54,7 +53,7 @@ use zendriver::{
     ResponseOverrides, ZendriverError,
 };
 
-use crate::errors::{McpServerError, map_error};
+use crate::errors::McpServerError;
 use crate::state::{InterceptRuleHandle, SessionState};
 use crate::tools::common::current_tab;
 
@@ -305,7 +304,7 @@ pub enum PositionInput {
 }
 
 impl PositionInput {
-    fn position(self) -> Result<Position, ErrorData> {
+    fn position(self) -> Result<Position, McpServerError> {
         Ok(match self {
             Self::First => Position::First,
             Self::Last => Position::Last,
@@ -461,7 +460,7 @@ pub enum AuthPauseName {
 /// A matcher for `hosts`, which must be bare host names: a rule for no
 /// host, or for a name no URL has, would fit nothing while pausing every
 /// request (Chrome can't be given a host set).
-fn host_matcher(hosts: Vec<String>) -> Result<HostMatcher, ErrorData> {
+fn host_matcher(hosts: Vec<String>) -> Result<HostMatcher, McpServerError> {
     let bad = |h: &String| {
         let h = h.trim();
         h.is_empty()
@@ -470,31 +469,27 @@ fn host_matcher(hosts: Vec<String>) -> Result<HostMatcher, ErrorData> {
             })
     };
     if let Some(h) = hosts.iter().find(|h| bad(h)) {
-        return Err(ErrorData::invalid_params(
-            format!("`hosts` takes bare host names (`ads.example`), not `{h}`"),
-            None,
-        ));
+        return Err(McpServerError::InvalidInput(format!(
+            "`hosts` takes bare host names (`ads.example`), not `{h}`"
+        )));
     }
     if hosts.is_empty() {
-        return Err(ErrorData::invalid_params("`hosts` is empty", None));
+        return Err(McpServerError::InvalidInput("`hosts` is empty".into()));
     }
     Ok(HostMatcher::new(hosts))
 }
 
 /// The id `id` (a `rule_id` string) names, or `RuleNotFound`.
-fn rule_id(id: &str) -> Result<RuleId, ErrorData> {
+fn rule_id(id: &str) -> Result<RuleId, McpServerError> {
     id.parse()
-        .map_err(|_| map_error(McpServerError::RuleNotFound(id.into())))
+        .map_err(|_| McpServerError::RuleNotFound(id.into()))
 }
 
-/// `e` in the MCP error wire format; an id naming no entry is
-/// `RuleNotFound`.
-fn intercept_err(e: InterceptionError) -> ErrorData {
+/// `e` as the error of a tool; an id naming no entry is `RuleNotFound`.
+fn intercept_err(e: InterceptionError) -> McpServerError {
     match e {
-        InterceptionError::NoSuchRule(id) => {
-            map_error(McpServerError::RuleNotFound(id.to_string()))
-        }
-        e => map_error(McpServerError::from(ZendriverError::from(e))),
+        InterceptionError::NoSuchRule(id) => McpServerError::RuleNotFound(id.to_string()),
+        e => McpServerError::from(ZendriverError::from(e)),
     }
 }
 
@@ -504,7 +499,7 @@ async fn listed(
     s: &SessionState,
     tab: &zendriver::Tab,
     include_hosts: bool,
-) -> Result<ListRulesOutput, ErrorData> {
+) -> Result<ListRulesOutput, McpServerError> {
     let snapshot = tab
         .interceptor()
         .snapshot(include_hosts)
@@ -535,7 +530,7 @@ async fn listed(
 async fn listed_if_open(
     s: &SessionState,
     include_hosts: bool,
-) -> Result<ListRulesOutput, ErrorData> {
+) -> Result<ListRulesOutput, McpServerError> {
     let Ok(tab) = current_tab(s).await else {
         let proxy_auth = ProxyAuthSummary {
             configured: false,
@@ -596,15 +591,14 @@ pub struct AddRuleInput {
 
 impl AddRuleInput {
     /// The rule this describes, and where it goes.
-    fn into_rule(self) -> Result<(Rule, Position), ErrorData> {
+    fn into_rule(self) -> Result<(Rule, Position), McpServerError> {
         let at = self.position.position()?;
         let url = match (self.pattern, self.hosts) {
             (Some(glob), None) => Match::url(glob).map_err(intercept_err)?,
             (None, Some(hosts)) => Match::hosts(Arc::new(host_matcher(hosts)?)),
             _ => {
-                return Err(ErrorData::invalid_params(
-                    "give exactly one of `pattern` and `hosts`",
-                    None,
+                return Err(McpServerError::InvalidInput(
+                    "give exactly one of `pattern` and `hosts`".into(),
                 ));
             }
         };
@@ -620,13 +614,10 @@ impl AddRuleInput {
         }
         let rule = Rule::new(when, self.action.into_action());
         let mut rule = rule.map_err(|e| match e {
-            InterceptionError::MismatchedPause { .. } => ErrorData::invalid_params(
-                format!(
-                    "action `{kind}` can't decide a `{}` pause: `redirect` and `modify_request` need `request`, `modify_response` needs `response_headers`",
-                    pause.name()
-                ),
-                None,
-            ),
+            InterceptionError::MismatchedPause { .. } => McpServerError::InvalidInput(format!(
+                "action `{kind}` can't decide a `{}` pause: `redirect` and `modify_request` need `request`, `modify_response` needs `response_headers`",
+                pause.name()
+            )),
             e => intercept_err(e),
         })?;
         if let Some(label) = self.label {
@@ -652,7 +643,7 @@ pub struct AddRuleOutput {
 pub async fn add_rule(
     state: Arc<Mutex<SessionState>>,
     input: AddRuleInput,
-) -> Result<AddRuleOutput, ErrorData> {
+) -> Result<AddRuleOutput, McpServerError> {
     let mut s = state.lock().await;
     let tab = current_tab(&s).await?;
     // So that `browser_tab_close` can drop the rule with its tab: see
@@ -665,9 +656,8 @@ pub async fn add_rule(
         .await
         .map_err(intercept_err)?;
     let &[id] = handle.ids() else {
-        return Err(ErrorData::internal_error(
-            "inserting one rule gave other than one id",
-            None,
+        return Err(McpServerError::Failed(
+            "inserting one rule gave other than one id".into(),
         ));
     };
     s.rules.insert(id, InterceptRuleHandle { handle, tab_id });
@@ -755,7 +745,7 @@ pub struct MoveRuleInput {
 pub async fn move_rule(
     state: Arc<Mutex<SessionState>>,
     input: MoveRuleInput,
-) -> Result<RulesOutput, ErrorData> {
+) -> Result<RulesOutput, McpServerError> {
     let s = state.lock().await;
     let tab = current_tab(&s).await?;
     let id = rule_id(&input.rule_id)?;
@@ -787,21 +777,21 @@ pub struct RemoveRuleInput {
 pub async fn remove_rule(
     state: Arc<Mutex<SessionState>>,
     input: RemoveRuleInput,
-) -> Result<RulesOutput, ErrorData> {
+) -> Result<RulesOutput, McpServerError> {
     let mut s = state.lock().await;
     let id = rule_id(&input.rule_id)?;
     let removed = match s.rules.remove(&id) {
         Some(rule) => rule.handle.stop().await,
         None => {
             // Without a current tab, no list has the entry.
-            let not_found = || map_error(McpServerError::RuleNotFound(input.rule_id.clone()));
+            let not_found = || McpServerError::RuleNotFound(input.rule_id.clone());
             let tab = current_tab(&s).await.map_err(|_| not_found())?;
             tab.interceptor().remove(id).await
         }
     };
     match removed {
         Err(InterceptionError::NoSuchRule(_)) => {
-            return Err(map_error(McpServerError::RuleNotFound(input.rule_id)));
+            return Err(McpServerError::RuleNotFound(input.rule_id));
         }
         // The entry is out of the list anyway.
         Err(e) => {
@@ -840,7 +830,7 @@ pub struct ListRulesOutput {
 pub async fn list_rules(
     state: Arc<Mutex<SessionState>>,
     input: ListRulesInput,
-) -> Result<ListRulesOutput, ErrorData> {
+) -> Result<ListRulesOutput, McpServerError> {
     let s = state.lock().await;
     listed_if_open(&s, input.include_hosts).await
 }
@@ -855,7 +845,7 @@ pub async fn list_rules(
 pub async fn clear_rules(
     state: Arc<Mutex<SessionState>>,
     _: crate::tools::common::EmptyInput,
-) -> Result<RulesOutput, ErrorData> {
+) -> Result<RulesOutput, McpServerError> {
     let mut s = state.lock().await;
     for (_, rule) in s.rules.drain() {
         if let Err(e) = rule.handle.stop().await {
@@ -917,9 +907,10 @@ mod tests {
             let err = remove_rule(state, input)
                 .await
                 .expect_err("expected RuleNotFound");
-            assert!(err.message.contains(id), "{}", err.message);
-            let data = err.data.as_ref().expect("data populated");
-            assert_eq!(data["suggested_next"], "browser_intercept_list_rules");
+            assert!(
+                matches!(&err, McpServerError::RuleNotFound(named) if named == id),
+                "{err:?}"
+            );
         }
     }
 
@@ -929,7 +920,7 @@ mod tests {
         let err = add_rule(state, add(Some("*"), None, InterceptAction::Block))
             .await
             .expect_err("expected BrowserNotOpen");
-        assert!(err.message.contains("Browser not open"));
+        assert!(matches!(err, McpServerError::BrowserNotOpen), "{err:?}");
     }
 
     /// A rule needs exactly one of `pattern` and `hosts`, and an action its
@@ -967,12 +958,8 @@ mod tests {
         );
         redirect.pause = Some(PauseName::ResponseHeaders);
         let err = redirect.into_rule().unwrap_err();
-        assert!(err.message.contains("`redirect`"), "{}", err.message);
-        assert!(
-            err.message.contains("`response_headers`"),
-            "{}",
-            err.message
-        );
+        assert!(err.to_string().contains("`redirect`"), "{err}");
+        assert!(err.to_string().contains("`response_headers`"), "{err}");
 
         let modify = InterceptAction::ModifyResponse {
             status: Some(203),
@@ -990,7 +977,7 @@ mod tests {
         let last: PositionInput = serde_json::from_value(serde_json::json!("last")).unwrap();
         assert!(matches!(last.position().unwrap(), Position::Last));
         let bad = PositionInput::Before("x".into()).position().unwrap_err();
-        assert!(bad.message.contains("`x`"), "{}", bad.message);
+        assert!(bad.to_string().contains("`x`"), "{bad}");
     }
 
     #[test]

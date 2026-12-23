@@ -18,8 +18,9 @@ mod support;
 
 use std::time::{Duration, Instant};
 
+use rmcp::ServiceError;
 use serde_json::{Value, json};
-use support::{McpServer, Transport};
+use support::{McpServer, Transport, params};
 use zendriver_testkit::{
     ChromeTree, FixtureServer, PROBE_JS, PROBE_PATH, assert_not_before, check_known_disagreements,
     disagreements,
@@ -455,4 +456,80 @@ async fn wait_for_url_reports_the_page_at_the_url() {
         .await
         .expect_err("neither url_substr nor url_regex");
     assert!(err.contains("exactly one"), "{err}");
+}
+
+/// The text of the failed result that `tool` answers `arguments` with.
+/// Panics if the tool succeeds, or if the failure comes as a JSON-RPC error,
+/// which a client may not show to its model.
+async fn failure_text(server: &McpServer, tool: &str, arguments: Value) -> String {
+    let result = server
+        .client()
+        .call_tool(params(tool, arguments))
+        .await
+        .unwrap_or_else(|e| panic!("{tool} answered with a JSON-RPC error: {e}"));
+    assert_eq!(result.is_error, Some(true), "{tool} succeeded: {result:?}");
+    let [block] = &result.content[..] else {
+        panic!("{tool}: not one content block: {result:?}");
+    };
+    block.as_text().expect("a text block").text.clone()
+}
+
+/// A tool's failure, a wrong argument included, is a result whose text says
+/// what went wrong. Only a call that reaches no tool is a JSON-RPC error.
+#[tokio::test]
+async fn a_failed_tool_call_is_a_result_that_says_what_went_wrong() {
+    let fixtures = FixtureServer::start().await;
+    let mut server = McpServer::start(Transport::Stdio).await;
+    let not_open = failure_text(&server, "browser_html", json!({})).await;
+    assert!(not_open.contains("`browser_open`"), "{not_open}");
+
+    server
+        .open_at(json!({}), &fixtures.url("127.0.0.1", "/form"))
+        .await;
+    let missing = json!({ "css": "#absent", "timeout_ms": 0 });
+    let expectation = server
+        .call("browser_expect_register", json!({ "kind": "request" }))
+        .await;
+    let expectation = expectation["expectation_id"].as_str().expect("an id");
+    let failures = [
+        ("browser_click", missing.clone(), "#absent"),
+        (
+            "browser_press",
+            json!({ "css": "#q", "key": "Entr" }),
+            "Unknown key `Entr`",
+        ),
+        (
+            "browser_find",
+            json!({ "css": "#q[" }),
+            "is not a valid selector",
+        ),
+        (
+            "browser_evaluate",
+            json!({ "expression": "nowhere.x" }),
+            "nowhere is not defined",
+        ),
+        (
+            "browser_expect_await",
+            json!({ "expectation_id": expectation, "timeout_ms": 50 }),
+            "50ms",
+        ),
+        ("browser_click", json!({ "ccs": "#q" }), "unknown field"),
+    ];
+    for (tool, arguments, says) in failures {
+        let text = failure_text(&server, tool, arguments.clone()).await;
+        assert!(text.contains(says), "{tool} {arguments}: {text}");
+    }
+
+    // For these two, a missing element is an answer.
+    let found = server.call("browser_find", missing.clone()).await;
+    assert_eq!(found, json!({ "found": false }));
+    let state = server.call("browser_element_state", missing).await;
+    assert_eq!(state, json!({ "exists": false }));
+
+    let unknown = params("browser_no_such_tool", json!({}));
+    let unknown = server.client().call_tool(unknown).await;
+    assert!(
+        matches!(unknown, Err(ServiceError::McpError(_))),
+        "{unknown:?}"
+    );
 }

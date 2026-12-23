@@ -116,14 +116,14 @@ wrapping it in a `(?i:…)` group (Chrome 125 or newer; JavaScript rejects a
 bare `(?i)` prefix). The same `(?i:…)` group is the only way to make
 `text_regex` case-insensitive. `text_regex` is JavaScript `RegExp` syntax
 in both modes (so a lookbehind such as `(?<=Total: )\d+` works). A
-selector whose css, xpath or regex the page can't run is an
-`invalid_params` error that quotes the browser's message, rather than
-`found: false`. `browser_pdf` / `_save_mhtml` / `_download` return a
-binary-output shape (`{ byte_len, saved_path? , base64? }`): bytes go
-to `save_path` on the MCP host when given, else base64-inline (capped
-at 5 MiB). The default build enables `interception` / `expect` /
-`cloudflare` / `imperva` / `datadome` / `monitor` / `fetcher` /
-`tracker-blocking`; `fingerprints` and `geo` are opt-in.
+selector whose css, xpath or regex the page can't run is an error that
+quotes the browser's message, rather than `found: false`. `browser_pdf`
+/ `_save_mhtml` / `_download` return a binary-output shape (`{
+byte_len, saved_path? , base64? }`): bytes go to `save_path` on the MCP
+host when given, else base64-inline (capped at 5 MiB). The default
+build enables `interception` / `expect` / `cloudflare` / `imperva` /
+`datadome` / `monitor` / `fetcher` / `tracker-blocking`; `fingerprints`
+and `geo` are opt-in.
 
 Full JSON Schema for every tool's input + output is captured in
 `crates/zendriver-mcp/tests/snapshots/` and changes there require an
@@ -277,9 +277,11 @@ live via `browser_set_stealth_profile` (takes effect on the next
 
 - **Logs go to stderr** in stdio mode — stdout is reserved for MCP
   JSON-RPC. Use `--log debug` for verbose CDP-call logging.
-- **Errors include `_meta.suggested_next` hints** when applicable
-  (e.g. `ElementNotFound` suggests reconnaissance via `browser_html` or
-  a fresh `browser_find_all` snapshot).
+- **A tool that fails returns a result with `isError: true`**, a wrong
+  argument included. Its text says what went wrong and, where another tool
+  can help, names that tool (a missing element suggests a look at the page
+  with `browser_html`, say). Only a call that reaches no tool, such as one
+  to an unknown tool, is a JSON-RPC error.
 - **HTTP smoke test** binds `127.0.0.1:18765` by convention — if your
   environment has that port taken, set a different port via `--http`.
 - **Real-Chrome integration tests** are gated behind cargo feature
