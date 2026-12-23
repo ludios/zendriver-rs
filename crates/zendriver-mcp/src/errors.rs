@@ -71,7 +71,7 @@ fn zendriver_text(err: &ZendriverError) -> String {
             format!("No element matched `{selector}`. Try `browser_html` to inspect current page.")
         }
         ZendriverError::Timeout(d) => format!(
-            "Operation timed out after {d:?}. Retry with a larger `timeout_ms` or inspect with `browser_html`."
+            "Operation timed out after {d:?}. Inspect with `browser_html`, or retry with a larger timeout if this tool takes one."
         ),
         ZendriverError::NotActionable(_, reason) => format!(
             "Element not actionable: {reason}. Inspect with `browser_html` or wait for the page to settle."
@@ -87,10 +87,7 @@ fn zendriver_text(err: &ZendriverError) -> String {
             format!("JavaScript exception during evaluation: {msg}")
         }
         ZendriverError::ElementStale => {
-            "Element handle is stale. Re-run the find before retrying.".into()
-        }
-        ZendriverError::NotRefreshable => {
-            "Element handle is not refreshable (came from raw JS eval). Re-find it with a selector."
+            "The page removed the element before the tool was done with it. `browser_find` tells whether its selector still matches."
                 .into()
         }
         _ => err.to_string(),
@@ -107,7 +104,7 @@ mod tests {
         let missing = ZendriverError::ElementNotFound {
             selector: "css(button.primary)".into(),
         };
-        let cases: [(McpServerError, &str); 7] = [
+        let cases: [(McpServerError, &str); 8] = [
             (McpServerError::BrowserNotOpen, "`browser_open`"),
             (McpServerError::BrowserAlreadyOpen, "`browser_close`"),
             (McpServerError::NoCurrentTab, "`browser_tab_new`"),
@@ -120,6 +117,7 @@ mod tests {
                 "`browser_intercept_list_rules`",
             ),
             (missing.into(), "`browser_html`"),
+            (ZendriverError::ElementStale.into(), "`browser_find`"),
             (
                 ZendriverError::TabNotFound("T9".into()).into(),
                 "`browser_tab_list`",
