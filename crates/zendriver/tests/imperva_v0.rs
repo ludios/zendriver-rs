@@ -1,7 +1,6 @@
-//! Nightly Imperva bypass tests against real-internet sites.
+//! Imperva bypass tests against real-internet sites.
 //!
-//! Gated behind `imperva-tests` feature. Run in CI on cron `0 8 * * *`.
-//! Failures are not blocking (`continue-on-error: true`) — Imperva
+//! Gated behind `imperva-tests` feature, and run by hand: Imperva
 //! configurations on public sites change unpredictably.
 //!
 //! **Site list TODO.** No universally stable public Imperva demo exists.

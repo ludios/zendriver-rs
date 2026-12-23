@@ -217,7 +217,7 @@ mod tests {
 
     /// End-to-end proof over real HTTPS, through the same door the crate's own requests use.
     ///
-    /// Ignored by default because it needs the network; the nightly ignored-tests job runs it.
+    /// Ignored by default because it needs the network.
     /// The offline tests above prove the provider installs, but only a real handshake proves the
     /// request path actually goes through it — a wiremock server speaks plain HTTP and would pass
     /// even with no provider installed at all.

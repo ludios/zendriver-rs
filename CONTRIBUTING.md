@@ -20,4 +20,5 @@ gated via `required-features`.
 - Unit tests: `cargo test --workspace --lib --locked`
 - Integration tests: `cargo test --workspace --features integration-tests
   --test '*' --locked -- --test-threads=1` (requires Chrome installed)
-- Nightly stealth: cron `0 6 * * *` against sannysoft + areyouheadless
+- Stealth tests against sannysoft + areyouheadless: `cargo test -p zendriver
+  --features stealth-tests --test stealth_phase2 --locked`

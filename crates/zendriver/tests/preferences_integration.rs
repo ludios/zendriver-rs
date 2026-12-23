@@ -6,8 +6,8 @@
 //! after launch (Chrome may add its own keys, but explicit pre-seeded ones
 //! must survive).
 //!
-//! Gated behind `integration-tests` feature and marked `#[ignore]` so CI
-//! Chrome-less runners skip them; run with `-- --ignored` locally.
+//! Gated behind `integration-tests` feature and marked `#[ignore]`; run with
+//! `-- --ignored`.
 
 #![cfg(feature = "integration-tests")]
 #![allow(clippy::panic, clippy::unwrap_used)]

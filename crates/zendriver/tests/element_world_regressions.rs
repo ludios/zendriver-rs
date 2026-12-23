@@ -106,13 +106,10 @@
 //! that drifts out of reproducing its trap is the failure mode those guards
 //! exist for: it does not break the test, it makes it pass for no reason.
 //!
-//! Deliberately NOT `#[ignore]`d: the `test-integration` job runs
-//! `-E 'kind(test)'` (non-ignored) on every PR with Chrome provisioned, while
-//! `#[ignore]` would route these to `nightly-ignored-tests`, which carries
-//! `continue-on-error: true` on a daily cron. These guard a regression that
-//! already shipped twice, so they have to block a merge rather than yellow-dot
-//! one. Each launches headless Chrome against a loopback fixture and they
-//! finish in a few seconds combined.
+//! Deliberately NOT `#[ignore]`d: these guard a regression that already
+//! shipped twice, so they have to run with the rest of the integration tests.
+//! Each launches headless Chrome against a loopback fixture and they finish in
+//! a few seconds combined.
 //!
 //! Running these locally: give `cargo` a target directory that no *other*
 //! checkout of this same package shares. Cargo keys an integration-test
@@ -122,8 +119,8 @@
 //! produced exactly one false "both pass" while these tests were being
 //! written against the pre-fix revision.
 //!
-//! Gated behind the `integration-tests` feature so CI can skip on
-//! Chrome-less runners; CI exercises these on the integration job.
+//! Gated behind the `integration-tests` feature, because these launch a real
+//! Chrome.
 
 #![cfg(feature = "integration-tests")]
 #![allow(clippy::panic, clippy::unwrap_used)]

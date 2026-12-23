@@ -1,8 +1,8 @@
 //! Real-Chrome tests of where zendriver's own JavaScript runs: in its
 //! isolated world, in the current document of the right frame.
 //!
-//! Gated behind the `integration-tests` feature so CI can skip on
-//! Chrome-less runners; CI exercises these on the integration job.
+//! Gated behind the `integration-tests` feature, because these launch a real
+//! Chrome.
 
 #![cfg(feature = "integration-tests")]
 #![allow(clippy::panic, clippy::unwrap_used)]

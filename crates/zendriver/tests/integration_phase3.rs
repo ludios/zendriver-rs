@@ -5,8 +5,8 @@
 //! actionability + isolated-eval surface, and asserts on observable DOM
 //! state via `evaluate_main` / `evaluate`.
 //!
-//! Gated behind the `integration-tests` feature so CI can skip on
-//! Chrome-less runners; CI exercises these on the integration job.
+//! Gated behind the `integration-tests` feature, because these launch a real
+//! Chrome.
 
 #![cfg(feature = "integration-tests")]
 #![allow(clippy::panic, clippy::unwrap_used)]
@@ -109,16 +109,9 @@ async fn hover_triggers_mouseover_event() {
     browser.close().await.unwrap();
 }
 
-// Bucketed into the nightly-only `#[ignore]` lane (per the
-// `nightly-ignored-tests` job / this project's convention — see
-// `expect_file_chooser_intercepts_button_triggered_hidden_input` in
-// `integration_phase5.rs` for the precedent) rather than the per-PR gate:
-// this exercises a brand-new CDP flow (`Input.dispatchTouchEvent`) rather
-// than an already-covered dispatch path. Verified locally against real
-// headless Chrome before landing.
 #[tokio::test]
 #[serial]
-#[ignore = "new Input.dispatchTouchEvent flow; nightly-only per project convention"]
+#[ignore = "launches real Chrome"]
 async fn tap_triggers_touchstart_event() {
     let mock = fixture_with_html(
         r#"<!doctype html><html><body>

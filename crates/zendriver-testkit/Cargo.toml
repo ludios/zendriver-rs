@@ -12,8 +12,8 @@ workspace = true
 
 [features]
 # Runs this crate's own real-Chrome tests (the fixtures checked against a
-# real browser). Same name as in `zendriver` / `zendriver-mcp`, so CI's
-# `--workspace --features integration-tests` picks them up.
+# real browser). Same name as in `zendriver` / `zendriver-mcp`, so
+# `cargo test --workspace --features integration-tests` picks them up.
 integration-tests = []
 
 [dependencies]

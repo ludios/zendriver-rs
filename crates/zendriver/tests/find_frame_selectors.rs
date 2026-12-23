@@ -1,9 +1,8 @@
 //! Frame-scoped selector regression tests: verify `frame.find().<kind>()`
 //! resolves against the FRAME's own document, not the main tab's.
 //!
-//! Gated behind the `integration-tests` feature; CI exercises these on the
-//! integration job where a real Chrome binary is available. Fixture/server
-//! pattern mirrors `find_predicate_iframe.rs`.
+//! Gated behind the `integration-tests` feature, because these launch a real
+//! Chrome. Fixture/server pattern mirrors `find_predicate_iframe.rs`.
 //!
 //! Regression context: `resolve_xpath_many`, `resolve_text_many`, and
 //! `resolve_text_regex_many` in `crates/zendriver/src/query/selectors.rs`

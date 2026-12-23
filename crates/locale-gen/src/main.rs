@@ -1,12 +1,20 @@
 //! Fetch a pinned CLDR release + a pinned IANA tzdata release and regenerate
-//! the stealth crate's locale/timezone table.
+//! the stealth crate's locale/timezone table. Run from the workspace root:
+//!
+//! ```text
+//! cargo run -p locale-gen && cargo fmt -p zendriver-stealth
+//! cargo test -p zendriver-stealth --features geo cldr_table_invariants --locked
+//! ```
+//!
+//! After raising a pin, check the table's diff: many countries going away, or
+//! a timezone that isn't `Area/Location`, means that an upstream format changed.
 
 use locale_gen::{emit_rust, rows_from_cldr, tz_rows_from_zone_tab};
 
-/// Pinned CLDR release tag. Bump to resync; the sync workflow does this.
+/// Pinned CLDR release tag. Bump to resync.
 const CLDR_TAG: &str = "46.0.0";
 /// Pinned `eggert/tz` release tag `zone1970.tab` is fetched from. Bump to
-/// resync; the sync workflow does this.
+/// resync.
 const TZDATA_TAG: &str = "2026c";
 const OUT: &str = "crates/zendriver-stealth/src/geo/table.rs";
 

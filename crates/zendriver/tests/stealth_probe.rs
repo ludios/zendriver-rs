@@ -9,7 +9,7 @@
 //! gone (fixed, so delete its row).
 //!
 //! Linux only: the known disagreements depend on the host OS (a Win32
-//! persona on a Linux host leaks Linux), and CI runs these on Linux.
+//! persona on a Linux host leaks Linux).
 
 #![cfg(all(feature = "integration-tests", target_os = "linux"))]
 #![allow(clippy::panic)]

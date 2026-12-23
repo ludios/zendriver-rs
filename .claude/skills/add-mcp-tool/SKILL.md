@@ -15,7 +15,7 @@ description: >-
 
 A tool is two pieces: a **handler** (free async fn + typed I/O structs) in
 `tools/<category>.rs`, and a thin **`#[tool]` wrapper** in `server.rs` that
-delegates to it. Two gates fail *late* (not in stable PR CI) and are routinely
+delegates to it. Two gates aren't part of the usual test commands and are routinely
 forgotten — the **schema snapshot** and the **coverage ledger**. This skill is
 mostly about not skipping them.
 
@@ -119,7 +119,7 @@ The `tool_router` macro can't see through per-method `#[cfg]`, which is why feat
 cargo test -p zendriver-mcp --test schema_snapshots --all-features --locked
 cargo insta accept --all
 ```
-Commit the generated `tests/snapshots/*.snap`. **CI's `cargo test --lib` does NOT run this** (it's an `--test`, default-features) — a skipped regen won't redden the PR; it surfaces as a wrong/pending wire shape in review. Reuse existing snapshots (e.g. `actions_ack_out`) instead of duplicating.
+Commit the generated `tests/snapshots/*.snap`. **`cargo test --lib` does NOT run this** (it's an `--test`) — a skipped regen surfaces as a wrong/pending wire shape in review. Reuse existing snapshots (e.g. `actions_ack_out`) instead of duplicating.
 
 **Gate 2 — coverage ledger.** Every new public `zendriver` symbol the tool exposes — the method **and** any new public return/param type it surfaces — needs an entry in `crates/zendriver-mcp/mcp-coverage-ledger.toml`:
 ```toml
@@ -127,7 +127,7 @@ Commit the generated `tests/snapshots/*.snap`. **CI's `cargo test --lib` does NO
 api = "zendriver::tab::Tab::some_api"  # exact cargo-public-api path
 covered = "browser_foo"                 # or: excluded = "<reason>"
 ```
-Enforced **only by the nightly `mcp-coverage` job** (`tests/public_api.rs`, feature `public-api-check`) — green stable PR CI does not catch a missing entry. See CLAUDE.md "MCP coverage" for the local nightly command + how to regenerate `public-api-baseline.txt`.
+Enforced **only by `tests/public_api.rs`** (feature `public-api-check`) — the usual test commands don't catch a missing entry. See CLAUDE.md "MCP coverage" for the command + how to regenerate `public-api-baseline.txt`.
 
 ## Verify (see CLAUDE.md "Before every push")
 
@@ -137,8 +137,8 @@ Run together: `cargo fmt --all`, then `cargo clippy --workspace --all-targets --
 
 | Mistake | Fix |
 |---------|-----|
-| Skipped snapshot regen — "CI was green" | CI `--lib` never runs it. Run the `--all-features` snapshot test + commit `.snap`. |
-| Skipped ledger entry | Nightly-only enforcement. Add `covered`/`excluded` for the exposed symbol now. |
+| Skipped snapshot regen — "the lib tests passed" | `--lib` never runs it. Run the `--all-features` snapshot test + commit `.snap`. |
+| Skipped ledger entry | Only `tests/public_api.rs` notices. Add `covered`/`excluded` for the exposed symbol now. |
 | New output struct for a fire-and-forget tool | Reuse `actions::AckOutput { ok }`. |
 | Forgot `#[serde(deny_unknown_fields)]` | Every input struct has it. |
 | Dropped the `Parameters(..)` wrapper in the `#[tool]` method | Signature is `Parameters(input): Parameters<T>`. |

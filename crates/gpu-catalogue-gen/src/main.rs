@@ -4,12 +4,17 @@
 //!
 //! ```text
 //! cargo run -p gpu-catalogue-gen && cargo fmt -p zendriver-stealth
+//! cargo test -p zendriver-stealth gpu:: --locked
 //! ```
 //!
 //! Both inputs are fetched at the commits pinned in [`gpu_catalogue_gen::sources`],
-//! so this needs network access. That is why the regeneration check lives in a
-//! scheduled workflow rather than in PR CI, unlike `gpu-tier-gen`, whose inputs
-//! are committed captures and can therefore be diffed offline.
+//! so this needs network access. That is why no test regenerates the catalogue,
+//! unlike the output of `gpu-tier-gen`, whose inputs are committed captures.
+//!
+//! To take newer data, first set the pins to the heads of the two repositories.
+//! Then review the entry count and the dropped-model list in the generated
+//! header: a catalogue that shrinks sharply, or drops models it used to
+//! resolve, means that an upstream format changed.
 
 use gpu_catalogue_gen::sources::{CORPUS_COMMIT, PCI_IDS_COMMIT, corpus_url, pci_ids_url};
 

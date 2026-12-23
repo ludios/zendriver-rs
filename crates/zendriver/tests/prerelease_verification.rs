@@ -8,26 +8,6 @@
 //!
 //! Gated behind `integration-tests` because each test launches real Chrome.
 //!
-//! # This file is the windows-latest CI allowlist
-//!
-//! `ci.yml`'s `test-integration` job runs `-E
-//! 'binary_id(zendriver::prerelease_verification)'` on Windows — this binary
-//! and nothing else. It qualifies because every test here is network-free:
-//! `about:blank` and `evaluate`, no fixture server.
-//!
-//! That allowlist was originally justified by a belief that Chrome on the
-//! runner cannot complete a loopback fetch, so only `wiremock`-backed tests
-//! hung. That was wrong: all three tests below then timed out at 360s too,
-//! silently. The real cause was `zendriver-stealth`'s Chrome version probe
-//! blocking forever on `chrome.exe --version` inside `launch()` — see
-//! `fingerprint::probe_chrome_version`. Loopback on the runner remains
-//! **unverified** rather than known-broken.
-//!
-//! **Prefer not to add a `wiremock` / `MockServer` fixture, or any test that
-//! fetches a URL, to this file** while the Windows leg is filtered to it: such
-//! a test belongs in an `integration_phase*` binary, which Windows does not
-//! run. If the leg is ever widened to `kind(test)`, this caveat retires.
-//!
 //! Coverage map:
 //! - `ua_override_persists_across_new_tabs` → cdpdriver/zendriver#107
 //! - `repeated_launch_close_leaves_no_orphan_chrome_processes` → #33, #198
@@ -176,8 +156,8 @@ async fn stealth_ua_major_matches_the_real_chrome_binary() {
 /// Chromes starting or exiting on the machine meanwhile can't fail it.
 ///
 /// 25 cycles is enough to surface a single-process-per-iteration leak
-/// without making CI brutal. Runs on every platform, Windows included — the
-/// platform this bug class actually shipped on.
+/// without making the suite brutal. Windows is the platform this bug class
+/// actually shipped on.
 #[tokio::test]
 #[serial]
 async fn repeated_launch_close_leaves_no_orphan_chrome_processes() {

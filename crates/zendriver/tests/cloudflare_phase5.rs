@@ -1,9 +1,8 @@
-//! Nightly Cloudflare bypass tests against real-internet demos.
+//! Cloudflare bypass tests against real-internet demos.
 //!
 //! Gated behind `cloudflare-tests` feature (which also requires
-//! `cloudflare` + `integration-tests`). Run in CI on cron `0 7 * * *`.
-//! Failures are not blocking (`continue-on-error: true`) — external
-//! demo sites flake and Cloudflare's challenge surface changes.
+//! `cloudflare` + `integration-tests`), and run by hand: external demo sites
+//! flake and Cloudflare's challenge surface changes.
 //!
 //! ## Why a wiremock-served local page
 //!

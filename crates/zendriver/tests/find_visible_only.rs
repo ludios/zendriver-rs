@@ -6,8 +6,8 @@
 //! Chrome (matches `find_predicate_iframe.rs`'s pattern) so the visibility
 //! probe's JS round-trip actually runs.
 //!
-//! Gated behind the `integration-tests` feature; CI exercises these on the
-//! integration job where a real Chrome binary is available.
+//! Gated behind the `integration-tests` feature, because these launch a real
+//! Chrome.
 //!
 //! The bottom three tests (increment 2) cover `visible_only` combined with
 //! `include_frames()` — the cross-frame fan-out paths (`one_across_frames`,

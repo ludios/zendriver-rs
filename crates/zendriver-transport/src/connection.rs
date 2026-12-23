@@ -47,9 +47,9 @@ pub const DEFAULT_OBSERVER_TIMEOUT: Duration = Duration::from_secs(5);
 /// # Why 180s
 ///
 /// This is a **backstop against a wedged browser**, not a latency policy.
-/// Sizing is bounded from both directions:
+/// It has to be longer than two things:
 ///
-/// - **Floor — must not break legitimately slow work.** A single CDP
+/// - **Legitimately slow work.** A single CDP
 ///   round-trip against a local socket is sub-millisecond warm. The slow
 ///   cases are `Page.navigate` to a tarpit origin and a heavy
 ///   `Runtime.evaluate` with `awaitPromise`; both are far under 3 minutes in
@@ -60,16 +60,10 @@ pub const DEFAULT_OBSERVER_TIMEOUT: Duration = Duration::from_secs(5);
 ///   than the hang: a false timeout is a silent behavior change in every
 ///   consumer, while the hang at least only bites a wedged browser. The budget
 ///   also covers time spent waiting for room in the actor's command channel,
-///   which does not move this floor: that queue is `CMD_CHANNEL_CAPACITY` deep
+///   which does not change that: that queue is `CMD_CHANNEL_CAPACITY` deep
 ///   and drains at socket speed, so any queue-wait long enough to matter
 ///   against 3 minutes means the actor is already wedged on the call ahead.
-/// - **Ceiling — must stay well under `.config/nextest.toml`'s
-///   `terminate-after = 6` (6 x 60s).** A default at or above that is
-///   unreachable in CI: nextest hard-kills the test first, and we learn
-///   nothing. At 180s the call errors with ~3 minutes left for the test to
-///   unwind and report — the whole point being that a stuck call produces a
-///   *diagnosable* error rather than a stall.
-/// - **Must not preempt tighter, more specific guards.** `HANDSHAKE_TIMEOUT`
+/// - **The tighter, more specific guards.** `HANDSHAKE_TIMEOUT`
 ///   (30s) in the `zendriver` crate wraps the launch handshake's CDP calls,
 ///   and `BROWSER_CLOSE_TIMEOUT` (3s) wraps the quit. Both are far tighter,
 ///   so both still fire first and report their own typed errors; this default
@@ -1801,26 +1795,6 @@ mod tests {
         );
 
         conn.shutdown();
-    }
-
-    /// The default must stay comfortably under `.config/nextest.toml`'s
-    /// `terminate-after = 6` (6 x 60s). A default above that ceiling would be
-    /// unreachable in CI: nextest would kill the test before the call could
-    /// report a diagnosable error, which is the entire point of having one.
-    #[test]
-    fn default_call_timeout_is_under_the_nextest_terminate_after_ceiling() {
-        const NEXTEST_TERMINATE_AFTER: Duration = Duration::from_secs(6 * 60);
-        assert!(
-            DEFAULT_CALL_TIMEOUT < NEXTEST_TERMINATE_AFTER,
-            "DEFAULT_CALL_TIMEOUT ({DEFAULT_CALL_TIMEOUT:?}) must be under nextest's \
-             {NEXTEST_TERMINATE_AFTER:?} hard kill or it can never surface as an error"
-        );
-        // And it must leave real room to unwind and report, not squeak under.
-        assert!(
-            DEFAULT_CALL_TIMEOUT <= NEXTEST_TERMINATE_AFTER / 2,
-            "DEFAULT_CALL_TIMEOUT must leave at least half the nextest budget \
-             for the test to report the failure"
-        );
     }
 
     /// `HANDSHAKE_TIMEOUT` (30s, in the `zendriver` crate) wraps the launch

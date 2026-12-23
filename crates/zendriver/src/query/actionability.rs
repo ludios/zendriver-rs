@@ -23,14 +23,13 @@
 //! not execute it, and a mutation that rewrites a clause into something
 //! equally well-formed but wrong passes them.
 //!
-//! The live-Chrome tests reach part of that. `tests/visibility.rs` runs per
-//! PR and executes `check_visible` for both kinds of caller: the opacity
+//! The live-Chrome tests reach part of that. `tests/visibility.rs`
+//! executes `check_visible` for both kinds of caller: the opacity
 //! walk (through a slot and a shadow host), `content-visibility: auto`, and
 //! the gate's viewport clause. `tests/element_world_regressions.rs` covers
 //! the viewport clause in quirks mode and under a page-shrunk `innerHeight`.
 //! `tests/find_visible_only.rs` covers `visible_only` with frames, but its
-//! tests are `#[ignore]`d, so they run only in the scheduled
-//! `nightly-ignored-tests` lane, which carries `continue-on-error: true`.
+//! tests are `#[ignore]`d, so a plain `cargo test` skips them.
 //!
 //! `tests/actionability.rs` runs `check_enabled` on each case that its doc
 //! lists, and checks that a click waits for its control to be enabled.

@@ -5,10 +5,10 @@
 //! (interception / expect_* / cloudflare detection), and asserts on
 //! observable behavior via CDP, wiremock counters, or page-side JS state.
 //!
-//! Gated behind the `integration-tests` feature so CI can skip on
-//! Chrome-less runners. The `fetcher` happy-path is *not* covered here —
-//! downloading a full CfT zip is too heavy for PR CI; that lives behind
-//! the separate `fetcher-network-tests` feature.
+//! Gated behind the `integration-tests` feature, because these launch a real
+//! Chrome. The `fetcher` happy-path is *not* covered here — downloading a
+//! full CfT zip is too heavy for every run; that lives behind the separate
+//! `fetcher-network-tests` feature.
 
 #![cfg(feature = "integration-tests")]
 #![allow(clippy::panic, clippy::unwrap_used)]
@@ -221,11 +221,10 @@ async fn expect_response_returns_matched() {
 // (Verified after the fix: a plain script-driven `alert()` resolves fine
 // too, headless included — the MCP `end_to_end_dialog_accept` test drives
 // exactly that. The gesture trigger here is just a stronger, more realistic
-// end-to-end.) `#[ignore]` now only because it needs real Chrome — runs in
-// the `nightly-ignored-tests` lane.
+// end-to-end.) `#[ignore]` now only because it needs real Chrome.
 #[tokio::test]
 #[serial]
-#[ignore = "real-Chrome; runs in the nightly-ignored-tests lane"]
+#[ignore = "launches real Chrome"]
 async fn expect_dialog_resolves_on_alert() {
     let mock = MockServer::start().await;
     Mock::given(method("GET"))
@@ -305,14 +304,9 @@ async fn cloudflare_is_challenge_present_returns_false_on_normal_page() {
     browser.close().await.unwrap();
 }
 
-// Bucketed into the nightly-only `#[ignore]` lane (per the recently-added
-// `nightly-ignored-tests` job) rather than the per-PR gate: this exercises a
-// brand-new CDP flow (`Page.setInterceptFileChooserDialog`) rather than a
-// known Chrome limitation like `expect_dialog_resolves_on_alert` above.
-// Verified locally against real headless Chrome before landing.
 #[tokio::test]
 #[serial]
-#[ignore = "new Page.setInterceptFileChooserDialog flow; nightly-only per project convention"]
+#[ignore = "launches real Chrome"]
 async fn expect_file_chooser_intercepts_button_triggered_hidden_input() {
     // The button's onclick indirects through a hidden <input type=file> —
     // the case `Element::upload_files` can't reach (it only knows how to
@@ -378,10 +372,9 @@ async fn expect_file_chooser_intercepts_button_triggered_hidden_input() {
     browser.close().await.unwrap();
 }
 
-// Same nightly-only rationale as the button test above.
 #[tokio::test]
 #[serial]
-#[ignore = "new Page.setInterceptFileChooserDialog flow; nightly-only per project convention"]
+#[ignore = "launches real Chrome"]
 async fn expect_file_chooser_also_answers_a_directly_clicked_input() {
     // Confirms the same intercept path works when the file input is clicked
     // directly (not just via a button/label indirection) — the same CDP

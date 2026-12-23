@@ -5,8 +5,8 @@
 //! cookies, storage, frames, nav history, network idle, traversal refresh),
 //! and asserts on observable behavior via CDP or DOM state.
 //!
-//! Gated behind the `integration-tests` feature so CI can skip on
-//! Chrome-less runners; CI exercises these on the integration job.
+//! Gated behind the `integration-tests` feature, because these launch a real
+//! Chrome.
 
 #![cfg(feature = "integration-tests")]
 #![allow(clippy::panic, clippy::unwrap_used)]

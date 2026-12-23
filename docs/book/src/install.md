@@ -90,16 +90,15 @@ policy.
 
 ## Platform support
 
-"Tested in CI" below means a CI job actually runs the test suite on that
-platform — not that a binary merely compiles for it.
+Only Linux on x86_64 is tested: the whole suite runs there, real-Chrome tests
+included. The code also supports the platforms below, but nothing builds or
+tests them regularly.
 
-| Platform         | Supported | Notes                                                                                                                                        |
-|------------------|-----------|----------------------------------------------------------------------------------------------------------------------------------------------|
-| Linux (x86_64)   | yes       | Fully tested in CI on `ubuntu-latest`: fmt, clippy, unit, doc and real-Chrome integration tests. Recommended for headless scraping.           |
-| Linux (aarch64)  | yes       | Release binary is cross-built in CI; no tests run on this target.                                                                             |
-| macOS (x86_64)   | yes       | Release binary is built in CI; no tests run on this target. Tested locally by maintainers.                                                    |
-| macOS (Apple Si) | yes       | Release binary is built in CI; no tests run on this target. Tested locally by maintainers.                                                    |
-| Windows          | yes       | Real-Chrome integration tests run in CI on `windows-latest`; fmt/clippy/unit/doc jobs are Linux-only. Path semantics differ slightly.         |
+| Platform                         | Notes                           |
+|----------------------------------|---------------------------------|
+| Linux (aarch64)                  |                                 |
+| macOS (x86_64 and Apple Silicon) |                                 |
+| Windows                          | Path semantics differ slightly. |
 
 Chrome (or Chromium / Edge / any Chromium-derived browser) must be on
 `$PATH`, or you must pass an explicit `chrome_path` to the builder, or

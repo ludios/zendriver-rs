@@ -49,7 +49,6 @@ Async-first browser automation via the Chrome DevTools Protocol, with a coherent
 [![MCP](https://img.shields.io/badge/MCP-server-blue)](https://turtiesocks.github.io/zendriver-rs/mcp.html)
 [![MSRV 1.95](https://img.shields.io/badge/rustc-1.95+-lightgray.svg)](https://blog.rust-lang.org/2026/04/16/Rust-1.95.0/)
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%2FApache--2.0-blue.svg)](#license)
-[![CI](https://github.com/TurtIeSocks/zendriver-rs/actions/workflows/ci.yml/badge.svg)](https://github.com/TurtIeSocks/zendriver-rs/actions/workflows/ci.yml)
 
 A Rust port of [zendriver](https://github.com/cdpdriver/zendriver). Drives Chrome via raw CDP — no WebDriver, no JS shim — with anti-detection patches baked in by default.
 

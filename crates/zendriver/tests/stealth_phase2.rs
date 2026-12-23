@@ -1,7 +1,7 @@
-//! Nightly stealth tests against real-internet sites.
+//! Stealth tests against real-internet sites.
 //!
 //! Gated behind `stealth-tests` feature (which also requires `integration-tests`).
-//! Run in CI on cron `0 6 * * *`. Failures are not blocking (`continue-on-error: true`).
+//! Run by hand, because the sites can change or be down.
 
 #![cfg(feature = "stealth-tests")]
 

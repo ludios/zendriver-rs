@@ -8,7 +8,7 @@
 //! listed one that holds (fixed, so delete its row).
 //!
 //! Linux only, like `stealth_probe.rs`: which patches apply depends on the
-//! host OS, and CI runs these on Linux.
+//! host OS.
 
 #![cfg(all(feature = "integration-tests", target_os = "linux"))]
 #![allow(clippy::panic)]

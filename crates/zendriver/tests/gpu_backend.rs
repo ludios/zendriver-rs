@@ -69,9 +69,9 @@ async fn swiftshader_tier_matches_recorded_baseline() {
     tab.wait_for_load().await.expect("load");
     let raw: String = tab.evaluate(CAPS_JS).await.expect("evaluate");
     // Recorded so a drift failure's message names the Chrome build that
-    // produced it — this canary also runs on a linux nightly CI lane, not
-    // just the darwin host the baseline below was measured on, so triage
-    // needs to know which Chrome was actually observed.
+    // produced it — this canary doesn't only run on the darwin host that the
+    // baseline below was measured on, so triage needs to know which Chrome
+    // was actually observed.
     let chrome_version = browser.version().await.unwrap_or_default();
     browser.close().await.ok();
 

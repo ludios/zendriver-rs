@@ -33,9 +33,8 @@ fetcher       = ["zendriver/fetcher"]
 fingerprints      = ["dep:zendriver-fingerprints"]
 geo               = ["zendriver/geo", "zendriver-stealth/geo", "dep:zendriver-stealth"]
 integration-tests = []
-# Gate the public-api coverage check so it ONLY runs in the dedicated nightly
-# CI job. `cargo test -p zendriver-mcp` (default, stable) must NOT compile or
-# run this test.
+# Gate the public-api coverage check, which needs a pinned nightly and
+# cargo-public-api: `cargo test -p zendriver-mcp` must NOT compile or run it.
 public-api-check  = []
 
 [dependencies]

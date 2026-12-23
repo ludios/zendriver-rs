@@ -4,31 +4,50 @@ For guidance on how to program and make commits, @AGENTS.md takes precedence ove
 
 ## Before every push (REQUIRED)
 
-CI fails the PR on formatting or lint regressions, so run these locally and fix
-**before** pushing — never push and rely on CI to catch them:
+There is no CI, so nothing else checks the formatting, the lints or the tests.
+Run these and fix what they find **before** pushing:
 
 ```bash
 cargo fmt --all
 cargo clippy --workspace --all-targets --locked --fix --allow-dirty --allow-staged
 ```
 
-Then confirm both gates pass exactly as CI runs them:
+Then confirm that both gates pass:
 
 ```bash
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 ```
 
-- `cargo fmt --all` first — the most common CI failure is unformatted code.
 - `clippy --fix` auto-applies machine-applicable lints; review the diff, then
-  hand-fix anything `--fix` couldn't (clippy CI uses `-D warnings`, so any
-  remaining warning is a hard failure).
-- Re-stage / amend after the fixes so the pushed commit is already clean.
+  hand-fix anything `--fix` couldn't.
 
-CI clippy runs on **default features**; if you touched feature-gated code
+These build **default features** only. If you touched feature-gated code
 (`interception` / `expect` / `monitor` / `cloudflare` / `imperva` / `datadome` /
-`fetcher` / `geo` / `tracker-blocking` / `fingerprints`), also run
-`cargo clippy -p zendriver-mcp --all-features --all-targets -- -D warnings`.
+`fetcher` / `geo` / `tracker-blocking` / `fingerprints`), also run:
+
+```bash
+cargo clippy -p zendriver-mcp --all-features --all-targets -- -D warnings
+cargo test -p zendriver --features geo --lib --locked
+```
+
+For the `zendriver-fetch` CLI (the fetcher's `cli` feature):
+
+```bash
+cargo clippy -p zendriver-fetcher --all-targets --features cli --locked -- -D warnings
+cargo test -p zendriver-fetcher --bins --features cli --locked
+```
+
+`cargo test` skips the `#[ignore]`d tests. Most of them launch Chrome, and a few
+need the internet. If you touched what they cover, run them too:
+
+```bash
+cargo test --workspace --features integration-tests --locked --no-fail-fast -- --ignored --skip known_bug_
+```
+
+Two of them fail for known reasons (2026-12-23):
+`swiftshader_tier_matches_recorded_baseline` (see TODO.md) and
+`a_held_handle_stops_tracking_after_the_rename_swap` (see its `#[ignore]`).
 
 ## Schema snapshots (zendriver-mcp)
 
@@ -65,10 +84,9 @@ For each new or changed public item in a PR (a `BrowserBuilder` option, a
   `pub(crate)` items, or purely-Rust ergonomics with no agent-facing value.
 
 Treat a public API with no MCP tool and no ledger entry as a coverage gap to
-close. The `mcp-coverage` CI job (`.github/workflows/mcp-coverage.yml`) enforces
-this: `tests/public_api.rs` diffs the current `zendriver` public API against
-`public-api-baseline.txt` and fails if any new item is missing from the ledger.
-Run it locally (needs `cargo-public-api` v0.52.0, and the nightly that the test
+close. `tests/public_api.rs` enforces this: it diffs the current `zendriver`
+public API against `public-api-baseline.txt` and fails if any new item is missing
+from the ledger. Run it yourself (needs `cargo-public-api` v0.52.0, and the nightly that the test
 names in `TOOLCHAIN`):
 
 ```bash

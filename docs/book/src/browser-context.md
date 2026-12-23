@@ -147,7 +147,7 @@ let preset = ctx.new_tab_at("https://example.com").await?;
 
 Both methods thread `ctx.id()` into `Target.createTarget` so the new
 target is bound to this context. Cross-context tabs cannot share
-cookies; the test suite exercises this on every CI run.
+cookies; the test suite checks this.
 
 ## Drop semantics
 

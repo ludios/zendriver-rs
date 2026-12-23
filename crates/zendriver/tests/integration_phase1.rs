@@ -1,7 +1,7 @@
 //! Phase 1 end-to-end test: real Chrome against a wiremock HTTP fixture.
 //!
-//! Gated behind the `integration-tests` feature so CI can skip it on
-//! Chrome-less runners.
+//! Gated behind the `integration-tests` feature, because it launches a real
+//! Chrome.
 
 #![cfg(feature = "integration-tests")]
 
