@@ -107,6 +107,9 @@ pub struct Selector {
     pub nth: Option<usize>,
     #[serde(default = "default_visible_only")]
     pub visible_only: bool,
+    /// How many milliseconds to look for the element. A tool that acts on it
+    /// then waits up to 5 s more until it can be used: visible, enabled, not
+    /// moving, not covered. Default: 5000.
     #[serde(default = "default_timeout_ms")]
     pub timeout_ms: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]

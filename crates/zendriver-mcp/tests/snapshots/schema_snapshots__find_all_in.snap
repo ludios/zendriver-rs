@@ -63,6 +63,7 @@ properties:
       - string
       - "null"
   timeout_ms:
+    description: "How many milliseconds to look for the element. A tool that acts on it\nthen waits up to 5 s more until it can be used: visible, enabled, not\nmoving, not covered. Default: 5000."
     type: integer
     format: uint64
     default: 5000
