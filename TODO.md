@@ -142,7 +142,7 @@ Also for this round:
 - [ ] **`get_all_urls(true)` fails on SVG `href`.** *(TAB #4)* Test `chrome` with the SVG sprite fixture.
 - [ ] **Cookies, left open:**
   - `for_url` without the public suffix list: a cookie partitioned under a public suffix with a dot (a page at `github.io` itself) is returned for that suffix's subdomains. `psl` is in the tree (via `zendriver-datadome`) but not in the default build.
-  - From review: `only_isolated_tab_jars_name_their_context` reads the jar's `Debug`; `tab_cookies_write_into_the_tabs_context` can't tell the tab's connection from the browser's.
+  - From review: `only_isolated_tab_jars_name_their_context` reads the jar's `Debug`.
 
 ### Browser lifecycle
 - [ ] **`connect()` builds the fingerprint from an empty executable path.** *(BR #4)* Test `chrome`. (BR #3, that it patched pre-existing tabs contrary to its docs: its docs now say that it sets them up as tabs, which it does since 5409b2a92.)

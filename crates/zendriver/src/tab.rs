@@ -4339,30 +4339,27 @@ mod tests {
         use crate::cookies::Cookie;
 
         let (mut mock, conn) = MockConnection::pair();
-        let inner = crate::browser::test_only_inner_from_conn(conn.clone());
-        for browser in [Arc::downgrade(&inner), std::sync::Weak::new()] {
-            let session = SessionHandle::new(conn.clone(), "S2");
-            let tab = Tab::new_for_test_in(session, browser, "T2", Some("CTX1"));
-            let jar = tab.cookies();
-            let fut = tokio::spawn(async move {
-                jar.set(Cookie {
-                    name: "sid".into(),
-                    value: "abc".into(),
-                    domain: ".example.com".into(),
-                    path: "/".into(),
-                    ..Default::default()
-                })
-                .await
-            });
+        let session = SessionHandle::new(conn.clone(), "S2");
+        let tab = Tab::new_for_test_in(session, std::sync::Weak::new(), "T2", Some("CTX1"));
+        let jar = tab.cookies();
+        let fut = tokio::spawn(async move {
+            jar.set(Cookie {
+                name: "sid".into(),
+                value: "abc".into(),
+                domain: ".example.com".into(),
+                path: "/".into(),
+                ..Default::default()
+            })
+            .await
+        });
 
-            let id = mock.expect_cmd("Storage.setCookies").await;
-            let sent = mock.last_sent();
-            assert_eq!(sent["params"]["cookies"][0]["name"], "sid");
-            assert_eq!(sent["params"]["browserContextId"], "CTX1", "{sent}");
-            assert!(sent.get("sessionId").is_none(), "{sent}");
-            mock.reply(id, json!({})).await;
-            fut.await.unwrap().unwrap();
-        }
+        let id = mock.expect_cmd("Storage.setCookies").await;
+        let sent = mock.last_sent();
+        assert_eq!(sent["params"]["cookies"][0]["name"], "sid");
+        assert_eq!(sent["params"]["browserContextId"], "CTX1", "{sent}");
+        assert!(sent.get("sessionId").is_none(), "{sent}");
+        mock.reply(id, json!({})).await;
+        fut.await.unwrap().unwrap();
         conn.shutdown();
     }
 
