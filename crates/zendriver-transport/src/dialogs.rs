@@ -15,10 +15,10 @@
 //! for the claimant to answer it.
 //!
 //! Chrome reports a dialog of any frame on the page target's session, and
-//! only if the session enabled the `Page` domain before the dialog opened. A
-//! frame that has a session of its own is in another process, which answers
-//! during the dialog; so only the commands of the page's session are
-//! affected.
+//! only if the session enabled the `Page` domain before the dialog opened. So
+//! the dialog of a cross-site iframe, which has a process and a session of its
+//! own, fails the commands of the page's session too, although the page's
+//! process would answer them; and a command on the iframe's session waits.
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -78,6 +78,8 @@ impl std::fmt::Display for DialogType {
 /// What Chrome says about a dialog when it opens.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DialogInfo {
+    /// Which of its session's dialogs it is, counting from 1.
+    number: u64,
     /// The dialog's kind.
     pub dialog_type: DialogType,
     /// The text that the page passed; empty for a `beforeunload`.
@@ -91,10 +93,12 @@ pub struct DialogInfo {
 }
 
 impl DialogInfo {
-    /// Read the `params` of a `Page.javascriptDialogOpening`.
-    pub fn from_event(params: &Value) -> Self {
+    /// Read the `params` of the `Page.javascriptDialogOpening` of the dialog
+    /// number `number` of its session.
+    fn from_event(params: &Value, number: u64) -> Self {
         let text = |name: &str| params[name].as_str().unwrap_or_default().to_owned();
         Self {
+            number,
             dialog_type: DialogType::from_cdp(&text("type")),
             message: text("message"),
             default_prompt: Some(text("defaultPrompt")).filter(|text| !text.is_empty()),
@@ -126,21 +130,27 @@ pub(crate) enum Needs {
     /// A mouse, key or touch event: Chrome acknowledges most of them at once
     /// but doesn't deliver them.
     Input,
-    /// Such an event that ends a press. The page has got the press, and a
-    /// dialog that the press opened takes the release from the page, also
-    /// when a person holds the mouse.
-    Release,
+    /// The caller can do without the reply, but Chrome needs the command. The
+    /// end of a press is one: the page has got the press, and a dialog that
+    /// the press opened takes the end of it from the page, also when a person
+    /// holds the mouse; but without the end of a touch, Chrome would ignore
+    /// the next one. `Page.enable` is another: it has taken effect before, or
+    /// the dialog wouldn't be known. So is the switch for the interception of
+    /// file choosers, because the page can't open one meanwhile.
+    Sent,
     /// Chrome doesn't answer it until the dialog is closed.
     Page,
 }
 
 impl Needs {
-    /// How the command `method` with `params` fares.
+    /// How the command `method` with `params` fares. One that nobody has tried,
+    /// because zendriver doesn't send it, mostly counts as [`Self::Page`].
     pub(crate) fn of(method: &str, params: &Value) -> Self {
         let domain = method.split('.').next().unwrap_or_default();
         match (domain, method) {
+            (_, "Page.enable" | "Page.setInterceptFileChooserDialog") => Self::Sent,
             ("Input", _) => match params["type"].as_str() {
-                Some("mouseReleased" | "keyUp" | "touchEnd" | "touchCancel") => Self::Release,
+                Some("mouseReleased" | "keyUp" | "touchEnd" | "touchCancel") => Self::Sent,
                 _ => Self::Input,
             },
             ("Browser" | "Fetch" | "IO" | "Storage" | "SystemInfo", _) => Self::Browser,
@@ -171,6 +181,8 @@ struct SessionDialogs {
     opened: u64,
     /// The latest dialog, while it is open.
     open: Option<Arc<DialogInfo>>,
+    /// Whether an answer to that dialog is on its way ([`Answer`]).
+    answered: bool,
     /// For each claim, the number of the dialog that the claimant answers.
     claims: Vec<u64>,
     /// Whether the connection accepts an unclaimed `beforeunload`.
@@ -190,10 +202,11 @@ impl Dialogs {
         self.by_session.get(session)?.open.as_ref()
     }
 
-    /// The dialog that is open in `session`, if nobody has claimed it.
+    /// The dialog that is open in `session`, if nobody has claimed it or is
+    /// answering it.
     pub(crate) fn unclaimed(&self, session: &Option<String>) -> Option<&Arc<DialogInfo>> {
         let dialogs = self.by_session.get(session)?;
-        let claimed = dialogs.claims.contains(&dialogs.opened);
+        let claimed = dialogs.answered || dialogs.claims.contains(&dialogs.opened);
         dialogs.open.as_ref().filter(|_| !claimed)
     }
 
@@ -207,27 +220,35 @@ impl Dialogs {
 
     /// Take in `event`, a `Page.javascriptDialogOpening` or `-Closed`.
     ///
-    /// Returns whether the caller has to accept the dialog: a `beforeunload`
-    /// that nobody has claimed, in a session that wants it
-    /// ([`Self::accept_beforeunload`]). It then counts as claimed.
-    pub(crate) fn apply(&mut self, event: &RawEvent) -> bool {
+    /// Returns the dialog if the caller has to accept it, with an
+    /// [`Answer`]: a `beforeunload` that nobody has claimed, in a session
+    /// that wants it ([`Self::accept_beforeunload`]).
+    pub(crate) fn apply(&mut self, event: &RawEvent) -> Option<Arc<DialogInfo>> {
         let dialogs = self.by_session.entry(event.session_id.clone()).or_default();
         if event.method != "Page.javascriptDialogOpening" {
             dialogs.open = None;
-            return false;
+            return None;
         }
-        let info = DialogInfo::from_event(&event.params);
         dialogs.opened += 1;
         let number = dialogs.opened;
         dialogs.claims.retain(|claim| *claim >= number);
-        let accept = info.dialog_type == DialogType::Beforeunload
+        let info = Arc::new(DialogInfo::from_event(&event.params, number));
+        dialogs.answered = info.dialog_type == DialogType::Beforeunload
             && dialogs.accept_beforeunload
             && !dialogs.claims.contains(&number);
-        if accept {
-            dialogs.claims.push(number);
-        }
-        dialogs.open = Some(Arc::new(info));
-        accept
+        dialogs.open = Some(info.clone());
+        dialogs.answered.then_some(info)
+    }
+
+    /// The state of `session`, if its dialog number `number` is open.
+    fn session_showing(
+        &mut self,
+        session: &Option<String>,
+        number: u64,
+    ) -> Option<&mut SessionDialogs> {
+        let dialogs = self.by_session.get_mut(session)?;
+        let shown = dialogs.open.as_ref()?.number == number;
+        shown.then_some(dialogs)
     }
 
     /// From now on, have every `beforeunload` of `session` accepted that
@@ -250,62 +271,6 @@ impl Dialogs {
     }
 }
 
-/// Run `exchange`, which sends a command on the session `session` and waits
-/// for Chrome's reply, but don't let one of the `dialogs` hold it up. `needs`
-/// says what the command needs. See [`Connection::call_raw`](crate::connection::Connection::call_raw).
-pub(crate) async fn guard(
-    mut dialogs: watch::Receiver<Dialogs>,
-    session: &Option<String>,
-    needs: Needs,
-    exchange: impl Future<Output = Result<Value, CallError>>,
-) -> Result<Value, CallError> {
-    if needs == Needs::Browser {
-        return exchange.await;
-    }
-    if needs == Needs::Navigation {
-        let question = |dialogs: &Dialogs| {
-            let open = dialogs.unclaimed(session)?;
-            (open.dialog_type == DialogType::Beforeunload).then(|| open.clone())
-        };
-        return tokio::select! {
-            biased;
-            reply = exchange => reply,
-            dialog = until(&mut dialogs, question) => Err(CallError::DialogOpen(dialog)),
-        };
-    }
-    if needs == Needs::Release && dialogs.borrow().open(session).is_some() {
-        return Ok(json!({}));
-    }
-    if needs == Needs::Input {
-        // Chrome would drop the event now, so hold it back while somebody is
-        // about to answer the dialog.
-        until(&mut dialogs, |dialogs| {
-            let open = dialogs.open(session).is_some();
-            let claimed = open && dialogs.unclaimed(session).is_none();
-            (!claimed).then_some(())
-        })
-        .await;
-    }
-    let open = dialogs.borrow().unclaimed(session).cloned();
-    if let Some(dialog) = open {
-        return Err(CallError::DialogOpen(dialog));
-    }
-    if needs != Needs::Page {
-        return tokio::select! {
-            biased;
-            reply = exchange => reply,
-            _ = until(&mut dialogs, |dialogs| dialogs.open(session).cloned()) => Ok(json!({})),
-        };
-    }
-    tokio::select! {
-        biased;
-        reply = exchange => reply,
-        dialog = until(&mut dialogs, |dialogs| dialogs.unclaimed(session).cloned()) => {
-            Err(CallError::DialogOpen(dialog))
-        }
-    }
-}
-
 /// Wait until `find` finds something in `dialogs`, now or after a change, and
 /// return it.
 pub(crate) async fn until<T>(
@@ -325,6 +290,55 @@ pub(crate) async fn until<T>(
     }
 }
 
+/// Run `exchange`, which sends a command on the session `session` and waits
+/// for Chrome's reply, but don't let one of the `dialogs` hold it up. `needs`
+/// says what the command needs. See [`Connection::call_raw`](crate::connection::Connection::call_raw).
+pub(crate) async fn guard(
+    mut dialogs: watch::Receiver<Dialogs>,
+    session: &Option<String>,
+    needs: Needs,
+    exchange: impl Future<Output = Result<Value, CallError>>,
+) -> Result<Value, CallError> {
+    if needs == Needs::Browser {
+        return exchange.await;
+    }
+    if needs == Needs::Input {
+        // Chrome would drop the event now, so hold it back while somebody is
+        // about to answer the dialog.
+        until(&mut dialogs, |dialogs| {
+            let open = dialogs.open(session).is_some();
+            let claimed = open && dialogs.unclaimed(session).is_none();
+            (!claimed).then_some(())
+        })
+        .await;
+    }
+    let blocker = |dialogs: &Dialogs| {
+        let dialog = dialogs.unclaimed(session)?;
+        let blocks = needs != Needs::Navigation || dialog.dialog_type == DialogType::Beforeunload;
+        blocks.then(|| CallError::DialogOpen(dialog.clone()))
+    };
+    if needs != Needs::Sent {
+        let blocked = blocker(&dialogs.borrow());
+        if let Some(error) = blocked {
+            return Err(error);
+        }
+    }
+    if matches!(needs, Needs::Input | Needs::Sent) {
+        let opened = |dialogs: &Dialogs| dialogs.open(session).map(|_| ());
+        return tokio::select! {
+            // The exchange first, so that the command is sent in any case.
+            biased;
+            reply = exchange => reply,
+            () = until(&mut dialogs, opened) => Ok(json!({})),
+        };
+    }
+    tokio::select! {
+        biased;
+        reply = exchange => reply,
+        error = until(&mut dialogs, blocker) => Err(error),
+    }
+}
+
 /// The promise to answer one dialog of a session: commands that need the
 /// page then wait for the answer instead of failing. Dropping the claim takes
 /// the promise back, so drop it only once the dialog is answered, or to leave
@@ -337,6 +351,11 @@ pub struct DialogClaim {
 }
 
 impl DialogClaim {
+    /// The claimed dialog, of whose opening `event` tells.
+    pub fn dialog(&self, event: &RawEvent) -> DialogInfo {
+        DialogInfo::from_event(&event.params, self.number)
+    }
+
     /// Claim the next dialog that opens in `session`. `routes` are those of
     /// the session's connection.
     pub(crate) fn next(session: &SessionHandle, routes: &Routes) -> Self {
@@ -369,12 +388,74 @@ impl Drop for DialogClaim {
     }
 }
 
+/// An answer to one dialog, on its way to Chrome. Meanwhile, nobody else can
+/// answer the dialog, and commands wait for it to close. Dropping this before
+/// Chrome has closed the dialog, because the answer failed or its caller gave
+/// up, leaves the dialog to others again.
+#[derive(Debug)]
+pub(crate) struct Answer {
+    session: SessionHandle,
+    /// The number of the dialog, among those of the session.
+    number: u64,
+}
+
+impl Answer {
+    /// The answer to `dialog` of `session`, which [`Dialogs::apply`] returned.
+    pub(crate) fn to_accepted(session: SessionHandle, dialog: &DialogInfo) -> Self {
+        Self {
+            session,
+            number: dialog.number,
+        }
+    }
+
+    /// Start to answer `dialog` of `session`. `None` if it isn't open any
+    /// more, or is being answered.
+    pub(crate) fn start(session: &SessionHandle, dialog: &DialogInfo) -> Option<Self> {
+        let key = session.session_id().map(str::to_owned);
+        let mut started = false;
+        routes::lock(&session.connection().inner.routes)
+            .dialogs
+            .send_if_modified(|dialogs| {
+                if let Some(shown) = dialogs.session_showing(&key, dialog.number)
+                    && !shown.answered
+                {
+                    shown.answered = true;
+                    started = true;
+                }
+                started
+            });
+        started.then(|| Self::to_accepted(session.clone(), dialog))
+    }
+
+    /// Send the answer, with the `params` of `Page.handleJavaScriptDialog`.
+    /// Chrome reports the dialog as closed before it replies.
+    pub(crate) async fn send(self, params: Value) -> Result<(), CallError> {
+        self.session
+            .call("Page.handleJavaScriptDialog", params)
+            .await?;
+        Ok(())
+    }
+}
+
+impl Drop for Answer {
+    fn drop(&mut self) {
+        let key = self.session.session_id().map(str::to_owned);
+        routes::lock(&self.session.connection().inner.routes)
+            .dialogs
+            .send_if_modified(|dialogs| {
+                let shown = dialogs.session_showing(&key, self.number);
+                shown.map(|shown| shown.answered = false).is_some()
+            });
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::panic, clippy::unwrap_used)]
 mod tests {
     use super::*;
     use crate::connection::Connection;
     use crate::error::TransportError;
+    use crate::session::INVALID_PARAMS;
     use crate::testing::MockConnection;
     use std::time::Duration;
     use tokio::task::JoinHandle;
@@ -404,6 +485,14 @@ mod tests {
         tokio::time::timeout(SOON, call).await.unwrap().unwrap()
     }
 
+    /// Have Chrome send the event `method` on session `S1`, and wait until
+    /// the actor has handled it.
+    async fn send(mock: &MockConnection, conn: &Connection, method: &str, params: Value) {
+        let mut events = Box::pin(conn.subscribe_raw());
+        mock.emit_event_for_session(method, params, "S1").await;
+        futures::StreamExt::next(&mut events).await.unwrap();
+    }
+
     /// Open a dialog of kind `kind` in session `S1`, and wait until the
     /// connection knows of it.
     async fn open(mock: &MockConnection, conn: &Connection, kind: &str) {
@@ -418,14 +507,6 @@ mod tests {
         send(mock, conn, "Page.javascriptDialogClosed", closed).await;
     }
 
-    /// Have Chrome send the event `method` on session `S1`, and wait until
-    /// the actor has handled it.
-    async fn send(mock: &MockConnection, conn: &Connection, method: &str, params: Value) {
-        let mut events = Box::pin(conn.subscribe_raw());
-        mock.emit_event_for_session(method, params, "S1").await;
-        futures::StreamExt::next(&mut events).await.unwrap();
-    }
-
     /// Assert that `reply` is the failure that names the dialog of [`open`].
     #[track_caller]
     fn assert_dialog_open(reply: Reply) {
@@ -437,7 +518,7 @@ mod tests {
 
     #[test]
     fn display_names_the_kind_and_the_message() {
-        let dialog = DialogInfo::from_event(&json!({ "type": "confirm", "message": "Sure?" }));
+        let dialog = DialogInfo::from_event(&json!({ "type": "confirm", "message": "Sure?" }), 1);
         assert_eq!(
             CallError::DialogOpen(Arc::new(dialog)).to_string(),
             r#"a JavaScript confirm dialog is open: "Sure?""#
@@ -459,7 +540,7 @@ mod tests {
 
         assert_dialog_open(outcome(call(&session, "DOM.getDocument")).await);
         assert_dialog_open(outcome(call(&session, "Input.dispatchMouseEvent")).await);
-        // The next command on the socket is this one, not one of those.
+        assert_eq!(mock.try_recv_cmd(), None, "neither was sent");
         let answered = call(&session, "Target.getTargetInfo");
         let id = mock.expect_cmd("Target.getTargetInfo").await;
         mock.reply(id, json!({ "ok": 1 })).await;
@@ -496,26 +577,28 @@ mod tests {
         }
     }
 
-    /// While a dialog is open, claimed or not, the release that ends a press
-    /// succeeds without being sent.
+    /// While a dialog is open, claimed or not, the end of a press is sent
+    /// but doesn't wait for a reply, and neither does `Page.enable`.
     #[tokio::test]
-    async fn a_release_succeeds_while_a_dialog_is_open() {
-        let (mock, conn, session) = start();
-        let release = || async {
+    async fn some_commands_only_have_to_be_sent() {
+        let (mut mock, conn, session) = start();
+        let (claim, _) = session.claim_next_dialog();
+        open(&mock, &conn, "alert").await;
+        let mut claim = Some(claim);
+        for _ in ["claimed", "unclaimed"] {
             for (method, kind) in [
                 ("Input.dispatchMouseEvent", "mouseReleased"),
                 ("Input.dispatchKeyEvent", "keyUp"),
                 ("Input.dispatchTouchEvent", "touchEnd"),
+                ("Page.enable", ""),
             ] {
                 let sent = session.call(method, json!({ "type": kind }));
                 tokio::time::timeout(SOON, sent).await.unwrap().unwrap();
+                let sent = tokio::time::timeout(SOON, mock.expect_cmd(method)).await;
+                assert!(sent.is_ok(), "{method} wasn't sent");
             }
-        };
-        let (claim, _) = session.claim_next_dialog();
-        open(&mock, &conn, "alert").await;
-        release().await;
-        drop(claim);
-        release().await;
+            claim.take();
+        }
         assert!(session.open_dialog().is_some());
         conn.shutdown();
     }
@@ -597,6 +680,67 @@ mod tests {
         conn.shutdown();
     }
 
+    /// If Chrome doesn't take the automatic answer, the `beforeunload` is
+    /// left to whoever else can answer it.
+    #[tokio::test]
+    async fn a_beforeunload_that_cant_be_accepted_is_reported() {
+        let (mut mock, conn, session) = start();
+        session.accept_beforeunload();
+        open(&mock, &conn, "beforeunload").await;
+        let id = mock.expect_cmd("Page.handleJavaScriptDialog").await;
+        let waiting = call(&session, "Runtime.evaluate");
+        mock.expect_cmd("Runtime.evaluate").await;
+        mock.reply_err(id, -32000, "Not now").await;
+        assert_dialog_open(outcome(waiting).await);
+        assert!(session.open_dialog().is_some());
+        conn.shutdown();
+    }
+
+    /// Answer `dialog` of `session` in a task.
+    fn answer(
+        session: &SessionHandle,
+        dialog: &Arc<DialogInfo>,
+    ) -> JoinHandle<Result<(), CallError>> {
+        let session = session.clone();
+        let dialog = dialog.clone();
+        tokio::spawn(async move {
+            session
+                .answer_dialog(&dialog, json!({ "accept": true }))
+                .await
+        })
+    }
+
+    /// Only the first answer to a dialog is sent, and only while that dialog
+    /// is open: another one would answer the dialog that opens next.
+    #[tokio::test]
+    async fn an_answer_goes_to_no_other_dialog() {
+        let (mut mock, conn, session) = start();
+        open(&mock, &conn, "confirm").await;
+        let first = session.open_dialog().unwrap();
+        let answering = answer(&session, &first);
+        let id = mock.expect_cmd("Page.handleJavaScriptDialog").await;
+        assert_eq!(session.open_dialog(), None, "it's being answered");
+        let refused = |reply| matches!(reply, Err(CallError::Rpc(INVALID_PARAMS, ..)));
+        assert!(refused(answer(&session, &first).await.unwrap()));
+
+        close(&mock, &conn).await;
+        open(&mock, &conn, "confirm").await;
+        mock.reply(id, json!({})).await;
+        answering.await.unwrap().unwrap();
+        let second = session.open_dialog().unwrap();
+        assert_ne!(first, second, "same text, but another dialog");
+        assert!(refused(answer(&session, &first).await.unwrap()));
+        assert_eq!(mock.try_recv_cmd(), None, "neither refused answer was sent");
+
+        // A caller that gives up leaves the dialog to others.
+        let abandoned = answer(&session, &second);
+        mock.expect_cmd("Page.handleJavaScriptDialog").await;
+        abandoned.abort();
+        let _ = abandoned.await;
+        assert_eq!(session.open_dialog(), Some(second));
+        conn.shutdown();
+    }
+
     /// A navigation goes on while an `alert` is open, but fails while a
     /// `beforeunload` is open that nobody will answer.
     #[tokio::test]
@@ -619,6 +763,8 @@ mod tests {
         assert!(!navigate.is_finished(), "the claimant may still answer");
         drop(claim);
         assert_dialog_open(outcome(navigate).await);
+        assert_dialog_open(outcome(call(&session, "Page.navigate")).await);
+        assert_eq!(mock.try_recv_cmd(), None, "it wasn't sent");
         conn.shutdown();
     }
 

@@ -147,6 +147,29 @@ async fn a_press_that_opens_a_dialog_succeeds() {
     browser.close().await;
 }
 
+/// The page gets the end of the touch once the dialog is closed. If Chrome
+/// never got it, it would ignore the next tap.
+#[tokio::test]
+async fn a_tap_that_opens_a_dialog_ends_after_the_answer() {
+    let server = FixtureServer::start().await;
+    let (browser, tab) = open(&server, DIALOGS).await;
+    tab.wait_for_load().await.expect("wait_for_load");
+    let button = tab.find().css("#touch").one().await.expect("find");
+    for _ in 0..2 {
+        soon("the tap", button.tap()).await.expect("tap");
+        let dialog = open_dialog(&tab, DialogType::Alert, "Touched");
+        dialog.accept(None).await.expect("accept");
+        let lifted = async {
+            while answer(&tab).await != r#""lifted""# {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        };
+        soon("the end of the touch", lifted).await;
+        eval(&tab, "document.getElementById('answer').textContent = ''").await;
+    }
+    browser.close().await;
+}
+
 #[tokio::test]
 async fn expect_dialog_answers_dialogs_of_scripts_and_clicks() {
     let server = FixtureServer::start().await;
@@ -208,6 +231,78 @@ async fn a_dialog_that_nobody_expects_doesnt_stop_goto_or_reload() {
         .expect("wait_for_load");
     assert!(tab.dialog().is_none());
     assert_eq!(eval(&tab, "location.href").await, plain);
+    browser.close().await;
+}
+
+/// A caller who has got a dialog from `expect_dialog` can leave the page
+/// instead of answering. The dialog can't be answered after that.
+#[tokio::test]
+async fn goto_leaves_a_page_while_its_expected_dialog_is_unanswered() {
+    let server = FixtureServer::start().await;
+    let (browser, tab) = open(&server, DIALOGS).await;
+    tab.wait_for_load().await.expect("wait_for_load");
+    let expected = tab.expect_dialog();
+    click(&tab, "#alert").await;
+    let dialog = soon("expect_dialog", expected).await.expect("dialog");
+    let plain = server.url(SITE_A, "/plain");
+    soon("goto", tab.goto(&plain)).await.expect("goto");
+    soon("wait_for_load", tab.wait_for_load())
+        .await
+        .expect("wait_for_load");
+    assert_eq!(eval(&tab, "location.href").await, plain);
+    let error = dialog.accept(None).await.expect_err("it's closed");
+    assert!(matches!(error, ZendriverError::Cdp { .. }), "{error:?}");
+    browser.close().await;
+}
+
+/// Set a mark in the page of `tab`, and have the page open an `alert` with
+/// `message` after `ms` milliseconds.
+async fn mark_and_alert(tab: &Tab, message: &str, ms: u32) {
+    let script = format!("window.old = true; setTimeout(() => alert('{message}'), {ms}); 0");
+    tab.evaluate_main::<i32>(&script).await.expect("evaluate");
+}
+
+/// While a navigation waits for the server, the old page still runs. A
+/// dialog that it showed before the navigation closes by itself and doesn't
+/// count; one that it opens later does, and the wait can go on after it.
+#[tokio::test]
+async fn waits_go_on_when_the_page_being_left_shows_a_dialog() {
+    let server = FixtureServer::start().await;
+    let (browser, tab) = open(&server, "/slow-load?first_byte_ms=700&delay_ms=0").await;
+    tab.wait_for_load().await.expect("wait_for_load");
+
+    for wait in ["expect_navigation", "wait_for_url"] {
+        mark_and_alert(&tab, "Old", 0).await;
+        let shown = async {
+            while tab.dialog().is_none() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        soon("the dialog", shown).await;
+        let navigation = tab.expect_navigation();
+        soon("reload", tab.reload()).await.expect("reload");
+        let waited = if wait == "expect_navigation" {
+            navigation
+        } else {
+            tab.wait_for_url("/slow-load")
+        };
+        soon(wait, waited).await.expect(wait);
+        assert_eq!(eval(&tab, "'old' in window").await, false, "{wait}");
+        tab.wait_for_load().await.expect("wait_for_load");
+    }
+
+    mark_and_alert(&tab, "Late", 200).await;
+    soon("reload", tab.reload()).await.expect("reload");
+    let error = soon("wait_for_load", tab.wait_for_load())
+        .await
+        .expect_err("the dialog opens before the new page comes");
+    assert_dialog_open(&error, "Late");
+    let dialog = open_dialog(&tab, DialogType::Alert, "Late");
+    dialog.accept(None).await.expect("accept");
+    soon("wait_for_load", tab.wait_for_load())
+        .await
+        .expect("wait_for_load");
+    assert_eq!(eval(&tab, "'old' in window").await, false);
     browser.close().await;
 }
 
@@ -300,6 +395,10 @@ async fn waits_report_a_dialog_that_holds_the_page_up_and_can_be_repeated() {
     let url = server.url(SITE_A, "/dialogs?during_load=1");
     soon("goto", tab.goto(&url)).await.expect("goto");
     let error = soon("wait_for_load", tab.wait_for_load())
+        .await
+        .expect_err("the page can't load");
+    assert_dialog_open(&error, "Loading");
+    let error = soon("wait_for_idle", tab.wait_for_idle())
         .await
         .expect_err("the page can't load");
     assert_dialog_open(&error, "Loading");

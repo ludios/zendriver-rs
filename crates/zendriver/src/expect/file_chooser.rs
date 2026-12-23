@@ -274,7 +274,7 @@ async fn handle_event(
 /// [`FileChooserExpectation`] that resolves once the chooser opens and is
 /// answered with `files`.
 ///
-/// `async` (unlike `dialog::register`/most `expect_*` registration) because
+/// `async` (unlike most `expect_*` registration) because
 /// `Page.setInterceptFileChooserDialog { enabled: true }` must reach Chrome
 /// before the caller's next line (typically a click) — see the module doc.
 /// Subscribes BEFORE dispatching the enable call so a chooser opened in the

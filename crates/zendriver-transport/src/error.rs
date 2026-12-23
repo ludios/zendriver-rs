@@ -104,8 +104,8 @@ pub enum CallError {
     },
 
     /// A JavaScript dialog is open in the command's session, so Chrome
-    /// wouldn't answer the command until somebody answers the dialog
-    /// (`Page.handleJavaScriptDialog`).
+    /// wouldn't carry the command out until somebody answers the dialog
+    /// ([`SessionHandle::answer_dialog`](crate::session::SessionHandle::answer_dialog)).
     ///
     /// The dialog was open already when the command was to be sent, and then
     /// it wasn't sent; or it opened while the command was under way, and then

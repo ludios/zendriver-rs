@@ -253,7 +253,8 @@ async fn hop(params: Params) -> Html<String> {
 
 /// `/dialogs`: a button for each kind of JavaScript dialog. `#answer` shows,
 /// as JSON, what the last `confirm` or `prompt` returned, and `"closed"`
-/// after an `alert`. `#down` opens an `alert` as the mouse button goes down.
+/// after an `alert`. `#down` opens an `alert` as the mouse button goes down,
+/// and `#touch` as a finger does; `"lifted"` shows that the finger went up.
 /// `#guard` makes the page ask before it is left.
 /// `?during_load=1` also opens an `alert` while the page is being parsed.
 async fn dialogs(params: Params) -> Html<String> {
@@ -271,11 +272,15 @@ async fn dialogs(params: Params) -> Html<String> {
 <button id="confirm" onclick="show(confirm('Delete it?'))">Confirm</button>
 <button id="prompt" onclick="show(prompt('Your name?', 'Anonymous'))">Prompt</button>
 <button id="down" onmousedown="alert('Down')" onclick="show('clicked')">Mouse down</button>
+<button id="touch">Touch</button>
 <button id="guard" onclick="window.addEventListener('beforeunload', e => e.preventDefault())">Guard</button>
 <a id="leave" href="/plain">Leave</a>
 <p id="answer"></p>
 <script>
 function show(answer) {{ document.getElementById('answer').textContent = JSON.stringify(answer); }}
+const touch = document.getElementById('touch');
+touch.addEventListener('touchstart', () => alert('Touched'));
+touch.addEventListener('touchend', () => show('lifted'));
 </script>
 {during_load}"#
         ),
@@ -600,7 +605,7 @@ fn canned_routes() -> Router {
 /// | `/form-result?q=V` | Titled `Form result`; shows `V` in `#q` |
 /// | `/redirect/N` | `N` (at least 1) 302s, then `/plain?title=Redirected` |
 /// | `/hop?to=URL` | Titled `Hop`; leaves for `URL` (default `/plain`) right after its `load` event, so it commits and loads before the next page does |
-/// | `/dialogs?during_load=1` | Buttons `#alert`, `#confirm`, `#prompt` that each open that dialog; `#answer` shows the page's result as JSON. `#down` opens an `alert` on `mousedown`; `#guard` makes the page ask before it is left, e.g. by the link `#leave` to `/plain`. `during_load=1` also opens an `alert` while the page is being parsed |
+/// | `/dialogs?during_load=1` | Buttons `#alert`, `#confirm`, `#prompt` that each open that dialog; `#answer` shows the page's result as JSON. `#down` opens an `alert` on `mousedown`, and `#touch` on `touchstart`; `#guard` makes the page ask before it is left, e.g. by the link `#leave` to `/plain`. `during_load=1` also opens an `alert` while the page is being parsed |
 /// | `/iframe-same-origin` | `#child` iframe of `/frame-child` on the same origin |
 /// | `/iframe-cross-site` | `#child` iframe of `/frame-child` on the other test site |
 /// | `/frame-child` | `#child-host` showing its host, and `#child-button` |

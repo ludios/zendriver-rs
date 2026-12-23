@@ -42,7 +42,7 @@ same shape).
 | Wait for response | `await page.waitForResponse("**/api/*")` | `tab.expect_response("/api/").await?` |
 | Wait for request | `await page.waitForRequest("**/auth")` | `tab.expect_request("/auth").await?` |
 | Wait for download | `page.waitForEvent("download")` | `tab.expect_download().await?.await?` |
-| Handle dialog | `page.on("dialog", d => d.accept())` | After the click: `if let Some(d) = tab.dialog() { d.accept(None).await? }`. (Playwright dismisses a dialog that nothing listens for; here it stays open, and calls fail with `DialogOpen`.) |
+| Handle dialog | `page.on("dialog", d => d.accept())` | After the click: `if let Some(d) = tab.dialog() { d.accept(None).await? }`. (Playwright dismisses a dialog that nothing listens for; here it stays open, and calls fail with `DialogOpen`. Both accept a `beforeunload`.) |
 | Intercept / block | `route.abort()` in `page.route` | `let _rules = tab.intercept().block("*/ads/*")?.start(Position::Last).await?;` (dropping the handle removes the rule) |
 | Modify request | `route.continue({headers})` | `let _rules = tab.intercept().modify_request("...", \|req\| {...})?.start(Position::Last).await?;` |
 | Screenshot | `await page.screenshot()` | `tab.screenshot().await?` |

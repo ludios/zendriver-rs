@@ -557,6 +557,8 @@ impl Frame {
     /// # Errors
     ///
     /// Returns [`ZendriverError::Timeout`] on expiry;
+    /// [`ZendriverError::DialogOpen`] when a JavaScript dialog that nobody
+    /// expects holds the page up;
     /// [`ZendriverError::EventStreamIncomplete`] when the wait fell so far
     /// behind the frame's events that they overflowed its queue; and
     /// [`ZendriverError::Navigation`] if the tab is closed, or its

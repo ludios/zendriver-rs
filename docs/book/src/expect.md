@@ -116,8 +116,8 @@ Three things worth noting:
 ## Dialogs
 
 A page that calls `alert()`, `confirm()` or `prompt()` stands still until
-the dialog is answered. Handling one needs no cargo feature. The click that
-opens the dialog returns, and [`Tab::dialog`] then returns the dialog:
+the dialog is answered. (Handling it doesn't take a cargo feature.) The click
+that opens the dialog returns, and [`Tab::dialog`] then returns the dialog:
 
 ```rust,ignore
 tab.find().css("#delete").one().await?.click().await?;
@@ -136,9 +136,10 @@ While a dialog is open that nobody expects, a call that needs the page, such as
 `find`, `click` or `evaluate`, doesn't hang: it fails at once with
 [`ZendriverError::DialogOpen`], which carries the dialog's type and message. So
 does such a call that was already waiting for the page when the dialog opened,
-for example `tab.evaluate_main("confirm('Sure?')")`. Answer the dialog and
-repeat the call, or leave the page: `goto` and `reload` still work, and Chrome
-dismisses the dialog.
+for example `tab.evaluate_main("confirm('Sure?')")`; Chrome then carries it out
+to its end once the dialog is answered. So answer the dialog, and look at the
+page before you repeat a call that changes something. Or leave the page: `goto`
+and `reload` still work, and Chrome dismisses the dialog.
 
 The exception is the `beforeunload` dialog, "Leave site?". If nobody expects
 it, zendriver accepts it, so that the navigation goes on.
@@ -156,7 +157,8 @@ let (sure, ()) =
     tokio::try_join!(tab.evaluate_main::<bool>("confirm('Sure?')"), answer)?;
 ```
 
-Two limits: a dialog also freezes the other tabs that share the page's renderer
+Two limits, both of which can make a call wait for as long as its timeout
+allows: a dialog also freezes the other tabs that share the page's renderer
 process, such as a popup that the page opened, and zendriver doesn't notice
 that a call on such a tab is waiting for a dialog elsewhere. And a dialog that
 was open before zendriver attached to the tab isn't seen.

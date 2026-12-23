@@ -19,6 +19,8 @@ pub use zendriver::DataDomeError
 pub use zendriver::DataDomeSolution
 pub use zendriver::DataDomeSurface
 pub use zendriver::DetectionSnapshot
+pub use zendriver::DialogClaim
+pub use zendriver::DialogInfo
 pub use zendriver::DialogType
 pub use zendriver::Distribution
 pub use zendriver::Fetcher

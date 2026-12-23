@@ -103,7 +103,8 @@ pub enum ZendriverError {
     )]
     ConflictingSelectors,
 
-    /// A JavaScript dialog (`alert`, `confirm`, `prompt`) is open on the
+    /// A JavaScript dialog (`alert`, `confirm`, `prompt`, or a
+    /// `beforeunload` that an expectation left unanswered) is open on the
     /// tab, so the page doesn't answer until somebody answers the dialog.
     /// [`Tab::dialog`](crate::Tab::dialog) returns the dialog, to accept or
     /// dismiss it.

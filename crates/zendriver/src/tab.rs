@@ -26,8 +26,9 @@ use std::time::Duration;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use tracing::{trace, warn};
-use zendriver_transport::{Connection, SessionHandle};
+use zendriver_transport::{Connection, DialogInfo, SessionHandle};
 
+use crate::dialog::unless_dialog;
 use crate::error::{Result, ZendriverError};
 use crate::frame::Frame;
 use crate::input::InputController;
@@ -1052,8 +1053,15 @@ impl Tab {
         // The main frame's id is the target id. Created before the call, so
         // this navigation's events can't be missed.
         let tracker = LoadTracker::before_navigating(&self.inner.session, self.target_id());
-        let res = self.call(method, params).await?;
+        let called = self.call(method, params).await;
         let mut pending = self.inner.pending_load.lock().await;
+        if let Err(ZendriverError::DialogOpen { .. }) = called {
+            // A `beforeunload`: the answer lets the navigation go on, or
+            // stops the load.
+            *pending = Some(tracker);
+            return called;
+        }
+        let res = called?;
         if let Some(err) = res.get("errorText").and_then(|v| v.as_str())
             && !err.is_empty()
         {
@@ -1086,13 +1094,8 @@ impl Tab {
     /// # Ok(()) }
     /// ```
     pub async fn goto(&self, url: impl AsRef<str>) -> Result<()> {
-        // Enable Page domain so we get the main frame's loading events. If
-        // we know of an open dialog, it's on; and the navigation closes the
-        // dialog.
-        match self.call("Page.enable", json!({})).await {
-            Ok(_) | Err(ZendriverError::DialogOpen { .. }) => {}
-            Err(e) => return Err(e),
-        }
+        // Enable Page domain so we get the main frame's loading events.
+        self.call("Page.enable", json!({})).await?;
         let res = self
             .navigate_main_frame("Page.navigate", json!({ "url": url.as_ref() }))
             .await?;
@@ -1163,11 +1166,25 @@ impl Tab {
     /// ```
     pub async fn wait_for_load(&self) -> Result<()> {
         let pending = self.inner.pending_load.lock().await.take();
-        let tracker = match pending {
+        let mut tracker = match pending {
             Some(tracker) => tracker,
             None => LoadTracker::current(&self.inner.session, self.target_id()),
         };
-        tracker.wait(DEFAULT_LOAD_TIMEOUT).await
+        let waited = tracker.wait(DEFAULT_LOAD_TIMEOUT).await;
+        if let Err(ZendriverError::DialogOpen { .. }) = waited {
+            // For the call after the answer, unless another navigation has
+            // started meanwhile.
+            let mut pending = self.inner.pending_load.lock().await;
+            pending.get_or_insert(tracker);
+        }
+        waited
+    }
+
+    /// The dialog that the navigation which the tab started last is about to
+    /// close, if one was open and nobody has waited for the load yet.
+    fn dialog_being_left(&self) -> Option<Arc<DialogInfo>> {
+        let pending = self.inner.pending_load.try_lock().ok()?;
+        pending.as_ref()?.old_dialog().cloned()
     }
 
     /// The JavaScript dialog that is open on this tab, if there is one.
@@ -1177,7 +1194,8 @@ impl Tab {
     /// [`ZendriverError::DialogOpen`]. Accept or dismiss the dialog to go on.
     /// (Or leave the page: [`Tab::goto`] and [`Tab::reload`] work, and Chrome
     /// dismisses the dialog.) A `beforeunload` dialog doesn't stay open: it
-    /// is accepted, so that the navigation goes on.
+    /// is accepted, so that the navigation goes on; also when a person who
+    /// uses the same Chrome is leaving the page.
     ///
     /// `None` also for a dialog that `Tab::expect_dialog` (`expect` feature)
     /// is waiting for or has handed out, which is the one to answer it.
@@ -1200,7 +1218,7 @@ impl Tab {
     pub fn dialog(&self) -> Option<crate::Dialog> {
         let session = self.session();
         let info = session.open_dialog()?;
-        Some(crate::Dialog::new(&info, session, None))
+        Some(crate::Dialog::new(info, session, None))
     }
 
     /// Arm a wait for the next navigation of the main frame, before the
@@ -1262,6 +1280,8 @@ impl Tab {
             &self.inner.session,
             self.target_id(),
             Target::NextNavigation,
+            // If one is open, only a navigation that closes it can follow.
+            self.inner.session.open_dialog(),
         )
     }
 
@@ -1320,7 +1340,8 @@ impl Tab {
     /// ```
     pub fn wait_for_url(&self, pattern: impl Into<UrlMatcher>) -> NavigationExpectation {
         let target = Target::Url(pattern.into());
-        NavigationExpectation::new(&self.inner.session, self.target_id(), target)
+        let old_dialog = self.dialog_being_left();
+        NavigationExpectation::new(&self.inner.session, self.target_id(), target, old_dialog)
     }
 
     /// Block until the document reaches at least the `until` load milestone.
@@ -1338,8 +1359,10 @@ impl Tab {
     /// # Errors
     ///
     /// Returns [`ZendriverError::Timeout`] if the requested state is not
-    /// reached within 30s; propagates [`ZendriverError::JsException`] if the
-    /// `document.readyState` read raises.
+    /// reached within 30s, and [`ZendriverError::DialogOpen`] when a JavaScript
+    /// dialog that nobody expects holds the page up; propagates
+    /// [`ZendriverError::JsException`] if the `document.readyState` read
+    /// raises.
     ///
     /// # Examples
     ///
@@ -2066,7 +2089,8 @@ impl Tab {
     /// # Errors
     ///
     /// Returns [`ZendriverError::Timeout`] (carrying [`IdleOptions::timeout`])
-    /// once the outer deadline elapses. Returns
+    /// once the outer deadline elapses, and [`ZendriverError::DialogOpen`] when
+    /// a JavaScript dialog that nobody expects holds the page up. Returns
     /// [`ZendriverError::EventStreamIncomplete`] under
     /// [`IdleLossPolicy::Strict`] if a delivery gap, or the event stream's
     /// end, is observed before the network settles — at once, if the tab's
@@ -2090,6 +2114,13 @@ impl Tab {
     /// # Ok(()) }
     /// ```
     pub async fn wait_for_idle_opts(&self, opts: IdleOptions) -> Result<()> {
+        let old_dialog = self.dialog_being_left();
+        let idle = self.idle(opts);
+        unless_dialog(&self.inner.session, old_dialog.as_ref(), idle).await
+    }
+
+    /// [`Self::wait_for_idle_opts`], but go on waiting while a dialog is open.
+    async fn idle(&self, opts: IdleOptions) -> Result<()> {
         let IdleOptions {
             timeout,
             quiet_window,
@@ -2606,9 +2637,13 @@ pointer-events:none;opacity:0.85;'; \
                     json!({ "frameId": frame_id, "url": url, "query": query }),
                 )
                 .await;
-            // Skip resources Chrome can't search (stale body, unsupported
-            // type) rather than aborting the whole sweep.
-            let Ok(res) = res else { continue };
+            let res = match res {
+                Ok(res) => res,
+                Err(e @ ZendriverError::DialogOpen { .. }) => return Err(e),
+                // Skip resources Chrome can't search (stale body, unsupported
+                // type) rather than aborting the whole sweep.
+                Err(_) => continue,
+            };
             let has_match = res
                 .get("result")
                 .and_then(Value::as_array)

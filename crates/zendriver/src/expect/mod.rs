@@ -32,8 +32,8 @@ use zendriver_transport::SessionHandle;
 use crate::error::{Result, ZendriverError};
 
 /// Subscribe to `method`-shaped events scoped to `session`, decoded via
-/// `T`'s [`serde::de::DeserializeOwned`] impl. Backs every `expect_*`
-/// subscriber task, on [`SessionHandle::events`], which delivers the
+/// `T`'s [`serde::de::DeserializeOwned`] impl. Backs the `expect_*`
+/// subscriber tasks, on [`SessionHandle::events`], which delivers the
 /// session's `method` events in order and without gaps until it ends.
 ///
 /// Yields `Ok(T)` for every successfully-decoded `method` event on this

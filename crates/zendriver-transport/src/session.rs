@@ -13,9 +13,13 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 use crate::connection::Connection;
-use crate::dialogs::{self, DialogClaim, DialogInfo};
+use crate::dialogs::{self, Answer, DialogClaim, DialogInfo};
 use crate::error::CallError;
 use crate::routes::{self, SessionEvents};
+
+/// The JSON-RPC code with which Chrome, too, refuses to answer a dialog that
+/// isn't open.
+pub(crate) const INVALID_PARAMS: i32 = -32602;
 
 /// Cheap-to-clone handle binding a [`Connection`] to a specific CDP session.
 ///
@@ -130,7 +134,8 @@ impl SessionHandle {
     }
 
     /// Wait until [`Self::open_dialog`] returns a dialog other than `known`,
-    /// one that it returned before, and return it.
+    /// one that it returned before, and return it. If the session ends, this
+    /// waits forever, so run it beside something that ends then.
     pub async fn wait_for_dialog(&self, known: Option<&Arc<DialogInfo>>) -> Arc<DialogInfo> {
         let mut dialogs = routes::lock(&self.inner.conn.inner.routes)
             .dialogs
@@ -159,6 +164,21 @@ impl SessionHandle {
             &["Page.javascriptDialogOpening"],
         );
         (DialogClaim::next(self, &routes), opening)
+    }
+
+    /// Answer `dialog`, which is open in this session, with the `params` of
+    /// a `Page.handleJavaScriptDialog`.
+    ///
+    /// Chrome would take that command for an answer to whichever dialog is
+    /// open when it arrives. So if `dialog` isn't open any more, or somebody
+    /// is answering it already, this fails with [`CallError::Rpc`] and sends
+    /// nothing.
+    pub async fn answer_dialog(&self, dialog: &DialogInfo, params: Value) -> Result<(), CallError> {
+        let Some(answer) = Answer::start(self, dialog) else {
+            let message = "the dialog is closed, or being answered by somebody else";
+            return Err(CallError::Rpc(INVALID_PARAMS, message.into(), None));
+        };
+        answer.send(params).await
     }
 
     /// From now on, accept every `beforeunload` dialog of this session that

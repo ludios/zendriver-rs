@@ -266,14 +266,20 @@ impl LoadTracker {
         Self::start(session, frame_id, Initial::Current)
     }
 
-    /// Wait until the frame isn't loading.
+    /// The dialog that was open before the navigation, if there was one.
+    pub(crate) fn old_dialog(&self) -> Option<&Arc<DialogInfo>> {
+        self.old_dialog.as_ref()
+    }
+
+    /// Wait until the frame isn't loading. This can be called again after an
+    /// error, e.g. once the dialog that held the load up is closed.
     ///
     /// # Errors
     ///
     /// [`ZendriverError::Timeout`] if it is still loading after `within`;
     /// the error of [`wait_ended`] if the session's events end first, and
     /// that of [`unless_dialog`] if a dialog holds the load up.
-    pub(crate) async fn wait(mut self, within: Duration) -> Result<()> {
+    pub(crate) async fn wait(&mut self, within: Duration) -> Result<()> {
         let settled = async {
             match self.load.wait_for(|load| *load != Load::Loading).await {
                 Err(_) => Err(ZendriverError::Navigation(
@@ -325,7 +331,8 @@ mod tests {
     #[tokio::test]
     async fn before_navigating_ignores_a_stop_before_the_start() {
         let (mock, conn) = MockConnection::pair();
-        let tracker = LoadTracker::before_navigating(&SessionHandle::new(conn.clone(), "S1"), "F");
+        let mut tracker =
+            LoadTracker::before_navigating(&SessionHandle::new(conn.clone(), "S1"), "F");
         emit(&mock, false, "F", "S1").await;
         let res = tracker.wait(SHORT).await;
         assert!(matches!(res, Err(ZendriverError::Timeout(_))), "{res:?}");
@@ -337,14 +344,14 @@ mod tests {
     async fn before_navigating_ends_at_the_frames_own_stop() {
         let (mock, conn) = MockConnection::pair();
         let session = SessionHandle::new(conn.clone(), "S1");
-        let tracker = LoadTracker::before_navigating(&session, "F");
+        let mut tracker = LoadTracker::before_navigating(&session, "F");
         emit(&mock, true, "F", "S1").await;
         emit(&mock, false, "G", "S1").await;
         emit(&mock, false, "F", "S2").await;
         let res = tracker.wait(SHORT).await;
         assert!(matches!(res, Err(ZendriverError::Timeout(_))), "{res:?}");
 
-        let tracker = LoadTracker::before_navigating(&session, "F");
+        let mut tracker = LoadTracker::before_navigating(&session, "F");
         emit(&mock, true, "F", "S1").await;
         emit(&mock, false, "F", "S1").await;
         tracker.wait(LONG).await.expect("the frame's own stop");
@@ -365,7 +372,7 @@ mod tests {
         for (new_tab, expression, value, loaded) in cases {
             let (mut mock, conn) = MockConnection::pair();
             let session = SessionHandle::new(conn.clone(), "S1");
-            let tracker = if new_tab {
+            let mut tracker = if new_tab {
                 LoadTracker::for_new_tab(&session, "F")
             } else {
                 LoadTracker::current(&session, "F")
@@ -379,7 +386,7 @@ mod tests {
             if loaded {
                 tracker.wait(LONG).await.expect("already loaded");
             } else {
-                let waiting = tokio::spawn(tracker.wait(LONG));
+                let waiting = tokio::spawn(async move { tracker.wait(LONG).await });
                 emit(&mock, false, "F", "S1").await;
                 waiting.await.unwrap().expect("loaded after it stopped");
             }
@@ -404,7 +411,7 @@ mod tests {
     #[tokio::test]
     async fn a_start_during_the_question_beats_the_answer() {
         let (mut mock, conn) = MockConnection::pair();
-        let tracker = LoadTracker::current(&SessionHandle::new(conn.clone(), "S1"), "F");
+        let mut tracker = LoadTracker::current(&SessionHandle::new(conn.clone(), "S1"), "F");
         answer(&mut mock, "Page.enable", json!({})).await;
         let id = tokio::time::timeout(LONG, mock.expect_cmd("Runtime.evaluate"))
             .await
@@ -423,12 +430,12 @@ mod tests {
     #[tokio::test]
     async fn a_failed_question_waits_for_a_stop() {
         let (mut mock, conn) = MockConnection::pair();
-        let tracker = LoadTracker::current(&SessionHandle::new(conn.clone(), "S1"), "F");
+        let mut tracker = LoadTracker::current(&SessionHandle::new(conn.clone(), "S1"), "F");
         let id = tokio::time::timeout(LONG, mock.expect_cmd("Page.enable"))
             .await
             .expect("no question");
         mock.reply_err(id, -32000, "No session with given id").await;
-        let waiting = tokio::spawn(tracker.wait(LONG));
+        let waiting = tokio::spawn(async move { tracker.wait(LONG).await });
         tokio::time::sleep(SHORT).await;
         assert!(!waiting.is_finished(), "loaded without an answer or a stop");
         emit(&mock, false, "F", "S1").await;
@@ -441,7 +448,8 @@ mod tests {
     #[tokio::test]
     async fn wait_ends_when_the_connection_dies() {
         let (mock, conn) = MockConnection::pair();
-        let tracker = LoadTracker::before_navigating(&SessionHandle::new(conn.clone(), "S1"), "F");
+        let mut tracker =
+            LoadTracker::before_navigating(&SessionHandle::new(conn.clone(), "S1"), "F");
         mock.disconnect();
         let res = tracker.wait(LONG).await;
         assert!(matches!(res, Err(ZendriverError::Navigation(_))), "{res:?}");
@@ -452,7 +460,8 @@ mod tests {
     #[tokio::test]
     async fn wait_ends_when_the_connection_is_shut_down() {
         let (_mock, conn) = MockConnection::pair();
-        let tracker = LoadTracker::before_navigating(&SessionHandle::new(conn.clone(), "S1"), "F");
+        let mut tracker =
+            LoadTracker::before_navigating(&SessionHandle::new(conn.clone(), "S1"), "F");
         conn.shutdown();
         let res = tokio::time::timeout(LONG, tracker.wait(LONG))
             .await
@@ -465,7 +474,7 @@ mod tests {
     #[tokio::test]
     async fn wait_ends_when_chrome_detaches_the_session() {
         let (mock, conn) = MockConnection::pair();
-        let tracker = LoadTracker::before_navigating(&SessionHandle::new(conn, "S1"), "F");
+        let mut tracker = LoadTracker::before_navigating(&SessionHandle::new(conn, "S1"), "F");
         mock.emit_event("Target.detachedFromTarget", json!({ "sessionId": "S1" }))
             .await;
         let res = tokio::time::timeout(LONG, tracker.wait(LONG))
@@ -479,7 +488,8 @@ mod tests {
     #[tokio::test]
     async fn wait_ends_at_a_reconnect() {
         let (mut mock, conn) = MockConnection::pair();
-        let tracker = LoadTracker::before_navigating(&SessionHandle::new(conn.clone(), "S1"), "F");
+        let mut tracker =
+            LoadTracker::before_navigating(&SessionHandle::new(conn.clone(), "S1"), "F");
         mock.reconnect(&conn);
         let res = tokio::time::timeout(LONG, tracker.wait(LONG))
             .await
@@ -515,7 +525,8 @@ mod tests {
     #[tokio::test]
     async fn wait_reports_an_overflow_as_incomplete() {
         let (mock, conn) = MockConnection::pair_with_session_queue_capacity(1);
-        let tracker = LoadTracker::before_navigating(&SessionHandle::new(conn.clone(), "S1"), "F");
+        let mut tracker =
+            LoadTracker::before_navigating(&SessionHandle::new(conn.clone(), "S1"), "F");
         for _ in 0..3 {
             emit(&mock, true, "F", "S1").await;
         }

@@ -166,8 +166,9 @@ pub use zendriver_stealth::{
 // custom target-attach hook without depending on zendriver-transport directly —
 // the crate SEMVER.md steers them away from.
 pub use zendriver_transport::{
-    AccountedRawEvent, CallError, Connection, ObserverError, ObserverFailurePolicy, PausedSession,
-    SessionEnd, SessionEvents, SessionHandle, TargetInfo, TargetObserver, TransportError,
+    AccountedRawEvent, CallError, Connection, DialogClaim, DialogInfo, ObserverError,
+    ObserverFailurePolicy, PausedSession, SessionEnd, SessionEvents, SessionHandle, TargetInfo,
+    TargetObserver, TransportError,
 };
 
 /// Network interception API re-exports.

@@ -346,14 +346,23 @@ pub struct NavigationExpectation {
     /// Armed by the first poll, so that [`Self::timeout`] applies.
     sleep: Option<Pin<Box<Sleep>>>,
     session: SessionHandle,
+    /// The dialog of the page that is being left, which the navigation
+    /// closes; so it doesn't count.
+    old_dialog: Option<Arc<DialogInfo>>,
     /// Waits for a dialog that would hold the navigation up; `None` until it
     /// is polled, and again once it has found one.
     dialog: Option<Pin<Box<dyn Future<Output = Arc<DialogInfo>> + Send + Sync>>>,
 }
 
 impl NavigationExpectation {
-    /// Wait for `target` on the main frame `frame_id` of `session`.
-    pub(crate) fn new(session: &SessionHandle, frame_id: &str, target: Target) -> Self {
+    /// Wait for `target` on the main frame `frame_id` of `session`, also
+    /// while `old_dialog` is open, which the navigation will close.
+    pub(crate) fn new(
+        session: &SessionHandle,
+        frame_id: &str,
+        target: Target,
+        old_dialog: Option<Arc<DialogInfo>>,
+    ) -> Self {
         let changes = changes(session, frame_id);
         let wait = wait(session.clone(), frame_id.to_owned(), changes, target);
         Self {
@@ -361,6 +370,7 @@ impl NavigationExpectation {
             timeout: DEFAULT_TIMEOUT,
             sleep: None,
             session: session.clone(),
+            old_dialog,
             dialog: None,
         }
     }
@@ -418,7 +428,8 @@ impl Future for NavigationExpectation {
         let this = &mut *self;
         let dialog = this.dialog.get_or_insert_with(|| {
             let session = this.session.clone();
-            Box::pin(async move { session.wait_for_dialog(None).await })
+            let old_dialog = this.old_dialog.clone();
+            Box::pin(async move { session.wait_for_dialog(old_dialog.as_ref()).await })
         });
         if let Poll::Ready(open) = dialog.as_mut().poll(cx) {
             this.dialog = None;
@@ -494,12 +505,12 @@ mod tests {
 
     fn expect_navigation(conn: &Connection) -> NavigationExpectation {
         let session = SessionHandle::new(conn.clone(), "S1");
-        NavigationExpectation::new(&session, "F", Target::NextNavigation)
+        NavigationExpectation::new(&session, "F", Target::NextNavigation, None)
     }
 
     fn wait_for_url(conn: &Connection, pattern: &str) -> NavigationExpectation {
         let session = SessionHandle::new(conn.clone(), "S1");
-        NavigationExpectation::new(&session, "F", Target::Url(pattern.into()))
+        NavigationExpectation::new(&session, "F", Target::Url(pattern.into()), None)
     }
 
     fn reached(url: &str, same_document: bool) -> Navigation {

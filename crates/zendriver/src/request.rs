@@ -166,11 +166,10 @@ impl<'a> RequestBuilder<'a> {
             return self.send_bypass().await;
         }
         let js = self.fetch_js();
-        let fr: FetchResult = self
-            .tab
-            .evaluate_main(&js)
-            .await
-            .map_err(|e| ZendriverError::Request(format!("fetch failed: {e}")))?;
+        let fr: FetchResult = self.tab.evaluate_main(&js).await.map_err(|e| match e {
+            ZendriverError::DialogOpen { .. } => e,
+            _ => ZendriverError::Request(format!("fetch failed: {e}")),
+        })?;
         let body = BASE64
             .decode(&fr.body_b64)
             .map_err(|e| ZendriverError::Request(format!("body decode: {e}")))?;

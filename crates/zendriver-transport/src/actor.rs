@@ -17,12 +17,14 @@ use tokio_util::sync::CancellationToken;
 use tracing::{debug, error, trace, warn};
 
 use crate::connection::{Connection, ConnectionInner, GenerationEnd};
+use crate::dialogs::{Answer, DialogInfo};
 use crate::error::{CallError, TransportError};
 use crate::frame::{AccountedRawEvent, CdpCommand, CdpInbound, CdpRpcError, RawEvent};
 use crate::observer::{
     ObserverError, ObserverFailurePolicy, PausedSession, TargetInfo, TargetObserver,
 };
 use crate::routes::{self, Routes, SessionEnd};
+use crate::session::SessionHandle;
 
 /// Outbound command sent from a `Connection` handle to the actor.
 #[derive(Debug)]
@@ -169,11 +171,11 @@ fn socket_death_expected(
         })
 }
 
-/// Accept the dialog that is open in the session `session_id` of `conn`.
-async fn accept_dialog(conn: Connection, session_id: Option<String>) {
-    let params = json!({ "accept": true });
-    let reply = conn.call_raw("Page.handleJavaScriptDialog", params, session_id);
-    if let Err(e) = reply.await {
+/// Accept `dialog`, which [`Dialogs::apply`](crate::dialogs::Dialogs::apply)
+/// returned for `session`.
+async fn accept_dialog(session: SessionHandle, dialog: Arc<DialogInfo>) {
+    let answer = Answer::to_accepted(session, &dialog);
+    if let Err(e) = answer.send(json!({ "accept": true })).await {
         // Somebody else, such as the user of a headful Chrome, was faster;
         // or the tab is gone.
         debug!(error = %e, "couldn't accept a beforeunload dialog");
@@ -520,9 +522,15 @@ pub(crate) async fn run_actor<S>(
                                 let ev = RawEvent { method, params, session_id };
                                 if let Some(routes) = &routes {
                                     let accept = routes::lock(routes).dispatch(accounted.generation, &ev);
-                                    if accept && let Some(inner) = weak_inner.upgrade() {
+                                    if let Some(dialog) = accept
+                                        && let Some(inner) = weak_inner.upgrade()
+                                    {
                                         let conn = Connection { inner };
-                                        tokio::spawn(accept_dialog(conn, ev.session_id.clone()));
+                                        let session = match ev.session_id.clone() {
+                                            Some(id) => SessionHandle::in_generation(conn, id, accounted.generation),
+                                            None => SessionHandle::new_root(conn),
+                                        };
+                                        tokio::spawn(accept_dialog(session, dialog));
                                     }
                                 }
                                 // Gate the per-event clone + accounted-bus send

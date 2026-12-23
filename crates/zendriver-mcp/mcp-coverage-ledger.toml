@@ -1319,3 +1319,11 @@ covered = "every tool that needs the page: the error's text names browser_handle
 [[entry]]
 api = "zendriver::ZendriverError::DialogOpen"
 covered = "every tool that needs the page: the error's text names browser_handle_dialog"
+
+[[entry]]
+api = "zendriver::DialogInfo"
+excluded = "Transport type behind Dialog, for callers of SessionHandle; the tools use Dialog"
+
+[[entry]]
+api = "zendriver::DialogClaim"
+excluded = "Transport type behind Tab::expect_dialog, for callers of SessionHandle"

@@ -342,9 +342,10 @@ impl Connection {
     /// waits for their answer. But a mouse, key or touch event during which a
     /// dialog opens succeeds at once: Chrome has delivered it, and most
     /// likely it is what made the page open the dialog. So does the release
-    /// of a button, key or finger while a dialog is open. The page doesn't
-    /// get that, as when a person's press opens a dialog. A navigation goes
-    /// on, because Chrome closes the dialog, unless it is a `beforeunload`.
+    /// of a button, key or finger while a dialog is open: it is sent, though
+    /// Chrome gives the page only that of a finger, once the dialog is closed.
+    /// A navigation goes on, because Chrome closes the dialog, unless it is a
+    /// `beforeunload`.
     pub async fn call_raw(
         &self,
         method: impl Into<String>,

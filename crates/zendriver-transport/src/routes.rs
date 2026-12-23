@@ -20,7 +20,7 @@ use tokio::sync::mpsc::{self, error::TrySendError};
 use tokio::sync::watch;
 use tracing::warn;
 
-use crate::dialogs::Dialogs;
+use crate::dialogs::{DialogInfo, Dialogs};
 use crate::frame::RawEvent;
 
 /// How many events one subscriber of
@@ -257,15 +257,19 @@ impl Routes {
     /// the queue of each subscriber that wants it. The subscribers share one
     /// copy of it, made only if one of them wants it.
     ///
-    /// Returns whether the event opened a dialog that the actor has to
-    /// accept (see [`Dialogs::apply`]).
-    pub(crate) fn dispatch(&mut self, generation: u64, event: &RawEvent) -> bool {
+    /// Returns the dialog that the event opened, if the actor has to accept
+    /// it (see [`Dialogs::apply`]).
+    pub(crate) fn dispatch(
+        &mut self,
+        generation: u64,
+        event: &RawEvent,
+    ) -> Option<Arc<DialogInfo>> {
         if generation != self.generation {
-            return false;
+            return None;
         }
         // Before the subscribers get the event, so that they find the
         // dialogs as it left them.
-        let mut accept_dialog = false;
+        let mut accept_dialog = None;
         if Dialogs::wants(event) {
             self.dialogs
                 .send_modify(|dialogs| accept_dialog = dialogs.apply(event));

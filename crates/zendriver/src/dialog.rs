@@ -25,7 +25,8 @@ pub use zendriver_transport::DialogType;
 /// A JavaScript dialog that a page opened, to be accepted or dismissed.
 ///
 /// [`Tab::dialog`](crate::Tab::dialog) returns the one that is open, and
-/// `Tab::expect_dialog` (`expect` feature) waits for one.
+/// `Tab::expect_dialog` (`expect` feature) waits for one. A `Dialog` answers
+/// only that dialog, never one that the page opens after it.
 ///
 /// # Examples
 ///
@@ -40,7 +41,7 @@ pub use zendriver_transport::DialogType;
 /// }
 /// # Ok(()) }
 /// ```
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Dialog {
     /// The kind of dialog.
     pub dialog_type: DialogType,
@@ -51,18 +52,32 @@ pub struct Dialog {
     pub default_prompt: Option<String>,
     /// The URL of the frame that opened the dialog.
     pub url: String,
+    /// What the transport knows the dialog by.
+    info: Arc<DialogInfo>,
     /// The session of the dialog's tab.
     session: SessionHandle,
-    /// Makes other calls wait for the answer, until every clone of the
-    /// `Dialog` is dropped.
+    /// Makes other calls wait for the answer, until the dialog is closed or
+    /// every clone of the `Dialog` is dropped.
     _claim: Option<Arc<DialogClaim>>,
+}
+
+/// Without the session, whose connection holds the dialogs of other tabs too.
+impl std::fmt::Debug for Dialog {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Dialog")
+            .field("dialog_type", &self.dialog_type)
+            .field("message", &self.message)
+            .field("default_prompt", &self.default_prompt)
+            .field("url", &self.url)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Dialog {
     /// The dialog `info`, which is open in `session`. `claim` is the claim
     /// on it, if the dialog was expected.
     pub(crate) fn new(
-        info: &DialogInfo,
+        info: Arc<DialogInfo>,
         session: &SessionHandle,
         claim: Option<DialogClaim>,
     ) -> Self {
@@ -71,6 +86,7 @@ impl Dialog {
             message: info.message.clone(),
             default_prompt: info.default_prompt.clone(),
             url: info.url.clone(),
+            info,
             session: session.clone(),
             _claim: claim.map(Arc::new),
         }
@@ -84,8 +100,9 @@ impl Dialog {
     ///
     /// # Errors
     ///
-    /// [`ZendriverError::Cdp`] if no dialog is open any more: somebody else
-    /// answered it, or the page is gone.
+    /// [`ZendriverError::Cdp`] if this dialog isn't open any more, because
+    /// somebody else answered it or the page was left, or if somebody else is
+    /// answering it; [`ZendriverError::Transport`] if the tab is gone.
     ///
     /// # Examples
     ///
@@ -121,10 +138,7 @@ impl Dialog {
 
     /// Send `params` as the answer.
     async fn answer(self, params: serde_json::Value) -> Result<()> {
-        self.session
-            .call("Page.handleJavaScriptDialog", params)
-            .await?;
-        Ok(())
+        Ok(self.session.answer_dialog(&self.info, params).await?)
     }
 }
 
@@ -156,13 +170,14 @@ mod tests {
     async fn answers_send_handle_java_script_dialog() {
         let (mut mock, conn) = MockConnection::pair();
         let session = SessionHandle::new(conn.clone(), "S1");
-        let info = DialogInfo {
-            dialog_type: DialogType::Prompt,
-            message: "What is your name?".into(),
-            default_prompt: Some("Anonymous".into()),
-            url: "https://example.com/form".into(),
-        };
-        let dialog = Dialog::new(&info, &session, None);
+        let opening = json!({
+            "url": "https://example.com/form", "type": "prompt",
+            "message": "What is your name?", "defaultPrompt": "Anonymous",
+        });
+        mock.emit_event_for_session("Page.javascriptDialogOpening", opening, "S1")
+            .await;
+        // It stays open, because the mock doesn't report it as closed.
+        let dialog = Dialog::new(session.wait_for_dialog(None).await, &session, None);
         for (text, sent) in [
             (Some("Alice"), "Alice"),
             (Some(""), ""),

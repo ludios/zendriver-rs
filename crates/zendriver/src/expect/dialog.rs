@@ -2,9 +2,7 @@
 //! (gated `expect`).
 //!
 //! It resolves with the first `Page.javascriptDialogOpening` on the tab's
-//! session. No URL matcher: dialogs don't carry a request URL the way
-//! requests/responses do, so any dialog opened during the expectation window
-//! matches.
+//! session, whatever the dialog's kind, text and URL.
 //!
 //! An expectation claims the dialog
 //! ([`SessionHandle::claim_next_dialog`]), and hands the claim on to the
@@ -14,12 +12,13 @@
 
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::Duration;
 
 use futures::StreamExt;
 use tokio::time::Sleep;
-use zendriver_transport::{DialogClaim, DialogInfo, SessionEvents, SessionHandle};
+use zendriver_transport::{DialogClaim, SessionEvents, SessionHandle};
 
 use crate::dialog::Dialog;
 use crate::error::{Result, ZendriverError};
@@ -36,7 +35,7 @@ const DEFAULT_EXPECT_TIMEOUT: Duration = Duration::from_secs(30);
 /// `.matched()`. The `.matched()` accessor exists for parity with the
 /// Playwright-style fluent API.
 #[derive(Debug)]
-#[must_use = "does nothing unless awaited"]
+#[must_use = "it holds the tab's next dialog back for whoever awaits it"]
 pub struct DialogExpectation {
     session: SessionHandle,
     /// The claim on the dialog; `None` once it was handed on.
@@ -105,31 +104,34 @@ impl Future for DialogExpectation {
     type Output = Result<Dialog>;
 
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let this = &mut *self;
         // The event first: if it has come already, return without ever
         // arming the timer.
-        match self.opening.poll_next_unpin(cx) {
-            Poll::Ready(Some(Ok(event))) => {
-                let info = DialogInfo::from_event(&event.params);
-                let claim = self.claim.take();
-                return Poll::Ready(Ok(Dialog::new(&info, &self.session, claim)));
-            }
-            // The events ended (the tab closed, the connection died, ...). A
-            // dialog may have opened just before, so reporting a plain
-            // timeout would be a lie.
-            Poll::Ready(Some(Err(_)) | None) => {
-                return Poll::Ready(Err(ZendriverError::EventStreamIncomplete));
-            }
-            Poll::Pending => {}
+        if let Poll::Ready(event) = this.opening.poll_next_unpin(cx) {
+            return Poll::Ready(match (event, this.claim.take()) {
+                (Some(Ok(event)), Some(claim)) => {
+                    let info = Arc::new(claim.dialog(&event));
+                    Ok(Dialog::new(info, &this.session, Some(claim)))
+                }
+                // The events ended (the tab closed, the connection died, ...).
+                // A dialog may have opened just before, so reporting a plain
+                // timeout would be a lie.
+                _ => Err(ZendriverError::EventStreamIncomplete),
+            });
         }
 
         // Lazily arm the timer on first poll so `timeout(...)` overrides
         // take effect.
-        let timeout = self.timeout;
-        let sleep = self
+        let timeout = this.timeout;
+        let sleep = this
             .sleep
             .get_or_insert_with(|| Box::pin(tokio::time::sleep(timeout)));
         match sleep.as_mut().poll(cx) {
-            Poll::Ready(()) => Poll::Ready(Err(ZendriverError::Timeout(timeout))),
+            Poll::Ready(()) => {
+                // Leave later dialogs to others, even if the caller keeps this.
+                this.claim = None;
+                Poll::Ready(Err(ZendriverError::Timeout(timeout)))
+            }
             Poll::Pending => Poll::Pending,
         }
     }
