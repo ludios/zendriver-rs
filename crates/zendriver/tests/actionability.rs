@@ -6,7 +6,8 @@
 
 use std::time::Duration;
 
-use zendriver::Browser;
+use zendriver::stealth::StealthProfile;
+use zendriver::{Browser, ZendriverError};
 use zendriver_testkit::axum::Router;
 use zendriver_testkit::axum::response::Html;
 use zendriver_testkit::axum::routing::get;
@@ -213,5 +214,32 @@ async fn a_click_lands_where_chromes_hit_test_says() {
         other => panic!("expected NotActionable for #covered, got {other:?}"),
     }
     assert_eq!(eval(&tab, "window.coveredClicked === true").await, false);
+    browser.close().await;
+}
+
+/// Without stealth, Chrome hides a background tab and draws no frames in it,
+/// so nobody can tell there whether an element still moves. A click must then
+/// fail once its wait is over, and say why.
+#[tokio::test]
+async fn a_click_in_a_background_tab_fails_in_time() {
+    let server = server().await;
+    let builder = Browser::builder().stealth(StealthProfile::off());
+    let browser = launch_for_test(builder).await;
+    let tab = browser.main_tab();
+    load(&tab, &server.url("127.0.0.1", "/disabled")).await;
+    let button = tab.find().css("#enabled").one().await.expect("find");
+    browser.new_tab().await.expect("new_tab");
+    assert_eq!(eval(&tab, "document.visibilityState").await, "hidden");
+
+    let clicked = tokio::time::timeout(Duration::from_secs(10), button.click()).await;
+    match clicked.expect("the click hangs") {
+        Err(ZendriverError::NotActionable(_, reason)) => {
+            assert!(reason.contains("in the background"), "{reason}");
+        }
+        other => panic!("expected NotActionable, got {other:?}"),
+    }
+    tab.activate().await.expect("activate");
+    button.click().await.expect("click in front");
+
     browser.close().await;
 }

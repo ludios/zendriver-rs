@@ -49,6 +49,10 @@ use tokio::time::Instant;
 use crate::element::Element;
 use crate::error::{Result, ZendriverError};
 
+/// How long the stability check gets at least, however soon the gate's deadline
+/// is. Two frames take about 33 ms; the rest is slack for a busy machine.
+const MIN_FRAME_WAIT: Duration = Duration::from_secs(1);
+
 /// Set of actionability checks an action wants the element to satisfy
 /// before its CDP dispatch. Per-field booleans gate the corresponding
 /// `check_*` predicate in `wait_actionable`, and `hit_point` carries the
@@ -285,7 +289,7 @@ pub(crate) async fn check_visible(el: &Element, within: Within) -> Result<bool> 
 /// `true` iff the element's bounding box is unchanged across two
 /// `requestAnimationFrame` ticks (within 0.5px on each of x/y/w/h). This
 /// catches mid-transition layout shifts that would race a synthesized
-/// click.
+/// click. Never returns while the page draws no frames.
 pub(crate) async fn check_stable(el: &Element) -> Result<bool> {
     let js = r#"
         function(el) {
@@ -496,11 +500,44 @@ pub(crate) async fn check_receives_pointer(
     is_inside(el, hit).await
 }
 
-/// Poll each predicate in `require` at 50 ms intervals until all enabled
-/// checks pass, or `timeout` elapses. On deadline, returns
-/// [`ZendriverError::NotActionable`] with the first-failing check's
+/// The first of the checks in `require` that `el` fails right now, as a
 /// human-readable reason ("not visible", "not enabled", "not stable (still
-/// animating)", or "occluded by overlay").
+/// animating)", or "occluded by overlay"), or `None` if it passes them all.
+///
+/// The stability check waits for frames to be drawn, which a tab in the
+/// background may never do, so it is given up, with a reason of its own, at
+/// `deadline`, or after [`MIN_FRAME_WAIT`] if that is later.
+async fn first_failing(
+    el: &Element,
+    require: ActionabilityCheck,
+    deadline: Instant,
+) -> Result<Option<&'static str>> {
+    if require.visible && !check_visible(el, Within::Viewport).await? {
+        return Ok(Some("not visible"));
+    }
+    if require.enabled && !check_enabled(el).await? {
+        return Ok(Some("not enabled"));
+    }
+    if require.stable {
+        let give_up = deadline.max(Instant::now() + MIN_FRAME_WAIT);
+        let Ok(stable) = tokio::time::timeout_at(give_up, check_stable(el)).await else {
+            return Ok(Some(
+                "its page drew no frames, so whether it still moves is unknown; is its tab in the background?",
+            ));
+        };
+        if !stable? {
+            return Ok(Some("not stable (still animating)"));
+        }
+    }
+    if require.receives_pointer && !check_receives_pointer(el, require.hit_point).await? {
+        return Ok(Some("occluded by overlay"));
+    }
+    Ok(None)
+}
+
+/// Poll the checks in `require` at 50 ms intervals until they all pass, or
+/// `timeout` elapses. On deadline, returns [`ZendriverError::NotActionable`]
+/// with the reason from [`first_failing`].
 ///
 /// Predicates are evaluated in fixed order: visible → enabled → stable →
 /// receives_pointer — the two cheap reads first, so the expensive
@@ -522,26 +559,13 @@ pub(crate) async fn wait_actionable(
     let deadline = Instant::now() + timeout;
     let poll_interval = Duration::from_millis(50);
     loop {
-        let mut failed_reason: Option<&'static str> = None;
-        if require.visible && !check_visible(el, Within::Viewport).await? {
-            failed_reason = Some("not visible");
-        } else if require.enabled && !check_enabled(el).await? {
-            failed_reason = Some("not enabled");
-        } else if require.stable && !check_stable(el).await? {
-            failed_reason = Some("not stable (still animating)");
-        } else if require.receives_pointer && !check_receives_pointer(el, require.hit_point).await?
-        {
-            failed_reason = Some("occluded by overlay");
+        let Some(reason) = first_failing(el, require, deadline).await? else {
+            return Ok(());
+        };
+        if Instant::now() >= deadline {
+            return Err(ZendriverError::NotActionable(timeout, reason.to_owned()));
         }
-        match failed_reason {
-            None => return Ok(()),
-            Some(reason) => {
-                if Instant::now() >= deadline {
-                    return Err(ZendriverError::NotActionable(timeout, reason.to_owned()));
-                }
-                tokio::time::sleep(poll_interval).await;
-            }
-        }
+        tokio::time::sleep(poll_interval).await;
     }
 }
 
