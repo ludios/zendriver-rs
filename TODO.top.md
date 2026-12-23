@@ -41,7 +41,7 @@ Done in `64227bea4972` (the deletion), `40726bac64d9` and `092a6ae0cd58` (the li
 
 ---
 
-## 2. A JavaScript dialog must not hang the tab's calls
+## 2. A JavaScript dialog must not hang the tab's calls (taken 2026-12-23 by 1e79e2a3)
 
 - **Seen:** `browser_click` on a button whose handler calls `alert()` returned after 180 s with ``CDP call `Input.dispatchMouseEvent` did not complete within 180s``. After that, `browser_evaluate` and `browser_find` each took 180 s and failed on `Page.createIsolatedWorld`, and `browser_html` took 180 s and failed on `Page.getFrameTree`. `browser_status` answered at once. The errors don't mention a dialog, and a tool for answering a dialog that is already open doesn't exist: `browser_expect_register` with `kind: dialog` only catches one that opens after it. A reviewer found that `browser_tab_close` still closes such a tab (Chrome 159 accepts `Target.closeTarget` while an alert is open), which is the only way out short of `browser_close`.
 - **The event is `Page.javascriptDialogOpening`** (and `Page.javascriptDialogClosed`). `crates/zendriver/src/expect/dialog.rs` subscribes to the right name. The name `Page.javascriptDialogOpened`, which Chrome doesn't have, is still written in the rustdoc of `Tab::expect_dialog` (`tab.rs`), in `ExpectKind::Dialog` (`tools/expect.rs`, and so in schema snapshots), in `docs/book/src/expect.md` and in a comment in `tests/integration_phase5.rs`. Correct those with this item.
