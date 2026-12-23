@@ -10,19 +10,18 @@ This file ranks the work on `zendriver-mcp` as a model meets it, from driving th
 - Before proposing a new public API or a new tool, survey how the other projects name and implement it, and show the comparison with the question (see `ai-notes/What the user wants.md`). Names in this file, such as `target`, are placeholders until then.
 - An item marked **Decision** needs the user's answer before its code.
 
-**The order** is: 1 (done), the deletions of 5c, 5e, 2, 3, 4a–4d, 4f, 5a together with 5b and the merges of 5c, 4e, the server flags of 5c, 5d, 6. The items keep their old numbers, because other items refer to them. The next section says which items depend on which.
+**The order** is: 1 and 2 (done), the deletions of 5c, 5e, 3, 4a–4d, 4f, 5a together with 5b and the merges of 5c, 4e, the server flags of 5c, 5d, 6. The items keep their old numbers, because other items refer to them. The next section says which items depend on which.
 
 ## Working on this from several sessions
 
 - **Claim an item before starting it:** append `(taken YYYY-MM-DD by SESSION)` to its title, where SESSION is the first 8 characters of your session file's name, and commit that one line by itself. Remove the claim if you stop without finishing.
 - **Order within the MCP crate:**
-  - 5e comes before the MCP part of 2. It's small, and the tool that answers a dialog must not wait for the lock.
   - The `target` field of 5a and the refs of 5b are one design. They and the merges of 5c land together, so that callers change once. The other parts of 5a can land earlier.
   - 4e comes after 5b, which may make it unnecessary.
   - A schema snapshot is one file for each input or output type, so two items conflict there only when they change the same type (`Selector`, `AckOutput`, `ElementState`).
 - **Order within the library:**
   - 4a comes before 5d, which extends the tree walk that 4a writes in `crates/zendriver/src/query/selectors.rs`.
-  - 3 and 6 both change how `browser.rs` sets up a new target. So does 2, if its subscription goes into that setup.
+  - 3 and 6 both change how `browser.rs` sets up a new target.
 - **Independent of everything else:** the setter fix of 4b (`element/actions.rs`) and 4d (`input/keyboard.rs`).
 
 ---
@@ -41,18 +40,11 @@ Done in `64227bea4972` (the deletion), `40726bac64d9` and `092a6ae0cd58` (the li
 
 ---
 
-## 2. A JavaScript dialog must not hang the tab's calls (taken 2026-12-23 by 1e79e2a3)
+## 2. A JavaScript dialog must not hang the tab's calls
 
-- **Seen:** `browser_click` on a button whose handler calls `alert()` returned after 180 s with ``CDP call `Input.dispatchMouseEvent` did not complete within 180s``. After that, `browser_evaluate` and `browser_find` each took 180 s and failed on `Page.createIsolatedWorld`, and `browser_html` took 180 s and failed on `Page.getFrameTree`. `browser_status` answered at once. The errors don't mention a dialog, and a tool for answering a dialog that is already open doesn't exist: `browser_expect_register` with `kind: dialog` only catches one that opens after it. A reviewer found that `browser_tab_close` still closes such a tab (Chrome 159 accepts `Target.closeTarget` while an alert is open), which is the only way out short of `browser_close`.
-- **The event is `Page.javascriptDialogOpening`** (and `Page.javascriptDialogClosed`). `crates/zendriver/src/expect/dialog.rs` subscribes to the right name. The name `Page.javascriptDialogOpened`, which Chrome doesn't have, is still written in the rustdoc of `Tab::expect_dialog` (`tab.rs`), in `ExpectKind::Dialog` (`tools/expect.rs`, and so in schema snapshots), in `docs/book/src/expect.md` and in a comment in `tests/integration_phase5.rs`. Correct those with this item.
-- **What Chrome answers while a dialog is open:** the commands that don't need the renderer. With a `prompt()` open (`cdp-dialogs-worlds-frames-ax.mjs`, headless), `Target.getTargetInfo`, `Page.getNavigationHistory` and `Page.handleJavaScriptDialog` were answered. `Page.getFrameTree`, `Runtime.evaluate`, `Page.getLayoutMetrics`, `DOM.getDocument`, `Page.captureScreenshot` and `Accessibility.getFullAXTree` weren't. Which process implements a command doesn't settle it: the browser process implements `Page.captureScreenshot`, but needs the renderer to finish it. So try each command that the library sends with raw CDP. The answer decides which library calls can fail fast.
-- **Fix candidate, library:** each `Tab` follows the two events from its setup on and knows whether a dialog is open. A call that needs the renderer then fails at once with an error that carries the dialog's type and message. The state needs a home outside `expect/`, which is behind the `expect` feature. A check in `Tab::call` alone isn't enough, because `Frame` and the selectors send commands on the session directly.
-  - A call that is under way when the dialog opens (the click that caused it) should end when the dialog opens. Say what it reports. Don't end it by dropping its future: a dialog on `mousedown` would leave the button held (`input/mouse.rs` sets `buttons_held` before it awaits Chrome, and documents this).
-  - One owner answers each dialog. `expect_dialog` with an action already answers the dialog that it matched, and without an action it promises to leave the dialog open; a default policy and an answering tool must not race it.
-- **Fix candidate, MCP:** a result says when a dialog is open, and one tool answers it (accept or dismiss, with the text for a prompt). That tool and `browser_status` must not wait behind the call that the dialog blocks (see 5e). Related older bug, found by a reviewer: `browser_expect_register` with `dialog_action: accept` and without `dialog_prompt_text` submits an empty string, though its docs promise the prompt's default value. Leaving `promptText` out of `Page.handleJavaScriptDialog` doesn't fix it: Chrome submits an empty string then too. `MatchedDialog::accept` has to send the default text, which `Page.javascriptDialogOpening` carries as `defaultPrompt`.
-- **Decision:** what a tab does with a dialog that nothing expected: leave it open and fail fast, dismiss it, or accept it. Survey first. When a listener isn't registered, Playwright accepts a `beforeunload` dialog, so that the navigation goes on, and dismisses the other kinds (`packages/playwright-core/src/server/dialog.ts`).
-- **Shares with TODO.md:** under "Load tracking, left open", the `readyState` probe that blocks while a dialog is open; and "One lock serialises most tool calls".
-- **Test** `chrome`: a new fixture page with buttons for `alert`, `confirm` and `prompt`, and a `beforeunload` handler that a navigation triggers. Check that each dialog opened, that the click returned, that the answer reached the page (the value of `confirm` and of `prompt`), and that calls work again afterwards. `mcp`: the same through the tools, also with `wait_for_navigation` on the click, and in a build without `expect`.
+Done in `3387ea6c9554` (the library) and `27a42de1d953` (the tools). Fixes after their reviews: `59d6ca37ad03` and `4e642d765b9f`.
+
+A tab leaves an unexpected `alert`, `confirm` or `prompt` open and fails the calls that need the page, but accepts an unexpected `beforeunload`. The user chose this on 2026-12-23, and didn't want an option for it for now. TODO.md lists the three cases in which a call can still wait 180 s ("JavaScript dialogs that a tab's calls still wait for").
 
 ---
 
@@ -114,7 +106,7 @@ Done in `64227bea4972` (the deletion), `40726bac64d9` and `092a6ae0cd58` (the li
 ### 4f. `timeout_ms` doesn't bound the wait for actionability
 
 - **Seen:** `browser_click` on a covered button with `timeout_ms: 2000` failed after 5 s. The selector's `timeout_ms` bounds only the search; click, hover, tap and focus then wait for actionability with a fixed budget of their own, and click and press have `navigation_timeout_ms` besides.
-- **Fix candidate:** say in the schema which phase each number bounds, or let one number bound search and actionability together, for the whole family of action tools. Don't enforce a deadline by dropping the future of an input that is under way (see 2).
+- **Fix candidate:** say in the schema which phase each number bounds, or let one number bound search and actionability together, for the whole family of action tools. Don't enforce a deadline by dropping the future of an input that is under way: a button would stay held, because `input/mouse.rs` sets `buttons_held` before it awaits Chrome, as its comment says.
 - **Shares with TODO.md:** "`check_stable` waits on `requestAnimationFrame` with no timeout" (in a tab that isn't rendering, one check can outlast any budget); and "Decided, not yet implemented", which changes `wait_actionable` and `NotActionable`.
 
 ---
@@ -145,8 +137,8 @@ This is the remodel. The tools follow the shape of the Rust API, and the server 
 - **Seen:**
   - A whole page reaches the agent only as HTML (1b) or as a screenshot. `browser_find_all`, `browser_get_links` and `browser_element_state` return parts of it.
   - `browser_html` leaves out the content of shadow roots, and of iframes' documents (a registered frame's document can be read with `frame_id`, one call each). That Reddit page has 611 elements with an open shadow root.
-  - `browser_click`, `browser_type` and `browser_press` answer `{"ok": true}`. They don't say whether the URL changed, a tab opened or a dialog opened. The agent finds out with more calls, or doesn't (3, 4a).
-- **Fix candidate:** a snapshot tool that returns the page as an indented tree of roles and names, with a short ref for each element that can be acted on, including those in shadow roots and frames. The field of 5a takes a ref. Each action's result carries compact facts about what changed (the URL and title if they changed, a tab that opened, an open dialog). Keep the tree itself opt-in or within a budget, so that the most frequent calls stay small.
+  - `browser_click`, `browser_type` and `browser_press` answer `{"ok": true}`, and name an open dialog (since 2). They don't say whether the URL changed or a tab opened. The agent finds out with more calls, or doesn't (3, 4a).
+- **Fix candidate:** a snapshot tool that returns the page as an indented tree of roles and names, with a short ref for each element that can be acted on, including those in shadow roots and frames. The field of 5a takes a ref. Each action's result carries compact facts about what changed (the URL and title if they changed, a tab that opened) beside the open dialog that it already names. Keep the tree itself opt-in or within a budget, so that the most frequent calls stay small.
 - **Say in the design:**
   - what a ref belongs to (session, tab, frame, document) and when it expires. An expired ref must fail as stale and must not be resolved again by a selector and an index, as `element/refresh.rs` does for handles;
   - which changes belong to an action. `browser_click` releases the session lock during its navigation wait, so a comparison of before and after can pick up another call's changes.
@@ -160,7 +152,7 @@ This is the remodel. The tools follow the shape of the Rust API, and the server 
   - Cost: 17–132 ms for each call on GitHub, Wikipedia, YouTube and Hacker News, for a reply of 0.6–3.1 MB. A rough outline made from it had 17–22 thousand characters, and 83 thousand on Wikipedia. Reddit answered with a captcha. Claude Code writes a tool's text of more than 50,000 characters to a file instead of showing it, so the snapshot needs a limit below that.
   - A page with observers, event listeners and hooked getters saw nothing of the call. But the accessibility cache stays attached afterwards, and the page's own DOM work got about 20% slower (149 to 181 ms in one benchmark) until `Accessibility.disable`, which works even if `enable` was never sent. So send it after each snapshot. `role()` presumably leaves the cache attached too: check, and mind a query that is still under way.
   - The tree lacks the content of an off-screen `content-visibility: auto` element (none of 13 sites tried used that; two of the 13 served an error or block page), of `hidden=until-found`, of a closed `<details>` and of an `aria-hidden` subtree. A `<div onclick>` is a `generic` node without anything that tells it from text; a `<div tabindex=0>` has `focusable`.
-- **Depends on:** 5a's field, which lands with it; 2 and 3 for the dialog and the new tab in a result; 6 for refs inside cross-site iframes (or scope the first version to the frames that the server lists).
+- **Depends on:** 5a's field, which lands with it; 3 for the new tab in a result (an open dialog is there since 2); 6 for refs inside cross-site iframes (or scope the first version to the frames that the server lists).
 
 ### 5c. Delete and merge tools, and put the risky options behind server flags
 
@@ -196,7 +188,7 @@ This is the remodel. The tools follow the shape of the Rust API, and the server 
 ### 5e. One lock for the whole session
 
 - **Shares with TODO.md:** "One lock serialises most tool calls". Most tools hold `state.lock()` across their CDP calls (the waits listed there release it), so one slow call holds up `browser_status`, which itself asks Chrome for the URL and the title under the lock.
-- **Fix candidate:** hold the lock only to read or change the session's state (a `Tab` is a cheap clone), and queue calls for each tab where their order matters. `browser_status` can go on asking Chrome: `Tab::url` and `Tab::title` send `Target.getTargetInfo`, which Chrome answers even while a dialog is open. Item 2 needs the dialog tool and the status outside any such queue.
+- **Fix candidate:** hold the lock only to read or change the session's state (a `Tab` is a cheap clone), and queue calls for each tab where their order matters. `browser_status` can go on asking Chrome: `Tab::url` and `Tab::title` send `Target.getTargetInfo`, which Chrome answers even while a dialog is open. `browser_handle_dialog` and `browser_status` must stay outside any such queue: a call that waits for the answer to a dialog may be at its head.
 - **Test** `mcp`: `browser_status` during a pending find on the same tab; a shutdown during a pending call, and during a pending `browser_open`, which must not publish its browser after the shutdown.
 
 ---
@@ -222,4 +214,4 @@ This is the remodel. The tools follow the shape of the Rust API, and the server 
 
 ## What keeps its shape
 
-`Tab`, `Element` and the find builder: they need the fixes of 2, 4 and 5d. The frame model is already decided (6). The remodel is the MCP surface (5a–5c).
+`Tab`, `Element` and the find builder: they need the fixes of 4 and 5d. The frame model is already decided (6). The remodel is the MCP surface (5a–5c).
