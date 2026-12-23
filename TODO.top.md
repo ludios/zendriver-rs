@@ -10,17 +10,19 @@ This file ranks the work on `zendriver-mcp` as a model meets it, from driving th
 - Before proposing a new public API or a new tool, survey how the other projects name and implement it, and show the comparison with the question (see `ai-notes/What the user wants.md`). Names in this file, such as `target`, are placeholders until then.
 - An item marked **Decision** needs the user's answer before its code.
 
-**The order** is 1 → 6. The next section says which items depend on which.
+**The order** is: the deletions of 1b and 5c, 1a, the rest of 1b, 5e, 2, 3, 4a–4d, 4f, 5a together with 5b, 4e, the rest of 5c, 5d, 6. The items keep their old numbers, because other items refer to them. The next section says which items depend on which.
 
 ## Working on this from several sessions
 
 - **Claim an item before starting it:** append `(taken YYYY-MM-DD by SESSION)` to its title, where SESSION is the first 8 characters of your session file's name, and commit that one line by itself. Remove the claim if you stop without finishing.
 - **Order within the MCP crate:**
-  - 1a changes how every tool reports a failure. Land it before anything else that edits `crates/zendriver-mcp/src/errors.rs` or `src/tools/`: that includes the message in 4a and the MCP parts of 3, 4b, 4c, 4e and 4f.
-  - 5a comes before 5b. Both change `Selector`, which 16 tools take, and 5b changes `ActionOutput`.
+  - 1a changes how every tool reports a failure. Only the deletions of 1b and 5c come before it, because they leave fewer tools to change. Land it before anything else that edits `crates/zendriver-mcp/src/errors.rs` or `src/tools/`: that includes the message in 4a and the MCP parts of 3, 4b, 4c, 4e and 4f.
+  - 5e comes before the MCP part of 2. It's small, and the tool that answers a dialog must not wait for the lock.
+  - The `target` field of 5a and the refs of 5b are one design and land together, so that callers change once. The other parts of 5a can land earlier.
+  - 4e comes after 5b, which may make it unnecessary.
   - A schema snapshot is one file for each input or output type, so two items conflict there only when they change the same type (`Selector`, `ActionOutput`, `ElementState`).
 - **Order within the library:**
-  - 4a comes before 5d: both rewrite the text selectors in `crates/zendriver/src/query/selectors.rs`.
+  - 4a comes before 5d, which extends the tree walk that 4a writes in `crates/zendriver/src/query/selectors.rs`.
   - 3 and 6 both change how `browser.rs` sets up a new target. So does 2, if its subscription goes into that setup.
 - **Independent of everything else:** the setter fix of 4b (`element/actions.rs`) and 4d (`input/keyboard.rs`).
 
@@ -39,7 +41,7 @@ This file ranks the work on `zendriver-mcp` as a model meets it, from driving th
 - **Shares with TODO.md:** "Suggested next step hints" (under MCP); and the section "Decided, not yet implemented", which replaces the `browser_html` hint of `NotActionable`.
 - **Test** `mcp`: a missing selector, an unknown key name and an `expect_await` timeout each return a result whose `isError` is true and whose text says what was wrong; `browser_find` and `browser_element_state` on a missing element still answer `found: false` and `exists: false`; an unknown tool is still a JSON-RPC error.
 
-### 1b. Give `browser_html` and every `return_snapshot` a size limit
+### 1b. Delete `return_snapshot`, and give `browser_html` a size limit
 
 - **Seen:** `browser_html` is the only view of a whole page besides a screenshot, and the messages for a missing element, a timeout and an element that isn't actionable advise calling it. Its output with `trim: true` (the default), against the page's visible text (`document.body.innerText`):
 
@@ -51,14 +53,15 @@ This file ranks the work on `zendriver-mcp` as a model meets it, from driving th
   | `https://www.reddit.com/r/rust/` | 750 KB | 16.6 KB |
   | `https://news.ycombinator.com/` | 35 KB | not measured |
 
-- **Fix candidate:** a default limit on the returned text, and a marker at the cut that says how many characters were left out and how to get them (a larger limit, or a `selector`). The same for `return_snapshot` on the action tools, the navigation tools, `browser_scroll` and `browser_mouse`. This is a stopgap until 5b.
+- **Delete `return_snapshot`** (decided 2026-12-23) from the 15 tools that take it, with the `snapshot` field of their results, `snapshot_now` in `tools/actions.rs` and in `tools/navigation.rs`, and `page_snapshot` in `tools/common.rs`. It is off by default, and an agent that wants the page can call `browser_html`. A size limit on each of these results would have to be built and tested for each output shape, and 5b would then throw it away. Outside `src/`, only two calls in `tests/real_chrome.rs`, the schema snapshots, `docs/book/src/mcp.md` and `docs/book/src/navigation.md` mention it.
+- **Fix candidate, `browser_html`:** a default limit on the returned text, and a marker at the cut that says how many characters were left out and how to get them (a larger limit, or a `selector`). This is a stopgap until 5b.
   - Say whether the limit bounds only the reply or also what is read from Chrome: today the whole `outerHTML` crosses CDP before Rust trims it.
   - `trim: false` is documented as byte-exact. Decide what it does at the limit (an error that names the size, rather than a marker inside markup that a program will parse).
   - Before deciding what `trim` removes beyond `<script>` and `<style>`, measure what the returned characters are on the four large pages (attributes, inline SVG, hidden subtrees).
-- **The same read fails during a navigation.** On Reddit and Booking, `browser_html` right after `browser_goto` failed with `TypeError: Cannot read properties of null (reading 'outerHTML')`: `document.documentElement` is null for a moment. Four places evaluate `document.documentElement.outerHTML`: `Frame::content` (`crates/zendriver/src/frame/mod.rs`), `snapshot_now` in `tools/actions.rs`, `snapshot_now` in `tools/navigation.rs`, and `page_snapshot` in `tools/common.rs` (which `browser_scroll` and `browser_mouse` use). One helper should serve the three in MCP, with the limit, and wait for the element or say that the document isn't ready. When the optional snapshot of an action fails, the result must still say that the action happened.
-- **A page can see these reads.** The same four places evaluate in the page's main world, so a page that replaces the `outerHTML` getter is told of each read (`cdp-dialogs-worlds-frames-ax.mjs`). It isn't told of a read in an isolated world, or of `DOM.getOuterHTML`, which `Tab::content` uses. Read in the isolated world (`evaluate` in place of `evaluate_main`). Three other reads have the same fault and the same fix: `window.scrollX` and `scrollY` in `tools/scroll.rs`, `document.readyState` in `Tab::wait_for_ready_state`, and `Tab::get_all_urls` (which `browser_get_links` calls).
+- **The same read fails during a navigation.** On Reddit and Booking, `browser_html` right after `browser_goto` failed with `TypeError: Cannot read properties of null (reading 'outerHTML')`: `document.documentElement` is null for a moment. `Frame::content` (`crates/zendriver/src/frame/mod.rs`), which evaluates `document.documentElement.outerHTML`, should wait for the element or say that the document isn't ready.
+- **A page can see this read.** `Frame::content` evaluates in the page's main world, so a page that replaces the `outerHTML` getter is told of each read (`cdp-dialogs-worlds-frames-ax.mjs`). It isn't told of a read in an isolated world, or of `DOM.getOuterHTML`, which `Tab::content` uses. Read in the isolated world (`evaluate` in place of `evaluate_main`). Three other reads have the same fault and the same fix: `window.scrollX` and `scrollY` in `tools/scroll.rs`, `document.readyState` in `Tab::wait_for_ready_state`, and `Tab::get_all_urls` (which `browser_get_links` calls).
 - **Shares with TODO.md:** "Page HTML has no size limit"; and `html_trim` deleting what follows a custom element whose name starts with `script` or `style` (under "Smaller MCP bugs"), which distorts the sizes above.
-- **Test** `mcp`: on a page larger than the limit, the reply is within the limit, is valid text (a cut inside a multi-byte character would not be), and its marker gives the omitted count; one such test for each output shape. `chrome`: a page that counts the calls of its own `outerHTML`, `scrollX`, `readyState` and `href` getters counts none.
+- **Test** `mcp`: on a page larger than the limit, the reply is within the limit, is valid text (a cut inside a multi-byte character would not be), and its marker gives the omitted count. `chrome`: a page that counts the calls of its own `outerHTML`, `scrollX`, `readyState` and `href` getters counts none.
 
 ---
 
@@ -73,7 +76,7 @@ This file ranks the work on `zendriver-mcp` as a model meets it, from driving th
 - **Fix candidate, MCP:** a result says when a dialog is open, and one tool answers it (accept or dismiss, with the text for a prompt). That tool and `browser_status` must not wait behind the call that the dialog blocks (see 5e). Related older bug, found by a reviewer: `browser_expect_register` with `dialog_action: accept` and without `dialog_prompt_text` submits an empty string, though its docs promise the prompt's default value. Leaving `promptText` out of `Page.handleJavaScriptDialog` doesn't fix it: Chrome submits an empty string then too. `MatchedDialog::accept` has to send the default text, which `Page.javascriptDialogOpening` carries as `defaultPrompt`.
 - **Decision:** what a tab does with a dialog that nothing expected: leave it open and fail fast, dismiss it, or accept it. Survey first. When a listener isn't registered, Playwright accepts a `beforeunload` dialog, so that the navigation goes on, and dismisses the other kinds (`packages/playwright-core/src/server/dialog.ts`).
 - **Shares with TODO.md:** under "Load tracking, left open", the `readyState` probe that blocks while a dialog is open; and "One lock serialises most tool calls".
-- **Test** `chrome`: a new fixture page with buttons for `alert`, `confirm` and `prompt`, and a `beforeunload` handler that a navigation triggers. Check that each dialog opened, that the click returned, that the answer reached the page (the value of `confirm` and of `prompt`), and that calls work again afterwards. `mcp`: the same through the tools, also with `wait_for_navigation` and `return_snapshot` on the click, and in a build without `expect`.
+- **Test** `chrome`: a new fixture page with buttons for `alert`, `confirm` and `prompt`, and a `beforeunload` handler that a navigation triggers. Check that each dialog opened, that the click returned, that the answer reached the page (the value of `confirm` and of `prompt`), and that calls work again afterwards. `mcp`: the same through the tools, also with `wait_for_navigation` on the click, and in a build without `expect`.
 
 ---
 
@@ -96,6 +99,7 @@ This file ranks the work on `zendriver-mcp` as a model meets it, from driving th
 
 - **Seen:** on `https://news.ycombinator.com/?p=2`, `browser_find_all` with `text_exact: "login"` returns a `<td>` (117 px wide), then a `<span>`, then the `<a>` (32 px wide, at the right edge of the cell). `browser_click` takes the first, clicks the middle of the cell, returns `{"ok": true}`, and the page doesn't navigate. With `wait_for_navigation: true` the same click fails after 30 s with advice to retry with a larger `timeout_ms`.
 - **Shares with TODO.md:** "Text selectors pick the wrong element" (prefer the deepest rendered match; don't match `<title>`, `<script>`, `<style>`). The fixture is `/table-link`.
+- **Fix candidate:** one JavaScript tree walk that takes the kind of match (substring, exact or regex) as a parameter. It replaces the XPath of `text_exact` and the separate scripts of `text` and `text_regex`, and 5d then only has to let it enter shadow roots. Don't repair the XPath: 5d would throw that away.
 - **Say in the fix:**
   - what a query for several results keeps (`browser_find_all` above returns all three);
   - whether MCP's predicate mode follows (`tag` or `attrs` with `text_exact` goes through `text_equals` in `tools/find.rs`, another path);
@@ -125,6 +129,7 @@ This file ranks the work on `zendriver-mcp` as a model meets it, from driving th
 ### 4e. `browser_element_state` reports neither `value` nor `checked`
 
 - **Seen:** after clicking a checkbox, its state has `attrs`, `text`, the two HTML fields, the two boxes, `visible` and `enabled`, and doesn't say whether it is checked. The same goes for the text in an input and the chosen option of a `<select>`.
+- **Do this after 5b, if the tool is still needed then.** 5b's snapshot can give the value and the checked state of every control on the page.
 - **Fix candidate:** `value` and `checked` read from the element's live properties, not from its attributes, and `checked: false` written out.
 - **Shares with TODO.md:** the section "Decided, not yet implemented" already decides how `in_viewport` gets filled (`Element::is_in_viewport()`); it is absent from every reply today. Don't design it again here.
 - **Test** `mcp`: `/controls` lacks a checkbox and a text input; add them, or extend the checkbox page in `tests/integration_actions.rs`.
@@ -139,7 +144,7 @@ This file ranks the work on `zendriver-mcp` as a model meets it, from driving th
 
 ## 5. What the agent sees, and how many tools it is shown
 
-### 5a. Slim the tool schemas. This hides nothing.
+### 5a. Slim the tool schemas
 
 - **Seen:** `tools/list` is 265 KB for 74 tools: 144 KB of input schemas, 84 KB of output schemas, 30 KB of descriptions. TODO.md's "about 215 KB" is the figure of October.
   - 16 tools carry the selector: 14 flatten it into their input (3.5 KB each), and `browser_html` and `browser_screenshot` take it as a nested `selector` (4.2 KB each). Together 57.5 KB.
@@ -150,9 +155,10 @@ This file ranks the work on `zendriver-mcp` as a model meets it, from driving th
 - **Fix candidates, smallest first:**
   - Pass `name` and `instructions` to `#[tool_handler(router = ...)]` in `server.rs`. The instructions say what the usual loop is and which tool shows the page.
   - Write the field descriptions for the model, apart from the rustdoc, and measure what that saves with the input shape unchanged.
-  - One field (`target` here) in place of the selector's fields, in all 16 tools. This breaks existing callers; see `SEMVER.md`.
+  - One field (`target` here) in place of the selector's fields, in every tool that takes them. This breaks existing callers (see `SEMVER.md`), so design it together with 5b's refs and land both at once. The old fields don't stay beside it, because the list would be longer for as long as it had both.
   - Output schemas: a client may validate `structuredContent` against them even when it doesn't show them to a model, so shorten their descriptions before considering their removal. Each tool's schema is a document of its own in `tools/list`, so two tools can't share a type's definition: the rule list goes out once for each tool that returns it.
-- **Decision:** the name and grammar of that one field (survey Playwright's selector strings and what the other browser MCP servers take), and whether the old fields stay beside it for a while.
+- **What to expect:** the deletions and merges of 1b and 5c, with one `target` field of about 200 characters, make the input schemas and the descriptions about 36% smaller (computed from the `tools/list` of 2026-12-20, without the options that the merges add). A larger cut has to come from shorter descriptions.
+- **Decision:** the name and grammar of that one field (survey Playwright's selector strings and what the other browser MCP servers take).
 - **Shares with TODO.md:** "Tool list is about 215 KB", with its test: a size budget asserted on the real `tools/list` reply.
 
 ### 5b. A compact snapshot with element refs, and action results that say what changed
@@ -162,7 +168,7 @@ This is the remodel. The tools follow the shape of the Rust API, and the server 
 - **Seen:**
   - A whole page reaches the agent only as HTML (1b) or as a screenshot. `browser_find_all`, `browser_get_links` and `browser_element_state` return parts of it.
   - `browser_html` leaves out the content of shadow roots, and of iframes' documents (a registered frame's document can be read with `frame_id`, one call each). That Reddit page has 611 elements with an open shadow root.
-  - `browser_click`, `browser_type` and `browser_press` answer `{"ok": true}`, plus the page's HTML when asked with `return_snapshot`. They don't say whether the URL changed, a tab opened or a dialog opened. The agent finds out with more calls, or doesn't (3, 4a).
+  - `browser_click`, `browser_type` and `browser_press` answer `{"ok": true}`. They don't say whether the URL changed, a tab opened or a dialog opened. The agent finds out with more calls, or doesn't (3, 4a).
 - **Fix candidate:** a snapshot tool that returns the page as an indented tree of roles and names, with a short ref for each element that can be acted on, including those in shadow roots and frames. The field of 5a takes a ref. Each action's result carries compact facts about what changed (the URL and title if they changed, a tab that opened, an open dialog). Keep the tree itself opt-in or within a budget, so that the most frequent calls stay small.
 - **Say in the design:**
   - what a ref belongs to (session, tab, frame, document) and when it expires. An expired ref must fail as stale and must not be resolved again by a selector and an index, as `element/refresh.rs` does for handles;
@@ -173,30 +179,39 @@ This is the remodel. The tools follow the shape of the Rust API, and the server 
   - It gives the live value of an input and of a `<select>`, and whether a checkbox is checked, and it includes closed shadow roots.
   - One call covers one document. A button in a same-site iframe was missing, so each frame needs its own call (`frameId`), and a cross-site iframe needs one on its own session.
 - **Research first, for the accessibility tree:** what `getFullAXTree` costs on the four large pages of 1b, and whether the page can observe that the tree was built.
-- **Depends on:** 5a for the field; 2 and 3 for the dialog and the new tab in a result; 6 for refs inside cross-site iframes (or scope the first version to the frames that the server lists).
+- **Depends on:** 5a's field, which lands with it; 2 and 3 for the dialog and the new tab in a result; 6 for refs inside cross-site iframes (or scope the first version to the frames that the server lists).
 
-### 5c. Put the tools in groups, and leave some groups off by default
+### 5c. Delete and merge tools, and put the risky options behind server flags
 
-- **Measured:** counting input schemas and descriptions only (176 KB of the 265 KB), a core of 30 tools is 84 KB and the other 44 tools are 92 KB. Of the core's 84 KB, 43.5 KB is the selector in 12 tools, which 5a shrinks. So do 5a first, and measure again.
-  - The core that was measured: `browser_open`, `_close`, `_status`, `_goto`, `_back`, `_forward`, `_reload`, `_wait_for_load`, `_wait_for_url`, `_wait_for_idle`, `_html`, `_screenshot`, `_find`, `_find_all`, `_element_state`, `_click`, `_hover`, `_type`, `_press`, `_set_value`, `_clear`, `_scroll`, `_upload`, `_evaluate`, `_tab_list`, `_tab_new`, `_tab_switch`, `_tab_close`, `_frame_list`, `_get_links`.
-- **The stronger reason is safety.** An agent reads pages that it can't trust, and a page can carry instructions. These give such instructions more reach:
+- **Decided 2026-12-23:** the list gets shorter because tools are deleted and merged. An earlier version of this item hid groups of tools behind a flag. That would have kept all the code and added the grouping to it, and it couldn't have switched off an option of a tool that stays.
+- **Delete, because another tool does the same:**
+  - `browser_frame_goto`. `Frame::goto` refuses every frame but the tab's main one, and `browser_goto` navigates that. The tool's description says that it works on a cross-site iframe, which is false.
+  - `browser_focus`. `browser_type`, `browser_press` and `browser_key_sequence` focus the element themselves. Where only the focus is wanted, `browser_evaluate` can call `focus()`.
+  - `browser_clear`. Its `mode: value` runs the same script as `browser_set_value` with an empty `value`. For its `mode: backspace`, `browser_key_sequence` can send select-all and then Backspace.
+- **Merge, because each of these does something that the other tool lacks today:**
+  - `browser_tab_activate` into `browser_tab_switch`. A switch only changes which tab the tools act on, so that tab can stay in the background, where it doesn't render (`role` queries and the stability check then wait for a frame). Let a switch always bring the tab to the front, as Playwright's server does (`packages/playwright-core/src/tools/backend/context.ts`).
+  - `browser_tap` into `browser_click`, as an option. `browser_mouse` can tap too, but only at coordinates: it doesn't scroll to an element or wait until the element is actionable.
+  - `browser_scroll_into_view` into `browser_scroll`, which takes only a distance today: let it take an element instead of the distance.
+- **Not settled, because each has a use of its own:**
+  - `browser_set_stealth_profile` sets the profile and the overrides for later calls of `browser_open`. `browser_open` takes a profile and a persona, but not the overrides, so they would have to move there. The session default would then go, and with it TODO.md's "a per-launch `stealth_profile` becomes the session default".
+  - `browser_bypass_insecure_warning` can't be replaced by typing into `<body>` once 4c refuses that.
+  - `browser_set_user_agent`, `browser_search_resources` and `browser_gpu_devices`: ask whether anyone needs them.
+  - Merges: `browser_evaluate` with `browser_evaluate_main`; back, forward and reload; the five `browser_intercept_*` tools; the five `browser_cookies_*` tools; the four `browser_storage_*` tools. A merge saves less than the count suggests, since each option still has to be described: compare the sizes before and after.
+- **The risky options.** An agent reads pages that it can't trust, and a page can carry instructions. These give such instructions more reach:
   - reading local files: `browser_upload`, `browser_cookies_persist` when it loads, `tracker_blocklist` of `browser_open`;
   - writing to a path on the host: `save_path` of `browser_screenshot`, `browser_pdf` and `browser_save_mhtml`; `save_to` of `browser_expect_register`; `browser_cookies_persist`; `browser_set_download_path`;
   - `browser_request` (sends requests with the browser's cookies), `browser_install_chrome` (downloads a binary), `browser_evaluate_main` (runs in the page's own world), and `proxy` and `preferences` of `browser_open`.
 
-  Some of these are options of tools that belong in any core (a screenshot), so a group has to switch off an option where it is used, not only whole tools.
-- **Not measured:** whether a model chooses better among fewer tools. The list has near-duplicates (`browser_evaluate` / `browser_evaluate_main`, `browser_type` / `browser_set_value`, `browser_find` / `browser_element_state`, `browser_click` / `browser_tap` / `browser_mouse`). The eval sets in `crates/zendriver-mcp/tests/evaluations/` and `crates/zendriver-mcp/tests/evals/` could compare two lists, with tasks that don't name the tool to use.
-- **Costs:** an agent can't discover a tool that is off, so a person restarts the server with a flag; and the grouping is one more thing to keep, while the code stays the same size.
-- **Fix candidate:** rmcp 2.2.0's `ToolRouter::disable_route` removes a tool from the list and refuses a call to it, so one configuration at the shared router serves both. Stdio and HTTP build their handlers apart (`transport/http.rs`); `plugins/zendriver/.mcp.json`, the coverage ledger and the published tool counts change with the default.
-- **Decision:** which groups are on by default (the WAF solvers are what sets this server apart), the flag's name (survey: Playwright's MCP server has `--caps`), and new wording for CLAUDE.md's coverage rule: "reachable through a tool in some group".
-- **Merges to consider with it:** `browser_evaluate` and `browser_evaluate_main`; back, forward and reload; the five `browser_intercept_*` tools.
-- **Test** `mcp`, over both transports: a tool of a group that is off is absent from `tools/list`, and a direct call to it is refused.
+  Whoever starts the server should say what it may reach, with flags of the server, as for Playwright's (`--allow-unrestricted-file-access`, `--output-dir`, `--proxy-server`). One check for each kind of access serves every tool that has it. **Decision:** the flags' names, and what is allowed without them (survey first).
+- **Costs:** callers of a deleted tool break. `plugins/zendriver/skills/advanced/SKILL.md`, the READMEs, the book and the published tool counts change, and in the coverage ledger the API of a deleted tool gets `excluded = "<reason>"`. The tools come from upstream, so later changes that upstream makes to them won't fit.
+- **Not measured:** whether a model chooses better among fewer tools. The eval sets in `crates/zendriver-mcp/tests/evaluations/` and `crates/zendriver-mcp/tests/evals/` could compare two lists, with tasks that don't name the tool to use.
+- **Test** `mcp`: after `browser_tab_switch`, the page's `document.visibilityState` is `visible`; a touch click reaches a page that listens for `touchstart`, after scrolling to it. Over both transports: a call that needs an access that wasn't allowed is refused, and the error names the flag.
 
 ### 5d. `css` and `text` selectors don't enter shadow roots, and `role` does
 
 - **Seen:** a button in an open shadow root isn't found by `css: "#shadowbtn"` or by `text: "Shadow button"`, and is found and clicked by `role: "button", role_name: "Shadow button"`.
 - **Why:** `css` and `text` search with `querySelectorAll` and XPath, which stop at a shadow root, and `role` asks the accessibility tree, which includes closed roots too. An agent can't predict which selector reaches what.
-- **Fix candidate:** `css` and `text` enter open roots, as Playwright's do (survey first). Keep what `role` reaches today: `crates/zendriver/tests/role_selector.rs` tests its reach into closed roots. Say what `css` and `text` do at a closed root. `text_exact` is an XPath (`text_exact_xpath`), so this replaces the code that 4a changes: do 4a first, and define the innermost match across a shadow boundary.
+- **Fix candidate:** `css` and `text` enter open roots, as Playwright's do (survey first). Keep what `role` reaches today: `crates/zendriver/tests/role_selector.rs` tests its reach into closed roots. Say what `css` and `text` do at a closed root. 4a comes first and leaves one tree walk for the text selectors, which this item extends: define the innermost match across a shadow boundary.
 - **Test** `chrome`: a new fixture with an open and a closed root, for `css`, `text`, `text_exact` and `role`, from a tab and from an element.
 
 ### 5e. One lock for the whole session
