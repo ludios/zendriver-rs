@@ -1,8 +1,14 @@
 //! [`TargetObserver`] trait — fires on each new attached target while the
 //! target is paused at the debugger.
 
+use std::sync::{Mutex, PoisonError};
+
+use serde_json::Value;
+use tokio::sync::oneshot;
+
 use crate::connection::Connection;
 use crate::error::CallError;
+use crate::frame::CdpRpcError;
 
 /// Observer fired on every new [`Target.attachedToTarget`] event before the
 /// debugger releases the target.
@@ -21,6 +27,15 @@ use crate::error::CallError;
 /// every remaining observer has run, so a non-critical, slow observer can't
 /// hang the target *or* block observers registered after it.
 ///
+/// One kind of target can't be set up like that: a tab that can't reach its
+/// opener, as a `target="_blank"` link opens it. Chrome answers most commands
+/// to it only after its release, once its site has responded. An observer
+/// sets it up with [`PausedSession::apply`], which doesn't wait for such an
+/// answer; Chrome still runs the commands before the page's first script. The
+/// transport awaits the answers after the release, and if Chrome refused a
+/// command, closes the tab. It also closes such a tab, instead of detaching
+/// it, for the failures above.
+///
 /// `zendriver-stealth::StealthObserver` implements this trait to install
 /// patches on every new page target before the page's first script runs.
 ///
@@ -38,6 +53,21 @@ pub trait TargetObserver: Send + Sync {
 
     /// Called when a target detaches. Default: no-op.
     async fn on_target_detached(&self, _session_id: &str) {}
+
+    /// Called when the setup of the target of session `session_id` has
+    /// ended, for every observer in the chain. Default: no-op.
+    ///
+    /// `outcome` is `Ok` once the target runs and Chrome has accepted every
+    /// command that an observer gave to [`PausedSession::apply`]. For a tab
+    /// that can't reach its opener, that takes until its site has responded.
+    /// It is `Err` when the setup failed; the transport detaches or closes
+    /// the target once this has returned. (Then the chain may have stopped
+    /// before this observer's [`Self::on_target_attached`].)
+    ///
+    /// Not called for a target that went away during its setup:
+    /// [`Self::on_target_detached`] is called for that one.
+    async fn on_target_setup_ended(&self, _session_id: &str, _outcome: Result<(), &ObserverError>) {
+    }
 
     /// Stable identifier used in actor diagnostics (`error!` / `warn!` records).
     fn name(&self) -> &'static str;
@@ -114,6 +144,19 @@ pub enum ObserverFailurePolicy {
     BestEffort,
 }
 
+/// A command that [`PausedSession::apply`] has sent and whose answer Chrome
+/// gives only after the target's release.
+#[derive(Debug)]
+pub(crate) struct Unanswered {
+    /// The [`TargetObserver::name`] of the observer that sent it.
+    pub(crate) observer: &'static str,
+    pub(crate) method: String,
+    /// Gets the answer; closes without one if the connection's actor dies.
+    pub(crate) reply: oneshot::Receiver<Result<Value, CdpRpcError>>,
+    /// Whether an error doesn't matter.
+    pub(crate) tolerates: fn(&CallError) -> bool,
+}
+
 /// Scope passed to [`TargetObserver::on_target_attached`] — a session that's
 /// currently paused at the debugger, plus a back-reference to the connection
 /// for CDP calls scoped to that session.
@@ -123,15 +166,99 @@ pub struct PausedSession<'a> {
     pub session_id: &'a str,
     /// Decoded `targetInfo` payload (target id, kind, url, ...).
     pub target_info: &'a TargetInfo,
+    /// Whether the target is paused at its start, until the observers have
+    /// run. `false` for one that was running already when zendriver attached
+    /// to it, as after a `connect` or a reconnect.
+    pub waiting_for_debugger: bool,
     pub(crate) conn: &'a Connection,
     /// The [`Connection::connection_generation`] whose socket attached the
     /// session.
     pub(crate) generation: u64,
+    /// The [`TargetObserver::name`] of the observer this was made for.
+    pub(crate) observer: &'static str,
+    /// Where [`Self::apply`] puts the commands whose answers the actor awaits
+    /// after the release. `None` if Chrome answers while the target is
+    /// paused.
+    pub(crate) unanswered: Option<&'a Mutex<Vec<Unanswered>>>,
 }
 
 impl<'a> PausedSession<'a> {
-    /// Send a CDP command scoped to this paused session's `sessionId`.
-    /// Convenience over reaching for [`PausedSession::connection`] manually.
+    /// Send `method`, a command that sets the target up, with `params`, and
+    /// have a refusal fail the target's setup.
+    ///
+    /// Waits for Chrome's answer, unless the target is one to which Chrome
+    /// answers only after the release (see [`Self::answers_while_paused`]).
+    /// For such a target, this returns once the command is on its way, and
+    /// the transport awaits the answer after the release. Either way, the
+    /// commands reach Chrome in the order of the calls, and before the page
+    /// runs its first script.
+    ///
+    /// # Errors
+    ///
+    /// [`ObserverError::Refused`] if Chrome has answered with an error, and
+    /// [`ObserverError::Call`] if it couldn't answer: for the observer to
+    /// return.
+    pub async fn apply(
+        &self,
+        method: impl Into<String>,
+        params: Value,
+    ) -> Result<(), ObserverError> {
+        self.apply_tolerating(method, params, |_| false).await
+    }
+
+    /// [`Self::apply`], but an error for which `tolerates` returns `true`
+    /// counts as success.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Self::apply`].
+    pub async fn apply_tolerating(
+        &self,
+        method: impl Into<String>,
+        params: Value,
+        tolerates: fn(&CallError) -> bool,
+    ) -> Result<(), ObserverError> {
+        let method = method.into();
+        let Some(unanswered) = self.unanswered else {
+            let answer = self.call(method.clone(), params).await;
+            return check_answer(method, answer, tolerates);
+        };
+        let session_id = Some(self.session_id.to_owned());
+        let reply = self
+            .conn
+            .enqueue(method.clone(), params, session_id)
+            .await?;
+        let sent = Unanswered {
+            observer: self.observer,
+            method,
+            reply,
+            tolerates,
+        };
+        unanswered
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(sent);
+        Ok(())
+    }
+
+    /// Whether Chrome answers every command while the target is paused.
+    ///
+    /// `false` for a tab that can't reach its opener, as opened by a
+    /// `target="_blank"` link, or by `window.open` with `noopener`. Until
+    /// such a tab is released and its site has responded, Chrome doesn't
+    /// answer the commands that its page's renderer process implements:
+    /// `Page.enable`, `Network.enable`, `Runtime.evaluate` and most others.
+    #[must_use]
+    pub fn answers_while_paused(&self) -> bool {
+        self.unanswered.is_none()
+    }
+
+    /// Send a CDP command scoped to this paused session's `sessionId`, and
+    /// wait for Chrome's answer.
+    ///
+    /// For a command whose answer the observer needs. For any other, use
+    /// [`Self::apply`]: where [`Self::answers_while_paused`] is `false`, an
+    /// observer that waits for an answer here runs into its timeout.
     pub async fn call(
         &self,
         method: impl Into<String>,
@@ -177,6 +304,17 @@ pub enum ObserverError {
     #[error("call failed: {0}")]
     Call(#[from] CallError),
 
+    /// Chrome refused a command that sets the target up (see
+    /// [`PausedSession::apply`]).
+    #[error("Chrome refused {method}: {error}")]
+    Refused {
+        /// The CDP method, e.g. `Emulation.setTimezoneOverride`.
+        method: String,
+        /// What Chrome answered.
+        #[source]
+        error: CallError,
+    },
+
     /// The observer exceeded its per-target timeout. The actor surfaces this
     /// when constructing diagnostic output; observers don't construct it
     /// themselves.
@@ -191,6 +329,22 @@ pub enum ObserverError {
     /// variants above.
     #[error("{0}")]
     Other(String),
+}
+
+/// Turn `answer`, Chrome's answer to the setup command `method`, into the
+/// result of the setup. An error for which `tolerates` returns `true` counts
+/// as success.
+pub(crate) fn check_answer(
+    method: String,
+    answer: Result<Value, CallError>,
+    tolerates: fn(&CallError) -> bool,
+) -> Result<(), ObserverError> {
+    match answer {
+        Ok(_) => Ok(()),
+        Err(error) if tolerates(&error) => Ok(()),
+        Err(error @ CallError::Rpc(..)) => Err(ObserverError::Refused { method, error }),
+        Err(error) => Err(ObserverError::Call(error)),
+    }
 }
 
 /// Decoded `targetInfo` payload from `Target.attachedToTarget` / `targetCreated`.
@@ -219,6 +373,15 @@ pub struct TargetInfo {
     /// Browser-context id this target belongs to (incognito / profile split).
     #[serde(default, rename = "browserContextId")]
     pub browser_context_id: Option<String>,
+    /// The target id of the page that opened this one, by a link, a form or
+    /// `window.open`; also when the link says `rel="noopener"`. `None` for a
+    /// page that opened otherwise: by `Target.createTarget`, by hand, or by a
+    /// Ctrl, Shift or middle click on a link.
+    #[serde(default, rename = "openerId")]
+    pub opener_id: Option<String>,
+    /// Whether the page's script can reach its opener (`window.opener`).
+    #[serde(default, rename = "canAccessOpener")]
+    pub can_access_opener: bool,
     /// `frameId` of the iframe element that hosts this target, when present.
     /// Chrome populates this for `kind == "iframe"` OOPIF targets (Chromium
     /// 90+); used by [`crate::TargetObserver`] implementations to attach the
@@ -234,6 +397,10 @@ pub struct TargetInfo {
 #[allow(clippy::panic, clippy::unwrap_used)]
 mod tests {
     use super::*;
+    use crate::testing::MockConnection;
+    use serde_json::json;
+    use std::sync::Arc;
+    use std::time::Duration;
 
     #[test]
     fn display_observer_error_timeout_includes_duration() {
@@ -255,5 +422,187 @@ mod tests {
         assert_eq!(info.kind, "page");
         assert_eq!(info.url, "about:blank");
         assert!(info.attached);
+    }
+
+    /// Sends the commands `First` and `Second` to each target, and records
+    /// how the setups end. An error with the code -1 to `Second` doesn't
+    /// matter.
+    #[derive(Default)]
+    struct Applies {
+        /// The session id of each setup that has ended, with its error.
+        ended: Mutex<Vec<(String, Option<String>)>>,
+    }
+
+    impl Applies {
+        fn ended(&self) -> Vec<(String, Option<String>)> {
+            self.ended.lock().unwrap().clone()
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl TargetObserver for Applies {
+        async fn on_target_attached(
+            &self,
+            session: PausedSession<'_>,
+        ) -> Result<(), ObserverError> {
+            session.apply("First", json!({})).await?;
+            session
+                .apply_tolerating("Second", json!({}), |error| {
+                    matches!(error, CallError::Rpc(-1, ..))
+                })
+                .await
+        }
+
+        async fn on_target_setup_ended(
+            &self,
+            session_id: &str,
+            outcome: Result<(), &ObserverError>,
+        ) {
+            let error = outcome.err().map(ToString::to_string);
+            let ended = (session_id.to_owned(), error);
+            self.ended.lock().unwrap().push(ended);
+        }
+
+        fn name(&self) -> &'static str {
+            "applies"
+        }
+    }
+
+    const RELEASE: &str = "Runtime.runIfWaitingForDebugger";
+
+    /// A connection with an [`Applies`], to which Chrome has attached the
+    /// paused page `T` in the session `S`. The page was opened by another
+    /// one, which it can reach if `can_access_opener`.
+    async fn attached(can_access_opener: bool) -> (MockConnection, Connection, Arc<Applies>) {
+        let observer = Arc::new(Applies::default());
+        let (mock, conn) = MockConnection::pair_with_observers(vec![observer.clone()]);
+        let target = json!({
+            "targetId": "T", "type": "page", "url": "", "attached": true,
+            "openerId": "O", "canAccessOpener": can_access_opener,
+        });
+        let params = json!({ "sessionId": "S", "targetInfo": target, "waitingForDebugger": true });
+        mock.emit_event("Target.attachedToTarget", params).await;
+        (mock, conn, observer)
+    }
+
+    /// The next command that the mock gets within a second: its method and
+    /// id.
+    async fn next(mock: &mut MockConnection) -> Option<(String, u64)> {
+        mock.recv_cmd_timeout(Duration::from_secs(1)).await
+    }
+
+    /// Wait for the command `method`, which must be the next one, and return
+    /// its id.
+    async fn expect(mock: &mut MockConnection, method: &str) -> u64 {
+        let (sent, id) = next(mock).await.unwrap_or_else(|| panic!("no {method}"));
+        assert_eq!(sent, method);
+        id
+    }
+
+    /// Chrome answers most commands to a page that can't reach its opener
+    /// only once the page runs: so the transport releases it without the
+    /// answers, and reports the end of the setup when it has them all.
+    #[tokio::test]
+    async fn a_page_that_cant_reach_its_opener_is_released_before_the_answers() {
+        let (mut mock, conn, observer) = attached(false).await;
+        let first = expect(&mut mock, "First").await;
+        let second = expect(&mut mock, "Second").await;
+        let release = expect(&mut mock, RELEASE).await;
+        assert_eq!(mock.last_sent()["sessionId"], "S");
+
+        mock.reply(first, json!({})).await;
+        mock.reply(release, json!({})).await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(observer.ended(), [], "without the second answer");
+        mock.reply_err(second, -1, "an error that doesn't matter")
+            .await;
+        assert_eq!(next(&mut mock).await, None);
+        assert_eq!(observer.ended(), [("S".to_owned(), None)]);
+        conn.shutdown();
+    }
+
+    /// If one of those answers is a refusal, the transport closes the page,
+    /// after it has told the observers.
+    #[tokio::test]
+    async fn a_page_that_cant_reach_its_opener_is_closed_for_a_refusal() {
+        let (mut mock, conn, observer) = attached(false).await;
+        let first = expect(&mut mock, "First").await;
+        expect(&mut mock, "Second").await;
+        expect(&mut mock, RELEASE).await;
+        mock.reply_err(first, -32602, "not like this").await;
+        expect(&mut mock, "Target.closeTarget").await;
+        assert_eq!(mock.last_sent()["params"], json!({ "targetId": "T" }));
+        let [(session_id, Some(error))] = &observer.ended()[..] else {
+            panic!("{:?}", observer.ended());
+        };
+        assert_eq!(session_id, "S");
+        assert_eq!(
+            error,
+            "Chrome refused First: CDP RPC error [-32602] not like this"
+        );
+        conn.shutdown();
+    }
+
+    /// Every other page answers while it is paused: each command waits for
+    /// the answer to the one before it, and a refusal keeps the page from
+    /// running.
+    #[tokio::test]
+    async fn a_page_that_can_reach_its_opener_isnt_released_after_a_refusal() {
+        let (mut mock, conn, observer) = attached(true).await;
+        let first = expect(&mut mock, "First").await;
+        let early = mock.recv_cmd_timeout(Duration::from_millis(50)).await;
+        assert_eq!(early, None, "before the first answer");
+        mock.reply(first, json!({})).await;
+        let second = expect(&mut mock, "Second").await;
+        mock.reply_err(second, -32602, "not like this").await;
+        expect(&mut mock, "Target.detachFromTarget").await;
+        assert_eq!(mock.last_sent()["params"], json!({ "sessionId": "S" }));
+        assert_eq!(next(&mut mock).await, None);
+        assert_eq!(observer.ended().len(), 1);
+        assert!(observer.ended()[0].1.is_some());
+        conn.shutdown();
+    }
+
+    /// And its setup ends well once it is released.
+    #[tokio::test]
+    async fn a_page_that_can_reach_its_opener_is_released_after_the_answers() {
+        let (mut mock, conn, observer) = attached(true).await;
+        for method in ["First", "Second", RELEASE] {
+            assert_eq!(observer.ended(), [], "before {method}");
+            let id = expect(&mut mock, method).await;
+            mock.reply(id, json!({})).await;
+        }
+        assert_eq!(next(&mut mock).await, None);
+        assert_eq!(observer.ended(), [("S".to_owned(), None)]);
+        conn.shutdown();
+    }
+
+    /// A page that closes before it has answered is nothing to report, or to
+    /// close.
+    #[tokio::test]
+    async fn a_page_that_closes_before_its_answers_isnt_reported_as_failed() {
+        let (mut mock, conn, observer) = attached(false).await;
+        for method in ["First", "Second", RELEASE] {
+            expect(&mut mock, method).await;
+        }
+        let params = json!({ "sessionId": "S", "targetId": "T" });
+        mock.emit_event("Target.detachedFromTarget", params).await;
+        assert_eq!(next(&mut mock).await, None);
+        assert_eq!(observer.ended(), []);
+        conn.shutdown();
+    }
+
+    /// The page's site may never respond, and so Chrome never answer. The
+    /// wait for that doesn't keep the connection alive.
+    #[tokio::test]
+    async fn the_wait_for_a_pages_answers_doesnt_keep_the_connection_alive() {
+        let (mut mock, conn, _observer) = attached(false).await;
+        for method in ["First", "Second", RELEASE] {
+            expect(&mut mock, method).await;
+        }
+        let inner = Arc::downgrade(&conn.inner);
+        drop(conn);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(inner.upgrade().is_none(), "something holds the connection");
     }
 }

@@ -73,9 +73,9 @@ impl TargetObserver for ShadowRootObserver {
         }
         // `Page.enable` is idempotent; the stealth observer may also enable it
         // earlier in the chain, which is fine.
-        session.call("Page.enable", json!({})).await?;
+        session.apply("Page.enable", json!({})).await?;
         session
-            .call(
+            .apply(
                 "Page.addScriptToEvaluateOnNewDocument",
                 json!({
                     "source": FORCE_OPEN_SHADOW_ROOT_SCRIPT,
@@ -83,8 +83,7 @@ impl TargetObserver for ShadowRootObserver {
                     "runImmediately": true,
                 }),
             )
-            .await?;
-        Ok(())
+            .await
     }
 }
 

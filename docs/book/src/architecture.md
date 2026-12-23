@@ -81,8 +81,6 @@ user-space Futures handed back from `connection.call(...)`.
 A browser has one socket. Every target (a page, an out-of-process
 iframe, a dedicated worker) is a session on it, named by the `sessionId`
 in each frame, and frames without one belong to the browser itself.
-Chrome runs the commands of one socket in the order it gets them, so what
-the observers send on a tab's session comes before what the tab sends.
 
 ## Observer pattern
 
@@ -130,6 +128,21 @@ your observers, and releases them. They end with their page.
 The same observer chain re-applies stealth on every new tab — that's
 why `Browser::new_tab()` gives you a fully stealth-patched tab without
 extra code.
+
+One kind of tab can't be set up before it runs: one that can't reach its
+opener, as a `target="_blank"` link opens it (`window.opener` is null
+there), or `window.open` with `noopener`. Chrome answers `Page.enable`,
+the `Emulation` overrides and most other commands to such a tab only once
+its site has responded, for which it must have been released. So an
+observer sets a target up with `PausedSession::apply`, which awaits
+Chrome's answer on every other target, and on such a tab returns as soon
+as the command is on its way. Then zendriver releases the tab, and awaits
+the answers. Chrome still runs the commands before the page's first script.
+But when it refuses one, the page may have run without that setting, so
+zendriver closes the tab. (On every other target, a refused command keeps the
+page from running at all.) An observer that waits for the answer to such a
+command there (`PausedSession::call`) runs into its timeout, which also
+closes the tab.
 
 Pages that are open already when zendriver turns on auto-attach are the
 exception to the pause: the main tab (zendriver waits for Chrome to open

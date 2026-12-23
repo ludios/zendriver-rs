@@ -17,7 +17,7 @@ use crate::actor::{
 };
 use crate::dialogs::{self, Needs};
 use crate::error::{CallError, TransportError};
-use crate::frame::{AccountedRawEvent, RawEvent};
+use crate::frame::{AccountedRawEvent, CdpRpcError, RawEvent};
 use crate::observer::TargetObserver;
 use crate::routes::{self, Routes};
 
@@ -290,6 +290,19 @@ async fn within(
     }
 }
 
+/// The outcome of a command that the actor answered with `reply`: the actor's
+/// own sentinel codes (which Chrome never sends) and Chrome's
+/// session-not-found code are transport errors, and every other error is a
+/// [`CallError::Rpc`].
+pub(crate) fn decode_reply(reply: Result<Value, CdpRpcError>) -> Result<Value, CallError> {
+    reply.map_err(|error| match error.code {
+        SHUTDOWN_DRAIN_CODE => CallError::Transport(TransportError::Shutdown),
+        DISCONNECTED_CODE => CallError::Transport(TransportError::Disconnected),
+        SESSION_NOT_FOUND_CODE => CallError::Transport(TransportError::SessionDetached),
+        _ => CallError::Rpc(error.code, error.message, error.data),
+    })
+}
+
 /// Which [`TransportError`] to report when the actor is no longer there — to
 /// take a command, or to answer one it already took.
 ///
@@ -436,6 +449,27 @@ impl Connection {
         params: Value,
         session_id: Option<String>,
     ) -> Result<Value, CallError> {
+        // Only a reply or a dying websocket ends this wait, so a wedged
+        // Chrome would block the caller forever: see `within`.
+        match self.enqueue(method, params, session_id).await?.await {
+            Ok(reply) => decode_reply(reply),
+            // The command was accepted but the actor dropped our reply
+            // sender without answering — it died between the two. Same
+            // question as a failed enqueue, so same answer.
+            Err(_) => Err(CallError::Transport(actor_gone_error(&self.inner))),
+        }
+    }
+
+    /// Queue the command `method` with `params` on the session `session_id`.
+    /// Returns once it is queued, with the receiver of Chrome's reply (see
+    /// [`decode_reply`]), which closes without one if the actor dies.
+    /// Commands queued one after another are sent in that order.
+    pub(crate) async fn enqueue(
+        &self,
+        method: String,
+        params: Value,
+        session_id: Option<String>,
+    ) -> Result<oneshot::Receiver<Result<Value, CdpRpcError>>, CallError> {
         // Clone the current sender out from under the lock, then release the
         // guard before the `.await` — `std::sync::Mutex` must not be held
         // across an await point, and a concurrent `reconnect()` swap is fine
@@ -459,25 +493,7 @@ impl Connection {
             })
             .await
             .map_err(|_| CallError::Transport(actor_gone_error(&self.inner)))?;
-
-        // Only a reply or a dying websocket ends this wait, so a wedged
-        // Chrome would block the caller forever: see `within`.
-        match reply_rx.await {
-            Ok(Ok(v)) => Ok(v),
-            // The actor's own sentinel codes (which Chrome never sends)
-            // and Chrome's session-not-found code map to transport
-            // errors; everything else surfaces as a typed RPC error.
-            Ok(Err(rpc_err)) => Err(match rpc_err.code {
-                SHUTDOWN_DRAIN_CODE => CallError::Transport(TransportError::Shutdown),
-                DISCONNECTED_CODE => CallError::Transport(TransportError::Disconnected),
-                SESSION_NOT_FOUND_CODE => CallError::Transport(TransportError::SessionDetached),
-                _ => CallError::Rpc(rpc_err.code, rpc_err.message, rpc_err.data),
-            }),
-            // The command was accepted but the actor dropped our reply
-            // sender without answering — it died between the two. Same
-            // question as a failed enqueue, so same answer.
-            Err(_) => Err(CallError::Transport(actor_gone_error(&self.inner))),
-        }
+        Ok(reply_rx)
     }
 
     /// Subscribe to all events on this connection (no filtering).

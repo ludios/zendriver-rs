@@ -498,7 +498,7 @@ impl TargetObserver for StealthObserver {
             return Ok(());
         }
 
-        session.call("Page.enable", json!({})).await?;
+        session.apply("Page.enable", json!({})).await?;
 
         // UA override — Emulation.setUserAgentOverride carries the Client-Hints
         // metadata too, so we don't have to send Network.setUserAgentOverride
@@ -526,7 +526,7 @@ impl TargetObserver for StealthObserver {
             None => self.fingerprint.ua_metadata.clone(),
         };
         session
-            .call(
+            .apply(
                 "Emulation.setUserAgentOverride",
                 json!({
                     "userAgent": &self.fingerprint.ua_string,
@@ -572,27 +572,19 @@ impl TargetObserver for StealthObserver {
         }
         if self.profile.kind() == ProfileKind::Spoofed && reportable {
             session
-                .call(
+                .apply(
                     "Emulation.setHardwareConcurrencyOverride",
                     json!({ "hardwareConcurrency": cores }),
                 )
                 .await?;
             if let Some(tier) = self.cpu_tier {
-                let reply = session
-                    .call(
+                session
+                    .apply_tolerating(
                         "Emulation.setCPUPerformanceOverride",
                         json!({ "performanceTier": tier }),
+                        |error| matches!(error, CallError::Rpc(-32601, ..)),
                     )
-                    .await;
-                if matches!(reply, Err(CallError::Rpc(-32601, ..))) {
-                    tracing::debug!(
-                        tier,
-                        "Chrome lacks Emulation.setCPUPerformanceOverride (added in 153); \
-                         the page reports the host's CPU tier"
-                    );
-                } else {
-                    reply?;
-                }
+                    .await?;
             }
         }
 
@@ -601,7 +593,7 @@ impl TargetObserver for StealthObserver {
         // needs its own: without it, the iframe's document stays unfocused
         // when its page focuses the iframe.
         session
-            .call(
+            .apply(
                 "Emulation.setFocusEmulationEnabled",
                 json!({ "enabled": true }),
             )
@@ -609,7 +601,7 @@ impl TargetObserver for StealthObserver {
 
         if let Some(ref tz) = self.fingerprint.timezone {
             session
-                .call("Emulation.setTimezoneOverride", json!({ "timezoneId": tz }))
+                .apply("Emulation.setTimezoneOverride", json!({ "timezoneId": tz }))
                 .await?;
         }
         // Keep the JS-visible locale (navigator.language, Intl) coherent with
@@ -629,24 +621,18 @@ impl TargetObserver for StealthObserver {
             // effect`. That is benign — the same locale is already applied —
             // and must NOT propagate: propagating detaches the target without
             // the rest of its setup (CSP bypass, the bootstrap script).
-            // Tolerate that one reply; surface every other error. (Chrome
-            // accepts a timezone override that repeats the one its process
-            // holds.)
-            match session
-                .call("Emulation.setLocaleOverride", json!({ "locale": locale }))
-                .await
-            {
-                Ok(_) => {}
-                Err(CallError::Rpc(_, ref message, _))
-                    if message.contains("locale override is already in effect") =>
-                {
-                    tracing::debug!(
-                        %locale,
-                        "locale override already in effect (set by an earlier session); tolerating"
-                    );
-                }
-                Err(e) => return Err(e.into()),
-            }
+            // Tolerate that one reply only. (Chrome accepts a timezone
+            // override that repeats the one its process holds.)
+            session
+                .apply_tolerating(
+                    "Emulation.setLocaleOverride",
+                    json!({ "locale": locale }),
+                    |error| {
+                        matches!(error, CallError::Rpc(_, message, _)
+                            if message.contains("locale override is already in effect"))
+                    },
+                )
+                .await?;
         }
         // Only on the page's session: Chrome keeps one geolocation override
         // for the whole tab, and clears it when the session that set it ends,
@@ -665,7 +651,7 @@ impl TargetObserver for StealthObserver {
                 params["accuracy"] = json!(accuracy);
             }
             session
-                .call("Emulation.setGeolocationOverride", params)
+                .apply("Emulation.setGeolocationOverride", params)
                 .await?;
         }
 
@@ -673,7 +659,7 @@ impl TargetObserver for StealthObserver {
         // bootstrap doesn't need it (see `StealthProfile::bypass_csp`).
         if self.profile.bypass_csp_enabled() {
             session
-                .call("Page.setBypassCSP", json!({ "enabled": true }))
+                .apply("Page.setBypassCSP", json!({ "enabled": true }))
                 .await?;
         }
 
@@ -689,7 +675,7 @@ impl TargetObserver for StealthObserver {
             // Running the bootstrap in the main world is the only way these
             // mutations actually affect the document under test.
             session
-                .call(
+                .apply(
                     "Page.addScriptToEvaluateOnNewDocument",
                     json!({
                         "source": &self.bootstrap,

@@ -2003,6 +2003,12 @@ impl BrowserBuilder {
     /// open): `launch` and `connect` return only once the observer chain has
     /// run on it.
     ///
+    /// Send a command that sets the target up with
+    /// [`PausedSession::apply`], not [`PausedSession::call`]: to a tab that a
+    /// `target="_blank"` link opened, Chrome answers most commands only after
+    /// the observers have run, and an observer that waits for such an answer
+    /// runs into its timeout, which closes the tab.
+    ///
     /// # Examples
     ///
     /// ```no_run
@@ -2801,6 +2807,12 @@ fn is_chrome_page(url: &str) -> bool {
 /// observers serially in registration order, so by the time this observer
 /// runs, the rest of the chain has already completed.
 ///
+/// For a tab that can't reach its opener, as a `target="_blank"` link opens
+/// it, the rest of the chain has sent its setup, and Chrome answers only once
+/// the tab's site has responded ([`PausedSession::apply`]). That may take
+/// forever, so the tab is registered before that, for a caller to see it and
+/// close it.
+///
 /// This barrier only holds when every earlier observer actually reaches
 /// completion. An earlier observer's `Err`/panic/`Required`-policy timeout
 /// detaches the target (`Target.detachFromTarget`) and stops the chain —
@@ -2937,16 +2949,23 @@ impl TargetObserver for TabRegistrar {
                 // `Tab::enable_network`. A target that is gone already (a
                 // popup that closed itself, say) is nothing to register, and
                 // nothing to detach.
-                match tab.enable_network().await {
+                let enabled = if session.answers_while_paused() {
+                    tab.enable_network().await.map_err(ObserverError::from)
+                } else {
+                    session.apply("Network.enable", json!({})).await
+                };
+                match enabled {
                     Ok(()) => {}
-                    Err(CallError::Transport(TransportError::SessionDetached)) => {
+                    Err(ObserverError::Call(CallError::Transport(
+                        TransportError::SessionDetached,
+                    ))) => {
                         debug!(
                             target_id = %session.target_info.target_id,
                             "target gone before its Network.enable was answered; not registered"
                         );
                         return Ok(());
                     }
-                    Err(e) => return Err(e.into()),
+                    Err(e) => return Err(e),
                 }
 
                 // Before the target runs (the observer chain resumes it
@@ -3117,6 +3136,19 @@ impl TargetObserver for PagesAndIframesOnly {
             .remove(session_id);
         if told {
             self.observer.on_target_detached(session_id).await;
+        }
+    }
+
+    async fn on_target_setup_ended(&self, session_id: &str, outcome: Result<(), &ObserverError>) {
+        let told = self
+            .told
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .contains(session_id);
+        if told {
+            self.observer
+                .on_target_setup_ended(session_id, outcome)
+                .await;
         }
     }
 }

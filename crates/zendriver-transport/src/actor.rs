@@ -16,12 +16,13 @@ use tokio_tungstenite::tungstenite::Message;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, error, trace, warn};
 
-use crate::connection::{Connection, ConnectionInner, GenerationEnd};
+use crate::connection::{Connection, ConnectionInner, GenerationEnd, decode_reply};
 use crate::dialogs::{Answer, DialogInfo};
 use crate::error::{CallError, TransportError};
 use crate::frame::{AccountedRawEvent, CdpCommand, CdpInbound, CdpRpcError, RawEvent};
 use crate::observer::{
-    ObserverError, ObserverFailurePolicy, PausedSession, TargetInfo, TargetObserver,
+    ObserverError, ObserverFailurePolicy, PausedSession, TargetInfo, TargetObserver, Unanswered,
+    check_answer,
 };
 use crate::routes::{self, Routes, SessionEnd};
 use crate::session::SessionHandle;
@@ -143,6 +144,20 @@ struct TargetAttached {
     session_id: String,
     #[serde(rename = "targetInfo")]
     target_info: TargetInfo,
+    #[serde(default, rename = "waitingForDebugger")]
+    waiting_for_debugger: bool,
+}
+
+impl TargetAttached {
+    /// Whether the target is a tab that Chrome has paused before it has a
+    /// page to run commands in: Chrome answers most commands to it only once
+    /// it is released and its site has responded. Those are the tabs that
+    /// can't reach their opener (seen with Chrome 157 and 159).
+    fn answers_only_once_released(&self) -> bool {
+        let target = &self.target_info;
+        let unreachable_opener = target.opener_id.is_some() && !target.can_access_opener;
+        self.waiting_for_debugger && target.kind == "page" && unreachable_opener
+    }
 }
 
 /// `Target.detachedFromTarget` event payload.
@@ -462,15 +477,6 @@ pub(crate) async fn run_actor<S>(
                                                 );
                                             }
                                             if !observers.is_empty() {
-                                                // Mirror the `attachedToTarget` path:
-                                                // observers can panic in user code, so
-                                                // wrap each call in AssertUnwindSafe +
-                                                // catch_unwind and a soft timeout. We
-                                                // can't tear down the session on
-                                                // failure (it's already detaching),
-                                                // but logging gives users a fighting
-                                                // chance to find a regression instead
-                                                // of dropping the panic silently.
                                                 let timeout_dur = match weak_inner.upgrade()
                                                 { Some(strong) => {
                                                     Connection { inner: strong }.observer_timeout()
@@ -484,33 +490,11 @@ pub(crate) async fn run_actor<S>(
                                                     .iter()
                                                     .flat_map(|obs| ended.iter().map(move |sid| (obs, sid)))
                                                 {
-                                                    let obs2 = obs.clone();
+                                                    let obs = obs.clone();
                                                     let sid = sid.clone();
-                                                    let name = obs2.name();
                                                     tokio::spawn(async move {
-                                                        let fut = obs2.on_target_detached(&sid);
-                                                        match tokio::time::timeout(
-                                                            timeout_dur,
-                                                            AssertUnwindSafe(fut).catch_unwind(),
-                                                        )
-                                                        .await
-                                                        {
-                                                            Ok(Ok(())) => {}
-                                                            Ok(Err(panic)) => {
-                                                                let msg = panic_payload(&panic);
-                                                                error!(
-                                                                    observer = name,
-                                                                    session_id = %sid,
-                                                                    panic = %msg,
-                                                                    "detached-target observer panicked",
-                                                                );
-                                                            }
-                                                            Err(_) => warn!(
-                                                                observer = name,
-                                                                session_id = %sid,
-                                                                "detached-target observer timed out",
-                                                            ),
-                                                        }
+                                                        let told = obs.on_target_detached(&sid);
+                                                        notify(obs.as_ref(), &sid, timeout_dur, told).await;
                                                     });
                                                 }
                                             }
@@ -617,26 +601,18 @@ pub(crate) async fn run_actor<S>(
     debug!(drain_code, "actor exit");
 }
 
-/// Run all `observers` serially against the just-attached session. Returns
-/// after either: (a) every observer succeeds — in which case we release the
-/// debugger via `Runtime.runIfWaitingForDebugger`; (b) one observer errors or
-/// panics — we detach via `Target.detachFromTarget` and return without
-/// releasing (unless its error says that Chrome detached the session already,
-/// which ends the chain quietly); or (c) an observer exceeds
-/// `observer_timeout` — behavior then depends on
-/// [`TargetObserver::failure_policy`]:
-/// [`ObserverFailurePolicy::Required`] (the default) detaches the same as
-/// (b), fail closed, so a hung observer can never leave the page running
-/// without its setup; [`ObserverFailurePolicy::BestEffort`] logs a warning
-/// and **skips only the timed-out observer**, then continues on to the
-/// remaining observers in the chain (if any) exactly as if this one had
-/// returned `Ok`. Once every remaining observer has run (or there were none
-/// left), the debugger is released the same as the success path. This
-/// matters because zendriver registers its tab-registrar observer last as a
-/// ready barrier (see `assemble_observer_chain` in `zendriver::browser`): a
-/// `BestEffort` timeout earlier in the chain must not skip the observers
-/// that come after it, or the registrar would never run and the target
-/// would leak — live and released, but absent from `BrowserInner::tabs`.
+/// Set up the just-attached target of `ev` with `observers`, release it, and
+/// tell the observers how the setup ended
+/// ([`TargetObserver::on_target_setup_ended`]). `generation` is that of the
+/// socket that attached the target, and `observer_timeout` what each observer
+/// may take.
+///
+/// If the setup fails, the target isn't released, but detached. Except for a
+/// tab that Chrome answers only once it is released
+/// ([`TargetAttached::answers_only_once_released`]): it is released before
+/// the answers to its setup commands can be awaited, and closed if one is a
+/// refusal. Such a tab is also closed for a failure before the release,
+/// because Chrome wouldn't start a detached one, which would stay blank.
 ///
 /// ## Cancellation
 ///
@@ -646,7 +622,8 @@ pub(crate) async fn run_actor<S>(
 /// by the actor loop — the spawned task therefore cannot be cancelled by
 /// the actor dropping. The task owns the [`Connection`] via the moved
 /// `conn` field below, so the underlying transport stays alive at least
-/// until the task completes naturally. The only way for in-flight CDP
+/// until the task completes naturally (or waits for a tab's site to
+/// respond). The only way for in-flight CDP
 /// calls to orphan is a runtime-wide shutdown, in which case the entire
 /// process is tearing down and the calls are moot.
 async fn handle_target_attached(
@@ -656,83 +633,171 @@ async fn handle_target_attached(
     observers: Vec<Arc<dyn TargetObserver>>,
     observer_timeout: Duration,
 ) {
-    let session_id = ev.session_id.clone();
+    const RELEASE: &str = "Runtime.runIfWaitingForDebugger";
+    let session_id = ev.session_id.as_str();
+    let on_session = || Some(session_id.to_owned());
+    let connection = Arc::downgrade(&conn.inner);
+    let late = ev.answers_only_once_released();
+    let unanswered = Mutex::new(Vec::new());
+
+    let mut setup = run_observers(
+        &conn,
+        generation,
+        &ev,
+        late.then_some(&unanswered),
+        &observers,
+        observer_timeout,
+    )
+    .await;
+    if setup.is_ok() && !late {
+        let _ = conn.call_raw(RELEASE, json!({}), on_session()).await;
+    } else if setup.is_ok() {
+        let _ = conn.enqueue(RELEASE.into(), json!({}), on_session()).await;
+        // The site may take forever to respond, which mustn't keep the
+        // connection alive.
+        drop(conn);
+        let unanswered = unanswered
+            .into_inner()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        setup = await_answers(unanswered).await;
+    }
+
+    let outcome = match &setup {
+        Ok(()) => Ok(()),
+        // An ordinary end, with nothing left to detach or close: Chrome
+        // detached the session during its setup (the page removed the
+        // iframe, or the tab was closed), or, for a late tab, the connection
+        // ended.
+        Err(SetupFailure {
+            observer,
+            error: ObserverError::Call(CallError::Transport(error)),
+        }) if late || matches!(error, TransportError::SessionDetached) => {
+            debug!(observer, %session_id, %error, "the target went away during its setup");
+            return;
+        }
+        Err(SetupFailure { observer, error }) => {
+            let then = if late { "closing the tab" } else { "detaching" };
+            error!(observer, %session_id, %error, "a target's setup failed; {then}");
+            Err(error)
+        }
+    };
     for obs in &observers {
-        let paused = PausedSession {
-            session_id: &session_id,
-            target_info: &ev.target_info,
-            conn: &conn,
-            generation,
+        let told = obs.on_target_setup_ended(session_id, outcome);
+        notify(obs.as_ref(), session_id, observer_timeout, told).await;
+    }
+    if outcome.is_err()
+        && let Some(inner) = connection.upgrade()
+    {
+        let (method, params) = if late {
+            let target_id = &ev.target_info.target_id;
+            ("Target.closeTarget", json!({ "targetId": target_id }))
+        } else {
+            let params = json!({ "sessionId": session_id });
+            ("Target.detachFromTarget", params)
         };
-        let name = obs.name();
-        let fut = obs.on_target_attached(paused);
-        match tokio::time::timeout(observer_timeout, AssertUnwindSafe(fut).catch_unwind()).await {
+        let _ = Connection { inner }.call_raw(method, params, None).await;
+    }
+}
+
+/// Why the setup of a target failed.
+struct SetupFailure {
+    /// The [`TargetObserver::name`] of the observer whose setup it was.
+    observer: &'static str,
+    error: ObserverError,
+}
+
+/// Run `observers` one after another on the just-attached target of `ev`,
+/// each for at most `observer_timeout`, until one fails: it returns an error,
+/// panics, or runs out of time.
+///
+/// An observer with [`ObserverFailurePolicy::BestEffort`] that runs out of
+/// time doesn't fail: it is skipped, and the later ones still run. This
+/// matters because zendriver registers its tab-registrar observer last as a
+/// ready barrier (see `assemble_observer_chain` in `zendriver::browser`): if
+/// a `BestEffort` timeout skipped the observers after it, the registrar would
+/// never run and the target would leak — live and released, but absent from
+/// `BrowserInner::tabs`.
+///
+/// `unanswered` collects the commands whose answers the caller must await
+/// after the release (see [`PausedSession::apply`]); `None` if Chrome answers
+/// before it.
+async fn run_observers(
+    conn: &Connection,
+    generation: u64,
+    ev: &TargetAttached,
+    unanswered: Option<&Mutex<Vec<Unanswered>>>,
+    observers: &[Arc<dyn TargetObserver>],
+    observer_timeout: Duration,
+) -> Result<(), SetupFailure> {
+    for obs in observers {
+        let observer = obs.name();
+        let paused = PausedSession {
+            session_id: &ev.session_id,
+            target_info: &ev.target_info,
+            waiting_for_debugger: ev.waiting_for_debugger,
+            conn,
+            generation,
+            observer,
+            unanswered,
+        };
+        let run = AssertUnwindSafe(obs.on_target_attached(paused)).catch_unwind();
+        let error = match tokio::time::timeout(observer_timeout, run).await {
             Ok(Ok(Ok(()))) => continue,
-            // Chrome detached the session during its setup (the page removed
-            // the iframe, or the tab was closed): an ordinary end, with
-            // nothing left to detach.
-            Ok(Ok(Err(ObserverError::Call(CallError::Transport(
-                TransportError::SessionDetached,
-            ))))) => {
-                debug!(observer = name, %session_id, "the target went away during its setup");
-                return;
-            }
-            Ok(Ok(Err(e))) => {
-                error!(observer = name, %session_id, error = %e, "observer failed; detaching");
-                detach_target(&conn, &session_id).await;
-                return;
-            }
-            Ok(Err(panic)) => {
-                let msg = panic_payload(&panic);
-                error!(observer = name, %session_id, panic = %msg, "observer panicked; detaching");
-                detach_target(&conn, &session_id).await;
-                return;
-            }
+            Ok(Ok(Err(error))) => error,
+            Ok(Err(panic)) => ObserverError::Panicked(panic_payload(&panic)),
             Err(_) => match obs.failure_policy() {
-                ObserverFailurePolicy::Required => {
-                    // Same severity as the Err/panic branches above: a Required
-                    // observer timing out is a fail-closed detach, not a
-                    // best-effort skip — log it at error!, not warn!.
-                    error!(
-                        observer = name,
-                        %session_id,
-                        "observer timed out; detaching (fail-closed)"
-                    );
-                    detach_target(&conn, &session_id).await;
-                    return;
-                }
+                ObserverFailurePolicy::Required => ObserverError::Timeout(observer_timeout),
                 ObserverFailurePolicy::BestEffort => {
                     warn!(
-                        observer = name,
-                        %session_id,
+                        observer,
+                        session_id = %ev.session_id,
                         "observer timed out; skipping (best-effort) and continuing the chain"
                     );
                     continue;
                 }
             },
-        }
+        };
+        return Err(SetupFailure { observer, error });
     }
-    let _ = conn
-        .call_raw(
-            "Runtime.runIfWaitingForDebugger",
-            json!({}),
-            Some(session_id),
-        )
-        .await;
+    Ok(())
 }
 
-/// Shared detach path for every observer failure mode (`Err`, panic, or a
-/// `Required`-policy timeout): force-detach the session via
-/// `Target.detachFromTarget` so the target is never handed back to Chrome
-/// with `Runtime.runIfWaitingForDebugger`.
-async fn detach_target(conn: &Connection, session_id: &str) {
-    let _ = conn
-        .call_raw(
-            "Target.detachFromTarget",
-            json!({ "sessionId": session_id }),
-            None,
-        )
-        .await;
+/// Await Chrome's answers to the commands `unanswered` of a released target,
+/// until one is a refusal.
+async fn await_answers(unanswered: Vec<Unanswered>) -> Result<(), SetupFailure> {
+    for command in unanswered {
+        let observer = command.observer;
+        let answer = match command.reply.await {
+            Ok(reply) => decode_reply(reply),
+            // The actor died.
+            Err(_) => Err(CallError::Transport(TransportError::Shutdown)),
+        };
+        check_answer(command.method, answer, command.tolerates)
+            .map_err(|error| SetupFailure { observer, error })?;
+    }
+    Ok(())
+}
+
+/// Run `told`, a call that tells `observer` something about the session
+/// `session_id`, for at most `timeout`. The transport can't do anything about
+/// a panic or a timeout, so it only logs them.
+async fn notify(
+    observer: &dyn TargetObserver,
+    session_id: &str,
+    timeout: Duration,
+    told: impl Future<Output = ()>,
+) {
+    let observer = observer.name();
+    match tokio::time::timeout(timeout, AssertUnwindSafe(told).catch_unwind()).await {
+        Ok(Ok(())) => {}
+        Ok(Err(panic)) => {
+            let panic = panic_payload(&panic);
+            error!(observer, %session_id, %panic, "an observer panicked when told of a target's end or setup");
+        }
+        Err(_) => {
+            warn!(observer, %session_id, "an observer timed out when told of a target's end or setup");
+        }
+    }
 }
 
 /// Best-effort extraction of a textual panic message from a `catch_unwind`

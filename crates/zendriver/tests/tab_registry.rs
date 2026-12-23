@@ -139,17 +139,11 @@ async fn launch_fails_at_once_when_an_observer_fails_on_the_main_target() {
 
 /// A `target="_blank"` link opens a tab that can't reach its opener
 /// (Chrome's default for such links: `window.opener` is null there, and CDP
-/// reports `canAccessOpener: false`). Until such a tab is released with
-/// `Runtime.runIfWaitingForDebugger`, Chrome doesn't answer the commands
-/// that set up its page, `Page.enable` among them. So an observer that
-/// awaits such an answer before the release (the stealth observer does)
-/// times out; the target is then detached, never loads, and never gets a
-/// `Tab` in `Browser::tabs`. A tab that can reach its opener, as after a
-/// plain `window.open(url)`, answers at once, and isn't affected.
+/// reports `canAccessOpener: false`). Chrome answers most of the commands
+/// that set up such a tab only once it is released, so the observers can't
+/// wait for the answers.
 #[tokio::test]
-#[ignore = "known bug, TODO P0 'A target=\"_blank\" link opens a dead tab': the stealth \
-            observer awaits an answer that Chrome gives only after the tab is released"]
-async fn known_bug_a_target_blank_link_opens_a_tab() {
+async fn a_target_blank_link_opens_a_tab() {
     let opener = Html("<!doctype html><a id='link' href='/plain' target='_blank'>Plain</a>");
     let routes = Router::new().route("/opener", get(move || async move { opener }));
     let server = FixtureServer::start_with(routes).await;
