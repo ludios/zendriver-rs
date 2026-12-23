@@ -35,13 +35,12 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::sync::Mutex;
-use zendriver::{Frame, Tab, ZendriverError};
 
 use crate::errors::{McpServerError, map_error};
 use crate::selectors::Selector;
 use crate::snapshot::html_trim;
 use crate::state::SessionState;
-use crate::tools::common::current_tab;
+use crate::tools::common::{current_tab, lookup_frame};
 use crate::tools::find::resolve;
 
 // ---------- browser_html --------------------------------------------------
@@ -126,24 +125,6 @@ pub async fn html(state: Arc<Mutex<SessionState>>, input: HtmlInput) -> Result<S
     } else {
         raw
     })
-}
-
-/// Look up a `Frame` on `tab` by id — mirror of `tools::find::lookup_frame`
-/// (kept inline rather than re-exported to avoid bloating the `find`
-/// module's public surface).
-async fn lookup_frame(tab: &Tab, frame_id: &str) -> Result<Frame, ErrorData> {
-    let frames = tab
-        .frames()
-        .await
-        .map_err(|e| map_error(McpServerError::from(e)))?;
-    frames
-        .into_iter()
-        .find(|f| f.id() == frame_id)
-        .ok_or_else(|| {
-            map_error(McpServerError::from(ZendriverError::FrameNotFound(
-                frame_id.to_string(),
-            )))
-        })
 }
 
 // ---------- browser_screenshot --------------------------------------------
