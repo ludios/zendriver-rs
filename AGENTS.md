@@ -223,12 +223,13 @@ Automatically commit your changes with this commit template:
 	Only if needed: a longer description of the change being made, esp. why. Never _start_ a paragraph writing about the prior state of the code here, except where it is very needed; in those cases be very explicit with e.g. "Previously, "
 
 	Model-output: model name e.g. Claude Mythos 5.2
+	Model-output: another, if > 1
 
 	Session-file: ~/.claude/projects/[...]/[...].jsonl
 
 # Code review after each commit
 
-After each commit made, get it reviewed by Codex and by Claude, at xhigh reasoning effort (but Claude's fallback model at a lower effort), by running this in the repository's top directory, in one Bash call with `run_in_background` (the reviews can take many minutes):
+After each commit made, get it reviewed by other agents, by running this in the repository's top directory, in one Bash call with `run_in_background` (the reviews can take many minutes):
 
 	review-commits <sha>
 
