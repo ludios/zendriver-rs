@@ -21,8 +21,8 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 use support::{McpServer, Transport};
 use zendriver_testkit::{
-    ChromeTree, FixtureServer, PROBE_JS, PROBE_PATH, assert_eventually, assert_not_before,
-    check_known_disagreements, disagreements,
+    ChromeTree, FixtureServer, PROBE_JS, PROBE_PATH, assert_not_before, check_known_disagreements,
+    disagreements,
 };
 
 /// How long the server gets to exit once told to stop.
@@ -31,27 +31,6 @@ const SERVER_EXIT_WITHIN: Duration = Duration::from_secs(10);
 /// How long Chrome's processes get to exit once the server has stopped or
 /// closed the browser.
 const CHROME_EXIT_WITHIN: Duration = Duration::from_secs(10);
-
-/// Bound on waiting for a page to load.
-const LOAD_WITHIN: Duration = Duration::from_secs(10);
-
-/// Open a browser through `server` (with `open_args`) and load `url`,
-/// waiting for its `load` event by polling the page. A poll that fails, as
-/// one can while the page swaps documents, is tried again.
-async fn open_at(server: &mut McpServer, open_args: Value, url: &str) {
-    server.open(open_args).await;
-    server.call("browser_goto", json!({ "url": url })).await;
-    assert_eventually(LOAD_WITHIN, &format!("{url} finishes loading"), || async {
-        let state = server
-            .try_call(
-                "browser_evaluate",
-                json!({ "expression": "location.href + ' ' + document.readyState" }),
-            )
-            .await;
-        state.is_ok_and(|s| s["value"] == format!("{url} complete"))
-    })
-    .await;
-}
 
 /// Panic unless every process of `chrome` exits within
 /// [`CHROME_EXIT_WITHIN`]. `after` says what should have made it exit. (The
@@ -71,7 +50,7 @@ async fn browse_and_close(transport: Transport) {
     let fixtures = FixtureServer::start().await;
     let mut server = McpServer::start(transport).await;
     let url = fixtures.url("127.0.0.1", "/plain?title=Hello");
-    open_at(&mut server, json!({}), &url).await;
+    server.open_at(json!({}), &url).await;
     let title = server
         .call(
             "browser_evaluate",
@@ -106,7 +85,7 @@ async fn text_regex_is_javascript_syntax() {
     let fixtures = FixtureServer::start().await;
     let mut server = McpServer::start(Transport::Stdio).await;
     let url = fixtures.url("127.0.0.1", "/plain?title=Hello");
-    open_at(&mut server, json!({}), &url).await;
+    server.open_at(json!({}), &url).await;
 
     let found = server
         .call("browser_find", json!({ "text_regex": "(?<=He)llo" }))
@@ -154,7 +133,9 @@ enum Stop {
 async fn chrome_exits_when_server_stops(transport: Transport, stop: Stop) {
     let fixtures = FixtureServer::start().await;
     let mut server = McpServer::start(transport).await;
-    open_at(&mut server, json!({}), &fixtures.url("127.0.0.1", "/plain")).await;
+    server
+        .open_at(json!({}), &fixtures.url("127.0.0.1", "/plain"))
+        .await;
     let mut chrome = server.chrome();
     assert!(chrome.snapshot_by_command_line().await > 1);
 
@@ -215,12 +196,9 @@ async fn probe_agrees_under_spoof_windows() {
     let fixtures = FixtureServer::start().await;
     let mut server = McpServer::start(Transport::Stdio).await;
     let url = fixtures.url("127.0.0.1", PROBE_PATH);
-    open_at(
-        &mut server,
-        json!({ "stealth_profile": "spoof_windows" }),
-        &url,
-    )
-    .await;
+    server
+        .open_at(json!({ "stealth_profile": "spoof_windows" }), &url)
+        .await;
     let probe = server
         .call("browser_evaluate_main", json!({ "expression": PROBE_JS }))
         .await;
@@ -243,7 +221,7 @@ async fn history_tools_wait_for_the_page_they_reach() {
     let fixtures = FixtureServer::start().await;
     let mut server = McpServer::start(Transport::Stdio).await;
     let first = fixtures.url("127.0.0.1", "/plain?title=First");
-    open_at(&mut server, json!({}), &first).await;
+    server.open_at(json!({}), &first).await;
     let second = fixtures.url("127.0.0.1", "/plain?title=Second");
     server.call("browser_goto", json!({ "url": second })).await;
     let back = server.call("browser_back", json!({})).await;
@@ -274,12 +252,9 @@ const FIND_WITHIN_MS: u64 = 2000;
 async fn click_reaches_a_button_below_the_fold() {
     let fixtures = FixtureServer::start().await;
     let mut server = McpServer::start(Transport::Stdio).await;
-    open_at(
-        &mut server,
-        json!({}),
-        &fixtures.url("127.0.0.1", "/below-fold"),
-    )
-    .await;
+    server
+        .open_at(json!({}), &fixtures.url("127.0.0.1", "/below-fold"))
+        .await;
     server
         .call(
             "browser_click",
@@ -299,12 +274,9 @@ async fn click_reaches_a_button_below_the_fold() {
 async fn scroll_into_view_finds_an_off_screen_element() {
     let fixtures = FixtureServer::start().await;
     let mut server = McpServer::start(Transport::Stdio).await;
-    open_at(
-        &mut server,
-        json!({}),
-        &fixtures.url("127.0.0.1", "/below-fold"),
-    )
-    .await;
+    server
+        .open_at(json!({}), &fixtures.url("127.0.0.1", "/below-fold"))
+        .await;
     server
         .call(
             "browser_scroll_into_view",
@@ -336,7 +308,7 @@ async fn cookies_get_by_url_and_delete() {
     let fixtures = FixtureServer::start().await;
     let mut server = McpServer::start(Transport::Stdio).await;
     let url = fixtures.url("127.0.0.1", "/plain");
-    open_at(&mut server, json!({}), &url).await;
+    server.open_at(json!({}), &url).await;
     server
         .call(
             "browser_evaluate_main",
@@ -380,7 +352,7 @@ async fn click_with_wait_for_navigation_reports_the_page_it_leads_to() {
     // `fresh=1`: each load of the page asks for the slow resource anew.
     let slow = fixtures.url("127.0.0.1", "/slow-load?fresh=1");
     let start = fixtures.url("127.0.0.1", "/plain?link=/slow-load%3Ffresh%3D1");
-    open_at(&mut server, json!({}), &start).await;
+    server.open_at(json!({}), &start).await;
     let since = fixtures.requests_to("/slow-resource").len();
     let reply = server
         .call(
@@ -418,7 +390,9 @@ async fn click_with_wait_for_navigation_reports_the_page_it_leads_to() {
 async fn press_with_wait_for_navigation_reports_the_page_it_leads_to() {
     let fixtures = FixtureServer::start().await;
     let mut server = McpServer::start(Transport::Stdio).await;
-    open_at(&mut server, json!({}), &fixtures.url("127.0.0.1", "/form")).await;
+    server
+        .open_at(json!({}), &fixtures.url("127.0.0.1", "/form"))
+        .await;
     server
         .call(
             "browser_type",
@@ -464,7 +438,7 @@ async fn wait_for_url_reports_the_page_at_the_url() {
         "127.0.0.1",
         "/plain?link=/hop%3Fto%3D%252Fplain%253Ftitle%253DFinal",
     );
-    open_at(&mut server, json!({}), &start).await;
+    server.open_at(json!({}), &start).await;
     server
         .call(
             "browser_click",

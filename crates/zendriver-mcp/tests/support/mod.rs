@@ -12,16 +12,19 @@ use rmcp::model::CallToolRequestParams;
 use rmcp::service::RunningService;
 use rmcp::transport::StreamableHttpClientTransport;
 use rmcp::{RoleClient, ServiceExt};
-use serde_json::Value;
+use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::{Child, ChildStderr, Command};
 use tokio::sync::oneshot;
-use zendriver_testkit::ChromeTree;
+use zendriver_testkit::{ChromeTree, assert_eventually};
 
 const BIN_PATH: &str = env!("CARGO_BIN_EXE_zendriver-mcp");
 
 /// How long the HTTP server gets to log the address it's listening on.
 const LISTENING_WITHIN: Duration = Duration::from_secs(10);
+
+/// Bound on waiting for a page to load.
+const LOAD_WITHIN: Duration = Duration::from_secs(10);
 
 /// What the HTTP server logs once it's listening; the line also has the
 /// bound address.
@@ -188,6 +191,24 @@ impl McpServer {
         let pid = self.child.id().expect("the server is running");
         self.chrome = Some(ChromeTree::launched_by(pid).await);
         opened
+    }
+
+    /// [`McpServer::open`] with `open_args`, then load `url`, waiting for its
+    /// `load` event by polling the page. A poll that fails, as one can while
+    /// the page swaps documents, is tried again.
+    pub async fn open_at(&mut self, open_args: Value, url: &str) {
+        self.open(open_args).await;
+        self.call("browser_goto", json!({ "url": url })).await;
+        assert_eventually(LOAD_WITHIN, &format!("{url} finishes loading"), || async {
+            let state = self
+                .try_call(
+                    "browser_evaluate",
+                    json!({ "expression": "location.href + ' ' + document.readyState" }),
+                )
+                .await;
+            state.is_ok_and(|s| s["value"] == format!("{url} complete"))
+        })
+        .await;
     }
 
     /// The Chrome the last [`McpServer::open`] launched.
