@@ -9,7 +9,8 @@ use std::panic::AssertUnwindSafe;
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
-use futures::{FutureExt, SinkExt, StreamExt};
+use futures::stream::FuturesUnordered;
+use futures::{FutureExt, SinkExt, StreamExt, TryStreamExt};
 use serde_json::{Value, json};
 use tokio::sync::{broadcast, mpsc, oneshot};
 use tokio_tungstenite::tungstenite::Message;
@@ -697,7 +698,8 @@ async fn await_answers(unanswered: Vec<Unanswered>) -> Result<(), SetupFailure> 
             error,
         })
     });
-    futures::future::try_join_all(answers).await.map(drop)
+    // (`try_join_all` wouldn't do: it awaits more than 30 futures in order.)
+    answers.collect::<FuturesUnordered<_>>().try_collect().await
 }
 
 /// Run `told`, the call of the method `hook` that tells `observer` something
@@ -1558,6 +1560,37 @@ mod tests {
             .send(Ok(Message::text(frame.to_string())))
             .await
             .unwrap();
+    }
+
+    /// One refusal ends the wait for the answers, however many others are
+    /// missing.
+    #[tokio::test]
+    async fn a_refusal_ends_the_wait_for_many_answers() {
+        let mut waiting_for = Vec::new();
+        let mut unanswered = Vec::new();
+        for i in 0..100 {
+            let (answer, reply) = oneshot::channel();
+            waiting_for.push(answer);
+            unanswered.push(Unanswered {
+                observer: "test",
+                method: format!("Command.{i}"),
+                reply,
+                tolerates: |_| false,
+            });
+        }
+        let refusal = CdpRpcError {
+            code: -32602,
+            message: "not like this".into(),
+            data: None,
+        };
+        waiting_for.pop().unwrap().send(Err(refusal)).unwrap();
+        let answers = tokio::time::timeout(Duration::from_secs(1), await_answers(unanswered));
+        let failure = answers.await.expect("waited for the others").unwrap_err();
+        assert!(
+            failure.error.to_string().contains("Command.99"),
+            "{}",
+            failure.error
+        );
     }
 
     #[tokio::test]
