@@ -56,6 +56,17 @@ fn opened(result: &Value) -> &Value {
     tab
 }
 
+/// The id of the only tab that isn't the current one.
+async fn id_of_the_other_tab(server: &McpServer) -> String {
+    let listed = server.call("browser_tab_list", json!({})).await;
+    let tabs = listed["tabs"].as_array().expect("tabs");
+    let mut others = tabs.iter().filter(|tab| tab["is_current"] == false);
+    let (Some(tab), None) = (others.next(), others.next()) else {
+        panic!("{listed} doesn't have exactly one other tab");
+    };
+    tab["id"].as_str().expect("an id").to_owned()
+}
+
 /// Every tool that can make a page open a tab names the tab, which isn't the
 /// current one until the agent switches to it.
 #[tokio::test]
@@ -162,6 +173,86 @@ async fn a_page_that_opens_a_tab_and_navigates_is_waited_for_itself() {
     assert_eq!(path, "/slow-load");
 }
 
+/// A click that opens a tab and also starts something in this tab that doesn't
+/// lead to another page: the wait is for the new tab's page.
+#[tokio::test]
+async fn a_page_that_opens_a_tab_and_stays_isnt_waited_for_itself() {
+    let fixtures = start_fixtures().await;
+    let server = open(&fixtures).await;
+    for link in [
+        "href='#'",
+        "href='#' target=_self onpointerdown=\"history.pushState({}, '', '/plain?pushed')\"",
+        "href=/download",
+    ] {
+        let markup = format!(
+            "<a id=open {link} onclick=\"window.open('/slow-load?delay_ms=700')\">link</a>"
+        );
+        show(&server, &markup).await;
+        let since = fixtures.requests_to("/slow-resource").len();
+        let click = json!({
+            "css": "#open", "wait_for_navigation": true, "navigation_timeout_ms": 20_000,
+        });
+        let result = server.call("browser_click", click).await;
+        opened(&result);
+        fixtures
+            .last_responded_at_after("/slow-resource", since)
+            .unwrap_or_else(|| panic!("{link}: the reply came before the new tab had loaded"));
+    }
+}
+
+/// A click that opens a tab and also leads this one to a page that doesn't
+/// load: the error says so, and names the new tab.
+#[tokio::test]
+async fn an_error_of_the_pages_own_navigation_names_the_new_tab() {
+    let fixtures = start_fixtures().await;
+    let server = open(&fixtures).await;
+    let page = fixtures.url("127.0.0.1", "/plain");
+    for (link, why) in [
+        ("/silent", "hasn't loaded in time"),
+        ("http://127.0.0.1:1/", "can't be loaded"),
+    ] {
+        let markup = format!("<a id=open href='{link}' onclick=\"window.open('/plain')\">link</a>");
+        show(&server, &markup).await;
+        let click = json!({
+            "css": "#open", "wait_for_navigation": true, "navigation_timeout_ms": 2_000,
+        });
+        let error = server
+            .try_call("browser_click", click)
+            .await
+            .expect_err(link);
+        let id = id_of_the_other_tab(&server).await;
+        assert!(
+            error.contains(why) && error.contains(&id),
+            "{link}: {error}"
+        );
+        server
+            .call("browser_tab_close", json!({ "tab_id": id }))
+            .await;
+        server.call("browser_goto", json!({ "url": page })).await;
+    }
+}
+
+/// A page that opens a tab and then shows a dialog: the result has both, and
+/// comes at once, though the new tab's page doesn't load while the dialog is
+/// open.
+#[tokio::test]
+async fn a_dialog_after_the_new_tab_ends_the_wait_for_its_page() {
+    let fixtures = start_fixtures().await;
+    let server = open(&fixtures).await;
+    show(
+        &server,
+        "<button id=open onclick=\"window.open('/plain'); alert('Opened')\">button</button>",
+    )
+    .await;
+    let started = Instant::now();
+    let click = json!({ "css": "#open", "wait_for_navigation": true });
+    let result = server.call("browser_click", click).await;
+    let took = started.elapsed();
+    assert!(took < Duration::from_secs(10), "{took:?}");
+    opened(&result);
+    assert_eq!(result["dialog"]["message"], "Opened", "{result}");
+}
+
 /// A dialog that the new tab's page shows ends the wait, and is reported as
 /// that tab's.
 #[tokio::test]
@@ -210,11 +301,8 @@ async fn a_new_tab_whose_page_doesnt_load_is_named() {
             .await
             .expect_err(link);
         assert!(error.contains(why), "{link}: {error}");
-        let listed = server.call("browser_tab_list", json!({})).await;
-        let tabs = listed["tabs"].as_array().expect("tabs");
-        let new = tabs.iter().find(|tab| tab["is_current"] == false);
-        let id = new.expect("the new tab")["id"].as_str().expect("an id");
-        assert!(error.contains(id), "{link}: {error} doesn't name {id}");
+        let id = id_of_the_other_tab(&server).await;
+        assert!(error.contains(&id), "{link}: {error} doesn't name {id}");
         server
             .call("browser_tab_close", json!({ "tab_id": id }))
             .await;

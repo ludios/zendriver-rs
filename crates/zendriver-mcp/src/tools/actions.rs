@@ -89,20 +89,14 @@ pub struct ActionOutput {
     pub opened_tab: Option<OpenedTab>,
 }
 
-/// Wait until the page of the new tab `tab` has loaded, or shows a dialog.
+/// Wait until the page of `tab` has loaded, or shows a dialog, for at most until
+/// `deadline`.
 ///
 /// # Errors
 ///
-/// [`McpServerError::Failed`], whose text names the tab, if its page can't be
-/// loaded, or hasn't loaded at `deadline`; the error of
-/// [`Tab::wait_for_load`], if the tab closes, say.
-async fn wait_for_page(tab: &Tab, deadline: Instant) -> Result<(), McpServerError> {
-    let failed = |what: &str| {
-        McpServerError::Failed(format!(
-            "The page opened tab `{}`, {what}. Use `browser_tab_switch` to look at that tab.",
-            tab.target_id()
-        ))
-    };
+/// What went wrong, as the end of a sentence about the page, if it can't be
+/// loaded or hasn't loaded in time, or if the tab closes, say.
+async fn wait_for_page(tab: &Tab, deadline: Instant) -> Result<(), String> {
     let loaded = async {
         loop {
             match tab.wait_for_load().await {
@@ -113,16 +107,16 @@ async fn wait_for_page(tab: &Tab, deadline: Instant) -> Result<(), McpServerErro
         }
     };
     let Ok(loaded) = tokio::time::timeout_at(deadline, loaded).await else {
-        return Err(failed("which hasn't loaded in time"));
+        return Err("hasn't loaded in time".into());
     };
-    unless_dialog(loaded)?;
+    unless_dialog(loaded).map_err(|error| format!("didn't load ({error})"))?;
     // Chrome shows a page of its own instead of one that it can't load. The
     // tab's URL is that of the page it can't load.
     let shown = tab.evaluate::<String>("location.href");
     if let Ok(Ok(url)) = tokio::time::timeout_at(deadline, shown).await
         && url.starts_with("chrome-error:")
     {
-        return Err(failed("whose page can't be loaded"));
+        return Err("can't be loaded".into());
     }
     Ok(())
 }
@@ -152,65 +146,47 @@ pub struct OpenedTab {
 }
 
 impl OpenedTab {
-    /// Describe `new_tab`, the outcome of a wait for a new tab: at once, or
-    /// once its page has loaded, for which it gets until `load_by`.
-    ///
-    /// # Errors
-    ///
-    /// That of the wait for the tab, or that of [`wait_for_page`]. But a tab
-    /// that has closed isn't an error: the description says so.
-    async fn new(
-        new_tab: Result<Tab, ZendriverError>,
-        load_by: Option<Instant>,
-    ) -> Result<Self, McpServerError> {
-        let tab = match new_tab {
-            Ok(tab) => tab,
-            Err(ZendriverError::TabSetup { target_id, reason }) => {
-                return Ok(Self {
-                    id: target_id,
-                    url: None,
-                    dialog: None,
-                    closed: Some(reason),
-                });
-            }
-            Err(error) => return Err(error.into()),
-        };
-        let mut loaded = Ok(());
-        if let Some(deadline) = load_by {
-            loaded = wait_for_page(&tab, deadline).await;
+    /// The description of the tab `id` that has closed, for `reason`.
+    fn closed(id: String, reason: String) -> Self {
+        Self {
+            id,
+            url: None,
+            dialog: None,
+            closed: Some(reason),
         }
+    }
+
+    /// Describe `tab`, as it is now. If it doesn't show a page, watch first
+    /// whether it closes, for [`DOWNLOAD_TAB_CLOSES_WITHIN`].
+    async fn describe(tab: &Tab) -> Self {
+        let id = tab.target_id().to_owned();
         let closes_by = Instant::now() + DOWNLOAD_TAB_CLOSES_WITHIN;
-        let mut url = None;
-        let mut closed = None;
-        loop {
+        let url = loop {
             match tab.url().await {
-                Ok(at) => url = Some(at.into()),
-                Err(ZendriverError::TabSetup { reason, .. }) => closed = Some(reason),
+                Ok(url) => break Some(url.into()),
+                Err(ZendriverError::TabSetup { reason, .. }) => {
+                    return Self::closed(id, reason);
+                }
                 Err(ZendriverError::Transport(error))
                     if matches!(*error, TransportError::SessionDetached) =>
                 {
-                    closed = Some("The tab closed, as it does if a download starts in it.".into());
+                    let reason = "The tab closed, as it does if a download starts in it.";
+                    return Self::closed(id, reason.into());
                 }
                 // It doesn't show a page (yet).
-                Err(ZendriverError::Navigation(_)) => {
-                    if loaded.is_ok() && Instant::now() < closes_by {
-                        tokio::time::sleep(Duration::from_millis(10)).await;
-                        continue;
-                    }
+                Err(ZendriverError::Navigation(_)) if Instant::now() < closes_by => {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
                 }
-                Err(error) => return Err(error.into()),
+                // Not a failure of the action, which has opened the tab.
+                Err(_) => break None,
             }
-            break;
-        }
-        if closed.is_none() {
-            loaded?;
-        }
-        Ok(Self {
-            id: tab.target_id().to_owned(),
+        };
+        Self {
+            id,
             url,
-            dialog: OpenDialog::on(&tab),
-            closed,
-        })
+            dialog: OpenDialog::on(tab),
+            closed: None,
+        }
     }
 }
 
@@ -315,12 +291,12 @@ pub struct ClickInput {
     pub click_count: Option<u32>,
     /// When `true`, wait for the page that the click leads to, armed before
     /// it: the reply comes once the new document has loaded, in this tab or,
-    /// if this one doesn't navigate, in one that the page opens, which
-    /// `opened_tab` then describes. A navigation that stays in the document
-    /// (`pushState`, a fragment) ends the wait at once; one that fails is an
-    /// error, and so is a page that takes longer than
-    /// `navigation_timeout_ms`. A JavaScript dialog ends the wait too: answer
-    /// it, then use `browser_wait_for_url`. Default: `false`.
+    /// if this one doesn't get one, in one that the page opens, which
+    /// `opened_tab` then describes. If the page doesn't open a tab, a
+    /// navigation that stays in the document (`pushState`, a fragment) ends the
+    /// wait at once. A navigation that fails is an error, and so is a page that
+    /// takes longer than `navigation_timeout_ms`. A JavaScript dialog ends the
+    /// wait too: answer it, then use `browser_wait_for_url`. Default: `false`.
     #[serde(default)]
     pub wait_for_navigation: bool,
     /// How many milliseconds `wait_for_navigation` waits. Default: 30000.
@@ -341,8 +317,8 @@ const NAVIGATES_WITHIN: Duration = Duration::from_millis(100);
 /// the action.
 struct OwnNavigation {
     ends: NavigationExpectation,
-    /// The starts of loads in the tab's frames.
-    starts: SessionEvents,
+    /// When the tab's frames start and stop loading, and get a new document.
+    loads: SessionEvents,
 }
 
 impl OwnNavigation {
@@ -351,28 +327,43 @@ impl OwnNavigation {
     fn watch(tab: &Tab, within: Duration) -> Self {
         Self {
             ends: tab.expect_navigation().timeout(within),
-            starts: tab.session().events(&["Page.frameStartedLoading"]),
+            loads: tab.session().events(&[
+                "Page.frameStartedLoading",
+                "Page.frameNavigated",
+                "Page.frameStoppedLoading",
+            ]),
         }
     }
 
-    /// Wait for the navigation of `tab` (the one given to [`Self::watch`]) if
-    /// it has started, or does so within [`NAVIGATES_WITHIN`]. Returns its
-    /// outcome, or `None` if it doesn't start.
-    async fn if_it_starts(&mut self, tab: &Tab) -> Option<Result<(), ZendriverError>> {
-        let main_frame_starts = async {
-            loop {
-                match self.starts.next().await {
-                    // The main frame's id is the target's.
-                    Some(Ok(event)) if event.params["frameId"] == tab.target_id() => return,
-                    Some(Ok(_)) => {}
-                    Some(Err(_)) | None => std::future::pending().await,
-                }
+    /// Whether `tab` (the one given to [`Self::watch`]) leaves its page: it
+    /// has got a new document since the watch began, or gets one by a load that
+    /// starts within [`NAVIGATES_WITHIN`]. Also `true` if that load goes on at
+    /// `deadline`.
+    ///
+    /// A load that stops without a new document is a download, or a navigation
+    /// that stays in the document (a fragment, `pushState`).
+    async fn leaves_the_page(&mut self, tab: &Tab, deadline: Instant) -> bool {
+        // The main frame's id is the target's.
+        let main_frame = tab.target_id();
+        let starts_by = deadline.min(Instant::now() + NAVIGATES_WITHIN);
+        let mut loading = false;
+        loop {
+            let until = if loading { deadline } else { starts_by };
+            let Ok(next) = tokio::time::timeout_at(until, self.loads.next()).await else {
+                return loading;
+            };
+            // The events end when the tab closes.
+            let Some(Ok(event)) = next else {
+                return false;
+            };
+            let params = &event.params;
+            match event.method.as_str() {
+                "Page.frameNavigated" if params["frame"]["id"] == main_frame => return true,
+                "Page.frameStartedLoading" if params["frameId"] == main_frame => loading = true,
+                "Page.frameStoppedLoading" if params["frameId"] == main_frame => loading = false,
+                _ => {}
             }
-        };
-        tokio::time::timeout(NAVIGATES_WITHIN, main_frame_starts)
-            .await
-            .ok()?;
-        Some((&mut self.ends).await.map(drop))
+        }
     }
 }
 
@@ -412,51 +403,90 @@ impl Aftermath {
     ///
     /// Without a wait, it has the tab that the page has opened by now, if any.
     /// With one, it comes once the page has navigated or, if it opens a tab
-    /// and doesn't navigate itself, once that tab has loaded. A dialog ends
-    /// the wait too, on either page.
+    /// and doesn't get a new document itself, once that tab has loaded. A
+    /// dialog ends the wait too, on either page.
     ///
     /// # Errors
     ///
-    /// Those of the wait: a timeout, a page that didn't load.
+    /// Those of the wait: a timeout, a page that didn't load. If the page has
+    /// opened a tab, the text names it, so that the agent doesn't repeat the
+    /// action to get one.
     pub(crate) async fn report(self) -> Result<ActionOutput, McpServerError> {
         let Self {
             tab,
             mut popup,
-            navigation,
+            mut navigation,
             within,
         } = self;
         let deadline = Instant::now() + within;
         let mut new_tab = None;
-        let mut load_by = None;
-        if let Some(mut navigation) = navigation {
+        if let Some(navigation) = &mut navigation {
             tokio::select! {
                 biased;
-                waited = &mut popup => {
-                    new_tab = Some(waited);
-                    match navigation.if_it_starts(&tab).await {
-                        Some(navigated) => unless_dialog(navigated)?,
-                        None => load_by = Some(deadline),
+                opened = &mut popup => new_tab = Some(opened),
+                navigated = &mut navigation.ends => {
+                    if popup.opened().is_none() {
+                        unless_dialog(navigated.map(drop))?;
                     }
                 }
-                navigated = &mut navigation.ends => match navigated {
-                    // It is the new tab that takes long.
-                    Err(ZendriverError::Timeout(_)) if popup.opened().is_some() => {
-                        load_by = Some(deadline);
-                    }
-                    navigated => unless_dialog(navigated.map(drop))?,
-                },
             }
         }
         if new_tab.is_none() && popup.opened().is_some() {
             new_tab = Some(popup.await);
         }
-        let opened_tab = match new_tab {
-            None | Some(Err(ZendriverError::DialogOpen { .. })) => None,
-            Some(new_tab) => Some(OpenedTab::new(new_tab, load_by).await?),
+        let new_tab = match new_tab {
+            None | Some(Err(ZendriverError::DialogOpen { .. })) => {
+                return Ok(ActionOutput {
+                    ack: AckOutput::on(&tab),
+                    opened_tab: None,
+                });
+            }
+            Some(Ok(new_tab)) => Ok(new_tab),
+            Some(Err(ZendriverError::TabSetup { target_id, reason })) => {
+                Err(OpenedTab::closed(target_id, reason))
+            }
+            Some(Err(error)) => return Err(error.into()),
         };
+
+        let mut own_page = Ok(());
+        let mut new_page = Ok(());
+        if let Some(mut navigation) = navigation {
+            let page = async {
+                if navigation.leaves_the_page(&tab, deadline).await {
+                    own_page = wait_for_page(&tab, deadline).await;
+                } else if let Ok(new_tab) = &new_tab {
+                    new_page = wait_for_page(new_tab, deadline).await;
+                }
+            };
+            tokio::select! {
+                biased;
+                // It can hold up the new tab's page too.
+                _ = tab.session().wait_for_dialog(None) => {}
+                () = page => {}
+            }
+        }
+        let opened_tab = match new_tab {
+            Ok(new_tab) => OpenedTab::describe(&new_tab).await,
+            Err(closed) => closed,
+        };
+        let id = &opened_tab.id;
+        if let Err(why) = own_page {
+            return Err(McpServerError::Failed(format!(
+                "The page went to another page, which {why}. It also opened tab `{id}`: use \
+                 `browser_tab_switch` to look at that."
+            )));
+        }
+        if let Err(why) = new_page
+            && opened_tab.closed.is_none()
+        {
+            return Err(McpServerError::Failed(format!(
+                "The page opened tab `{id}`, whose page {why}. Use `browser_tab_switch` to look \
+                 at that tab."
+            )));
+        }
         Ok(ActionOutput {
             ack: AckOutput::on(&tab),
-            opened_tab,
+            opened_tab: Some(opened_tab),
         })
     }
 }
@@ -591,12 +621,13 @@ pub struct PressInput {
     pub modifiers: Vec<ModifierArg>,
     /// When `true`, wait for the page that the key press leads to (Enter in
     /// a form, say), armed before it: the reply comes once the new document
-    /// has loaded, in this tab or, if this one doesn't navigate, in one that
-    /// the page opens, which `opened_tab` then describes. A navigation that
-    /// stays in the document (`pushState`, a fragment) ends the wait at once;
-    /// one that fails is an error, and so is a page that takes longer than
-    /// `navigation_timeout_ms`. A JavaScript dialog ends the wait too: answer
-    /// it, then use `browser_wait_for_url`. Default: `false`.
+    /// has loaded, in this tab or, if this one doesn't get one, in one that
+    /// the page opens, which `opened_tab` then describes. If the page doesn't
+    /// open a tab, a navigation that stays in the document (`pushState`, a
+    /// fragment) ends the wait at once. A navigation that fails is an error,
+    /// and so is a page that takes longer than `navigation_timeout_ms`. A
+    /// JavaScript dialog ends the wait too: answer it, then use
+    /// `browser_wait_for_url`. Default: `false`.
     #[serde(default)]
     pub wait_for_navigation: bool,
     /// How many milliseconds `wait_for_navigation` waits. Default: 30000.
