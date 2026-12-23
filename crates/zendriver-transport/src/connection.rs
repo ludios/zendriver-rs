@@ -15,6 +15,7 @@ use tokio_util::sync::CancellationToken;
 use crate::actor::{
     AccountedBus, CMD_CHANNEL_CAPACITY, EVENT_BUS_CAPACITY, OutboundCmd, run_actor,
 };
+use crate::dialogs::{self, Needs};
 use crate::error::{CallError, TransportError};
 use crate::frame::{AccountedRawEvent, RawEvent};
 use crate::observer::TargetObserver;
@@ -262,6 +263,33 @@ impl GenerationEnd {
     }
 }
 
+/// Run `call`, the whole of a call of the command `method`, for at most
+/// `budget`.
+///
+/// The budget has to cover the queueing of the command as well as the wait
+/// for the reply. Splitting them (the queueing awaited bare, the timeout
+/// starting only afterwards) let a call blow far past its own budget while
+/// waiting for room in the command channel.
+async fn within(
+    budget: Option<Duration>,
+    method: &str,
+    call: impl Future<Output = Result<Value, CallError>>,
+) -> Result<Value, CallError> {
+    let Some(budget) = budget else {
+        return call.await;
+    };
+    // A `match` rather than `unwrap_or_else`: a closure returning
+    // `Err(CallError)` trips `clippy::result_large_err`, and boxing
+    // the error to satisfy it would change a public type.
+    match tokio::time::timeout(budget, call).await {
+        Ok(outcome) => outcome,
+        Err(_elapsed) => Err(CallError::Timeout {
+            method: method.to_owned(),
+            budget,
+        }),
+    }
+}
+
 /// Which [`TransportError`] to report when the actor is no longer there — to
 /// take a command, or to answer one it already took.
 ///
@@ -305,6 +333,18 @@ impl Connection {
     /// when the connection is gone or the command's session is
     /// ([`TransportError::SessionDetached`]), and [`CallError::Timeout`] when
     /// the call ran out its budget — whether or not Chrome ever saw it.
+    ///
+    /// While a JavaScript dialog is open in the session, Chrome doesn't
+    /// answer a command that needs the page. Such a command fails with
+    /// [`CallError::DialogOpen`], also when the dialog opens while it is
+    /// under way — or, if somebody has claimed the dialog
+    /// ([`SessionHandle::claim_next_dialog`](crate::session::SessionHandle::claim_next_dialog)),
+    /// waits for their answer. But a mouse, key or touch event during which a
+    /// dialog opens succeeds at once: Chrome has delivered it, and most
+    /// likely it is what made the page open the dialog. So does the release
+    /// of a button, key or finger while a dialog is open. The page doesn't
+    /// get that, as when a person's press opens a dialog. A navigation goes
+    /// on, because Chrome closes the dialog, unless it is a `beforeunload`.
     pub async fn call_raw(
         &self,
         method: impl Into<String>,
@@ -368,6 +408,33 @@ impl Connection {
         budget: Option<Duration>,
     ) -> Result<Value, CallError> {
         let method = method.into();
+        let dialogs = routes::lock(&self.inner.routes).dialogs.subscribe();
+        let needs = Needs::of(&method, &params);
+        let exchange = self.exchange(method.clone(), params, session_id.clone());
+        let call = dialogs::guard(dialogs, &session_id, needs, exchange);
+        within(budget, &method, call).await
+    }
+
+    /// [`Connection::call_raw`], but wait for the answer to an open dialog,
+    /// even if nobody has claimed it.
+    pub(crate) async fn call_through_dialogs(
+        &self,
+        method: String,
+        params: Value,
+        session_id: Option<String>,
+    ) -> Result<Value, CallError> {
+        let exchange = self.exchange(method.clone(), params, session_id);
+        within(Some(self.call_timeout()), &method, exchange).await
+    }
+
+    /// Send the command `method` with `params` on the session `session_id`,
+    /// and wait for Chrome's reply, however long it takes.
+    async fn exchange(
+        &self,
+        method: String,
+        params: Value,
+        session_id: Option<String>,
+    ) -> Result<Value, CallError> {
         // Clone the current sender out from under the lock, then release the
         // guard before the `.await` — `std::sync::Mutex` must not be held
         // across an await point, and a concurrent `reconnect()` swap is fine
@@ -381,56 +448,34 @@ impl Connection {
             guard.clone()
         };
 
-        // Cloned so the timeout path below can still name the stuck method —
-        // one small alloc against a websocket round-trip.
-        let cmd_method = method.clone();
-        let inner: &ConnectionInner = &self.inner;
-        // Enqueue and reply live in one future so a single `timeout` can wrap
-        // both. Splitting them (the enqueue awaited bare, the timeout starting
-        // only afterwards) let a call blow far past its own budget while
-        // waiting for room in the command channel.
-        let call = async move {
-            let (reply_tx, reply_rx) = oneshot::channel();
-            cmd_tx
-                .send(OutboundCmd {
-                    method: cmd_method,
-                    params,
-                    session_id,
-                    reply: reply_tx,
-                })
-                .await
-                .map_err(|_| CallError::Transport(actor_gone_error(inner)))?;
+        let (reply_tx, reply_rx) = oneshot::channel();
+        cmd_tx
+            .send(OutboundCmd {
+                method,
+                params,
+                session_id,
+                reply: reply_tx,
+            })
+            .await
+            .map_err(|_| CallError::Transport(actor_gone_error(&self.inner)))?;
 
-            // The bare `reply_rx.await` this replaces was THE hang: only a
-            // dying websocket could resolve a pending call, so a
-            // wedged-but-connected Chrome blocked the caller forever.
-            match reply_rx.await {
-                Ok(Ok(v)) => Ok(v),
-                // The actor's own sentinel codes (which Chrome never sends)
-                // and Chrome's session-not-found code map to transport
-                // errors; everything else surfaces as a typed RPC error.
-                Ok(Err(rpc_err)) => Err(match rpc_err.code {
-                    SHUTDOWN_DRAIN_CODE => CallError::Transport(TransportError::Shutdown),
-                    DISCONNECTED_CODE => CallError::Transport(TransportError::Disconnected),
-                    SESSION_NOT_FOUND_CODE => CallError::Transport(TransportError::SessionDetached),
-                    _ => CallError::Rpc(rpc_err.code, rpc_err.message, rpc_err.data),
-                }),
-                // The command was accepted but the actor dropped our reply
-                // sender without answering — it died between the two. Same
-                // question as a failed enqueue, so same answer.
-                Err(_) => Err(CallError::Transport(actor_gone_error(inner))),
-            }
-        };
-
-        match budget {
-            None => call.await,
-            // A `match` rather than `unwrap_or_else`: a closure returning
-            // `Err(CallError)` trips `clippy::result_large_err`, and boxing
-            // the error to satisfy it would change a public type.
-            Some(budget) => match tokio::time::timeout(budget, call).await {
-                Ok(outcome) => outcome,
-                Err(_elapsed) => Err(CallError::Timeout { method, budget }),
-            },
+        // Only a reply or a dying websocket ends this wait, so a wedged
+        // Chrome would block the caller forever: see `within`.
+        match reply_rx.await {
+            Ok(Ok(v)) => Ok(v),
+            // The actor's own sentinel codes (which Chrome never sends)
+            // and Chrome's session-not-found code map to transport
+            // errors; everything else surfaces as a typed RPC error.
+            Ok(Err(rpc_err)) => Err(match rpc_err.code {
+                SHUTDOWN_DRAIN_CODE => CallError::Transport(TransportError::Shutdown),
+                DISCONNECTED_CODE => CallError::Transport(TransportError::Disconnected),
+                SESSION_NOT_FOUND_CODE => CallError::Transport(TransportError::SessionDetached),
+                _ => CallError::Rpc(rpc_err.code, rpc_err.message, rpc_err.data),
+            }),
+            // The command was accepted but the actor dropped our reply
+            // sender without answering — it died between the two. Same
+            // question as a failed enqueue, so same answer.
+            Err(_) => Err(CallError::Transport(actor_gone_error(&self.inner))),
         }
     }
 

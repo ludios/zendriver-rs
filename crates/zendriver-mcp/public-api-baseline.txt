@@ -19,6 +19,7 @@ pub use zendriver::DataDomeError
 pub use zendriver::DataDomeSolution
 pub use zendriver::DataDomeSurface
 pub use zendriver::DetectionSnapshot
+pub use zendriver::DialogType
 pub use zendriver::Distribution
 pub use zendriver::Fetcher
 pub use zendriver::FetcherBuild
@@ -432,6 +433,27 @@ impl core::marker::Unpin for zendriver::cookies::CookiePartitionKey
 impl core::marker::UnsafeUnpin for zendriver::cookies::CookiePartitionKey
 impl core::panic::unwind_safe::RefUnwindSafe for zendriver::cookies::CookiePartitionKey
 impl core::panic::unwind_safe::UnwindSafe for zendriver::cookies::CookiePartitionKey
+pub mod zendriver::dialog
+pub use zendriver::dialog::DialogType
+pub struct zendriver::dialog::Dialog
+pub zendriver::dialog::Dialog::default_prompt: core::option::Option<alloc::string::String>
+pub zendriver::dialog::Dialog::dialog_type: zendriver_transport::dialogs::DialogType
+pub zendriver::dialog::Dialog::message: alloc::string::String
+pub zendriver::dialog::Dialog::url: alloc::string::String
+impl zendriver::dialog::Dialog
+pub async fn zendriver::dialog::Dialog::accept(self, core::option::Option<alloc::string::String>) -> zendriver::error::Result<()>
+pub async fn zendriver::dialog::Dialog::dismiss(self) -> zendriver::error::Result<()>
+impl core::clone::Clone for zendriver::dialog::Dialog
+pub fn zendriver::dialog::Dialog::clone(&self) -> zendriver::dialog::Dialog
+impl core::fmt::Debug for zendriver::dialog::Dialog
+pub fn zendriver::dialog::Dialog::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Freeze for zendriver::dialog::Dialog
+impl core::marker::Send for zendriver::dialog::Dialog
+impl core::marker::Sync for zendriver::dialog::Dialog
+impl core::marker::Unpin for zendriver::dialog::Dialog
+impl core::marker::UnsafeUnpin for zendriver::dialog::Dialog
+impl !core::panic::unwind_safe::RefUnwindSafe for zendriver::dialog::Dialog
+impl !core::panic::unwind_safe::UnwindSafe for zendriver::dialog::Dialog
 pub mod zendriver::element
 pub mod zendriver::element::actions
 pub struct zendriver::element::actions::ClickOptions
@@ -573,6 +595,9 @@ pub zendriver::error::ZendriverError::Cloudflare(alloc::boxed::Box<zendriver_clo
 pub zendriver::error::ZendriverError::ConflictingSelectors
 pub zendriver::error::ZendriverError::Cookie(alloc::string::String)
 pub zendriver::error::ZendriverError::DataDome(alloc::boxed::Box<zendriver_datadome::error::DataDomeError>)
+pub zendriver::error::ZendriverError::DialogOpen
+pub zendriver::error::ZendriverError::DialogOpen::dialog_type: zendriver_transport::dialogs::DialogType
+pub zendriver::error::ZendriverError::DialogOpen::message: alloc::string::String
 pub zendriver::error::ZendriverError::Disconnected
 pub zendriver::error::ZendriverError::ElementNotFound
 pub zendriver::error::ZendriverError::ElementNotFound::selector: alloc::string::String
@@ -641,34 +666,14 @@ impl !core::panic::unwind_safe::UnwindSafe for zendriver::error::ZendriverError
 pub type zendriver::error::Result<T, E> = core::result::Result<T, E>
 pub mod zendriver::expect
 pub mod zendriver::expect::dialog
-pub enum zendriver::expect::dialog::DialogType
-pub zendriver::expect::dialog::DialogType::Alert
-pub zendriver::expect::dialog::DialogType::Beforeunload
-pub zendriver::expect::dialog::DialogType::Confirm
-pub zendriver::expect::dialog::DialogType::Prompt
-impl core::clone::Clone for zendriver::expect::dialog::DialogType
-pub fn zendriver::expect::dialog::DialogType::clone(&self) -> zendriver::expect::dialog::DialogType
-impl core::cmp::Eq for zendriver::expect::dialog::DialogType
-impl core::cmp::PartialEq for zendriver::expect::dialog::DialogType
-pub fn zendriver::expect::dialog::DialogType::eq(&self, &zendriver::expect::dialog::DialogType) -> bool
-impl core::fmt::Debug for zendriver::expect::dialog::DialogType
-pub fn zendriver::expect::dialog::DialogType::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::marker::StructuralPartialEq for zendriver::expect::dialog::DialogType
-impl core::marker::Freeze for zendriver::expect::dialog::DialogType
-impl core::marker::Send for zendriver::expect::dialog::DialogType
-impl core::marker::Sync for zendriver::expect::dialog::DialogType
-impl core::marker::Unpin for zendriver::expect::dialog::DialogType
-impl core::marker::UnsafeUnpin for zendriver::expect::dialog::DialogType
-impl core::panic::unwind_safe::RefUnwindSafe for zendriver::expect::dialog::DialogType
-impl core::panic::unwind_safe::UnwindSafe for zendriver::expect::dialog::DialogType
 pub struct zendriver::expect::dialog::DialogExpectation
 impl zendriver::expect::dialog::DialogExpectation
-pub async fn zendriver::expect::dialog::DialogExpectation::matched(self) -> zendriver::error::Result<zendriver::expect::dialog::MatchedDialog>
+pub async fn zendriver::expect::dialog::DialogExpectation::matched(self) -> zendriver::error::Result<zendriver::dialog::Dialog>
 pub fn zendriver::expect::dialog::DialogExpectation::timeout(self, core::time::Duration) -> Self
 impl core::fmt::Debug for zendriver::expect::dialog::DialogExpectation
 pub fn zendriver::expect::dialog::DialogExpectation::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::future::future::Future for zendriver::expect::dialog::DialogExpectation
-pub type zendriver::expect::dialog::DialogExpectation::Output = core::result::Result<zendriver::expect::dialog::MatchedDialog, zendriver::error::ZendriverError>
+pub type zendriver::expect::dialog::DialogExpectation::Output = core::result::Result<zendriver::dialog::Dialog, zendriver::error::ZendriverError>
 pub fn zendriver::expect::dialog::DialogExpectation::poll(core::pin::Pin<&mut Self>, &mut core::task::wake::Context<'_>) -> core::task::poll::Poll<Self::Output>
 impl core::marker::Freeze for zendriver::expect::dialog::DialogExpectation
 impl core::marker::Send for zendriver::expect::dialog::DialogExpectation
@@ -677,26 +682,6 @@ impl core::marker::Unpin for zendriver::expect::dialog::DialogExpectation
 impl core::marker::UnsafeUnpin for zendriver::expect::dialog::DialogExpectation
 impl !core::panic::unwind_safe::RefUnwindSafe for zendriver::expect::dialog::DialogExpectation
 impl !core::panic::unwind_safe::UnwindSafe for zendriver::expect::dialog::DialogExpectation
-pub struct zendriver::expect::dialog::MatchedDialog
-pub zendriver::expect::dialog::MatchedDialog::default_prompt: core::option::Option<alloc::string::String>
-pub zendriver::expect::dialog::MatchedDialog::dialog_type: zendriver::expect::dialog::DialogType
-pub zendriver::expect::dialog::MatchedDialog::message: alloc::string::String
-pub zendriver::expect::dialog::MatchedDialog::session: zendriver_transport::session::SessionHandle
-pub zendriver::expect::dialog::MatchedDialog::url: alloc::string::String
-impl zendriver::expect::dialog::MatchedDialog
-pub async fn zendriver::expect::dialog::MatchedDialog::accept(self, core::option::Option<alloc::string::String>) -> zendriver::error::Result<()>
-pub async fn zendriver::expect::dialog::MatchedDialog::dismiss(self) -> zendriver::error::Result<()>
-impl core::clone::Clone for zendriver::expect::dialog::MatchedDialog
-pub fn zendriver::expect::dialog::MatchedDialog::clone(&self) -> zendriver::expect::dialog::MatchedDialog
-impl core::fmt::Debug for zendriver::expect::dialog::MatchedDialog
-pub fn zendriver::expect::dialog::MatchedDialog::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::marker::Freeze for zendriver::expect::dialog::MatchedDialog
-impl core::marker::Send for zendriver::expect::dialog::MatchedDialog
-impl core::marker::Sync for zendriver::expect::dialog::MatchedDialog
-impl core::marker::Unpin for zendriver::expect::dialog::MatchedDialog
-impl core::marker::UnsafeUnpin for zendriver::expect::dialog::MatchedDialog
-impl !core::panic::unwind_safe::RefUnwindSafe for zendriver::expect::dialog::MatchedDialog
-impl !core::panic::unwind_safe::UnwindSafe for zendriver::expect::dialog::MatchedDialog
 pub mod zendriver::expect::download
 pub enum zendriver::expect::download::DownloadProgressState
 pub zendriver::expect::download::DownloadProgressState::Canceled
@@ -2205,6 +2190,7 @@ pub async fn zendriver::tab::Tab::bypass_insecure_connection_warning(&self) -> z
 pub async fn zendriver::tab::Tab::close(self) -> zendriver::error::Result<()>
 pub async fn zendriver::tab::Tab::content(&self) -> zendriver::error::Result<alloc::string::String>
 pub fn zendriver::tab::Tab::cookies(&self) -> zendriver::cookies::CookieJar
+pub fn zendriver::tab::Tab::dialog(&self) -> core::option::Option<zendriver::dialog::Dialog>
 pub async fn zendriver::tab::Tab::evaluate<T: serde_core::de::DeserializeOwned>(&self, impl core::convert::AsRef<str>) -> zendriver::error::Result<T>
 pub async fn zendriver::tab::Tab::evaluate_main<T: serde_core::de::DeserializeOwned>(&self, impl core::convert::AsRef<str>) -> zendriver::error::Result<T>
 pub fn zendriver::tab::Tab::expect_navigation(&self) -> zendriver::navigation::NavigationExpectation
@@ -2567,26 +2553,6 @@ impl core::marker::Unpin for zendriver::cookies::CookieSourceScheme
 impl core::marker::UnsafeUnpin for zendriver::cookies::CookieSourceScheme
 impl core::panic::unwind_safe::RefUnwindSafe for zendriver::cookies::CookieSourceScheme
 impl core::panic::unwind_safe::UnwindSafe for zendriver::cookies::CookieSourceScheme
-pub enum zendriver::DialogType
-pub zendriver::DialogType::Alert
-pub zendriver::DialogType::Beforeunload
-pub zendriver::DialogType::Confirm
-pub zendriver::DialogType::Prompt
-impl core::clone::Clone for zendriver::expect::dialog::DialogType
-pub fn zendriver::expect::dialog::DialogType::clone(&self) -> zendriver::expect::dialog::DialogType
-impl core::cmp::Eq for zendriver::expect::dialog::DialogType
-impl core::cmp::PartialEq for zendriver::expect::dialog::DialogType
-pub fn zendriver::expect::dialog::DialogType::eq(&self, &zendriver::expect::dialog::DialogType) -> bool
-impl core::fmt::Debug for zendriver::expect::dialog::DialogType
-pub fn zendriver::expect::dialog::DialogType::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::marker::StructuralPartialEq for zendriver::expect::dialog::DialogType
-impl core::marker::Freeze for zendriver::expect::dialog::DialogType
-impl core::marker::Send for zendriver::expect::dialog::DialogType
-impl core::marker::Sync for zendriver::expect::dialog::DialogType
-impl core::marker::Unpin for zendriver::expect::dialog::DialogType
-impl core::marker::UnsafeUnpin for zendriver::expect::dialog::DialogType
-impl core::panic::unwind_safe::RefUnwindSafe for zendriver::expect::dialog::DialogType
-impl core::panic::unwind_safe::UnwindSafe for zendriver::expect::dialog::DialogType
 pub enum zendriver::DownloadProgressState
 pub zendriver::DownloadProgressState::Canceled
 pub zendriver::DownloadProgressState::Completed
@@ -3006,6 +2972,9 @@ pub zendriver::ZendriverError::Cloudflare(alloc::boxed::Box<zendriver_cloudflare
 pub zendriver::ZendriverError::ConflictingSelectors
 pub zendriver::ZendriverError::Cookie(alloc::string::String)
 pub zendriver::ZendriverError::DataDome(alloc::boxed::Box<zendriver_datadome::error::DataDomeError>)
+pub zendriver::ZendriverError::DialogOpen
+pub zendriver::ZendriverError::DialogOpen::dialog_type: zendriver_transport::dialogs::DialogType
+pub zendriver::ZendriverError::DialogOpen::message: alloc::string::String
 pub zendriver::ZendriverError::Disconnected
 pub zendriver::ZendriverError::ElementNotFound
 pub zendriver::ZendriverError::ElementNotFound::selector: alloc::string::String
@@ -3341,14 +3310,33 @@ impl core::marker::Unpin for zendriver::cookies::CookiePartitionKey
 impl core::marker::UnsafeUnpin for zendriver::cookies::CookiePartitionKey
 impl core::panic::unwind_safe::RefUnwindSafe for zendriver::cookies::CookiePartitionKey
 impl core::panic::unwind_safe::UnwindSafe for zendriver::cookies::CookiePartitionKey
+pub struct zendriver::Dialog
+pub zendriver::Dialog::default_prompt: core::option::Option<alloc::string::String>
+pub zendriver::Dialog::dialog_type: zendriver_transport::dialogs::DialogType
+pub zendriver::Dialog::message: alloc::string::String
+pub zendriver::Dialog::url: alloc::string::String
+impl zendriver::dialog::Dialog
+pub async fn zendriver::dialog::Dialog::accept(self, core::option::Option<alloc::string::String>) -> zendriver::error::Result<()>
+pub async fn zendriver::dialog::Dialog::dismiss(self) -> zendriver::error::Result<()>
+impl core::clone::Clone for zendriver::dialog::Dialog
+pub fn zendriver::dialog::Dialog::clone(&self) -> zendriver::dialog::Dialog
+impl core::fmt::Debug for zendriver::dialog::Dialog
+pub fn zendriver::dialog::Dialog::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Freeze for zendriver::dialog::Dialog
+impl core::marker::Send for zendriver::dialog::Dialog
+impl core::marker::Sync for zendriver::dialog::Dialog
+impl core::marker::Unpin for zendriver::dialog::Dialog
+impl core::marker::UnsafeUnpin for zendriver::dialog::Dialog
+impl !core::panic::unwind_safe::RefUnwindSafe for zendriver::dialog::Dialog
+impl !core::panic::unwind_safe::UnwindSafe for zendriver::dialog::Dialog
 pub struct zendriver::DialogExpectation
 impl zendriver::expect::dialog::DialogExpectation
-pub async fn zendriver::expect::dialog::DialogExpectation::matched(self) -> zendriver::error::Result<zendriver::expect::dialog::MatchedDialog>
+pub async fn zendriver::expect::dialog::DialogExpectation::matched(self) -> zendriver::error::Result<zendriver::dialog::Dialog>
 pub fn zendriver::expect::dialog::DialogExpectation::timeout(self, core::time::Duration) -> Self
 impl core::fmt::Debug for zendriver::expect::dialog::DialogExpectation
 pub fn zendriver::expect::dialog::DialogExpectation::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::future::future::Future for zendriver::expect::dialog::DialogExpectation
-pub type zendriver::expect::dialog::DialogExpectation::Output = core::result::Result<zendriver::expect::dialog::MatchedDialog, zendriver::error::ZendriverError>
+pub type zendriver::expect::dialog::DialogExpectation::Output = core::result::Result<zendriver::dialog::Dialog, zendriver::error::ZendriverError>
 pub fn zendriver::expect::dialog::DialogExpectation::poll(core::pin::Pin<&mut Self>, &mut core::task::wake::Context<'_>) -> core::task::poll::Poll<Self::Output>
 impl core::marker::Freeze for zendriver::expect::dialog::DialogExpectation
 impl core::marker::Send for zendriver::expect::dialog::DialogExpectation
@@ -3720,26 +3708,6 @@ impl core::marker::Unpin for zendriver::input::keyboard::KeySequence
 impl core::marker::UnsafeUnpin for zendriver::input::keyboard::KeySequence
 impl core::panic::unwind_safe::RefUnwindSafe for zendriver::input::keyboard::KeySequence
 impl core::panic::unwind_safe::UnwindSafe for zendriver::input::keyboard::KeySequence
-pub struct zendriver::MatchedDialog
-pub zendriver::MatchedDialog::default_prompt: core::option::Option<alloc::string::String>
-pub zendriver::MatchedDialog::dialog_type: zendriver::expect::dialog::DialogType
-pub zendriver::MatchedDialog::message: alloc::string::String
-pub zendriver::MatchedDialog::session: zendriver_transport::session::SessionHandle
-pub zendriver::MatchedDialog::url: alloc::string::String
-impl zendriver::expect::dialog::MatchedDialog
-pub async fn zendriver::expect::dialog::MatchedDialog::accept(self, core::option::Option<alloc::string::String>) -> zendriver::error::Result<()>
-pub async fn zendriver::expect::dialog::MatchedDialog::dismiss(self) -> zendriver::error::Result<()>
-impl core::clone::Clone for zendriver::expect::dialog::MatchedDialog
-pub fn zendriver::expect::dialog::MatchedDialog::clone(&self) -> zendriver::expect::dialog::MatchedDialog
-impl core::fmt::Debug for zendriver::expect::dialog::MatchedDialog
-pub fn zendriver::expect::dialog::MatchedDialog::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::marker::Freeze for zendriver::expect::dialog::MatchedDialog
-impl core::marker::Send for zendriver::expect::dialog::MatchedDialog
-impl core::marker::Sync for zendriver::expect::dialog::MatchedDialog
-impl core::marker::Unpin for zendriver::expect::dialog::MatchedDialog
-impl core::marker::UnsafeUnpin for zendriver::expect::dialog::MatchedDialog
-impl !core::panic::unwind_safe::RefUnwindSafe for zendriver::expect::dialog::MatchedDialog
-impl !core::panic::unwind_safe::UnwindSafe for zendriver::expect::dialog::MatchedDialog
 pub struct zendriver::MatchedDownload
 impl zendriver::expect::download::MatchedDownload
 pub fn zendriver::expect::download::MatchedDownload::download_dir(&self) -> &std::path::Path
@@ -4128,6 +4096,7 @@ pub async fn zendriver::tab::Tab::bypass_insecure_connection_warning(&self) -> z
 pub async fn zendriver::tab::Tab::close(self) -> zendriver::error::Result<()>
 pub async fn zendriver::tab::Tab::content(&self) -> zendriver::error::Result<alloc::string::String>
 pub fn zendriver::tab::Tab::cookies(&self) -> zendriver::cookies::CookieJar
+pub fn zendriver::tab::Tab::dialog(&self) -> core::option::Option<zendriver::dialog::Dialog>
 pub async fn zendriver::tab::Tab::evaluate<T: serde_core::de::DeserializeOwned>(&self, impl core::convert::AsRef<str>) -> zendriver::error::Result<T>
 pub async fn zendriver::tab::Tab::evaluate_main<T: serde_core::de::DeserializeOwned>(&self, impl core::convert::AsRef<str>) -> zendriver::error::Result<T>
 pub fn zendriver::tab::Tab::expect_navigation(&self) -> zendriver::navigation::NavigationExpectation

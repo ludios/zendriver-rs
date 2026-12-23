@@ -251,6 +251,37 @@ async fn hop(params: Params) -> Html<String> {
     )
 }
 
+/// `/dialogs`: a button for each kind of JavaScript dialog. `#answer` shows,
+/// as JSON, what the last `confirm` or `prompt` returned, and `"closed"`
+/// after an `alert`. `#down` opens an `alert` as the mouse button goes down.
+/// `#guard` makes the page ask before it is left.
+/// `?during_load=1` also opens an `alert` while the page is being parsed.
+async fn dialogs(params: Params) -> Html<String> {
+    let during_load = if number(&params, "during_load", 0) != 0 {
+        "<script>alert('Loading');</script>"
+    } else {
+        ""
+    };
+    page(
+        "Dialogs",
+        "",
+        &format!(
+            r#"<h1 id="heading">Dialogs</h1>
+<button id="alert" onclick="alert('Saved'); show('closed')">Alert</button>
+<button id="confirm" onclick="show(confirm('Delete it?'))">Confirm</button>
+<button id="prompt" onclick="show(prompt('Your name?', 'Anonymous'))">Prompt</button>
+<button id="down" onmousedown="alert('Down')" onclick="show('clicked')">Mouse down</button>
+<button id="guard" onclick="window.addEventListener('beforeunload', e => e.preventDefault())">Guard</button>
+<a id="leave" href="/plain">Leave</a>
+<p id="answer"></p>
+<script>
+function show(answer) {{ document.getElementById('answer').textContent = JSON.stringify(answer); }}
+</script>
+{during_load}"#
+        ),
+    )
+}
+
 async fn iframe_same_origin() -> Html<String> {
     page(
         "Same-origin iframe",
@@ -531,6 +562,7 @@ fn canned_routes() -> Router {
         .route("/form-result", get(form_result))
         .route("/redirect/{remaining}", get(redirect))
         .route("/hop", get(hop))
+        .route("/dialogs", get(dialogs))
         .route("/iframe-same-origin", get(iframe_same_origin))
         .route("/iframe-cross-site", get(iframe_cross_site))
         .route("/frame-child", get(frame_child))
@@ -568,6 +600,7 @@ fn canned_routes() -> Router {
 /// | `/form-result?q=V` | Titled `Form result`; shows `V` in `#q` |
 /// | `/redirect/N` | `N` (at least 1) 302s, then `/plain?title=Redirected` |
 /// | `/hop?to=URL` | Titled `Hop`; leaves for `URL` (default `/plain`) right after its `load` event, so it commits and loads before the next page does |
+/// | `/dialogs?during_load=1` | Buttons `#alert`, `#confirm`, `#prompt` that each open that dialog; `#answer` shows the page's result as JSON. `#down` opens an `alert` on `mousedown`; `#guard` makes the page ask before it is left, e.g. by the link `#leave` to `/plain`. `during_load=1` also opens an `alert` while the page is being parsed |
 /// | `/iframe-same-origin` | `#child` iframe of `/frame-child` on the same origin |
 /// | `/iframe-cross-site` | `#child` iframe of `/frame-child` on the other test site |
 /// | `/frame-child` | `#child-host` showing its host, and `#child-button` |

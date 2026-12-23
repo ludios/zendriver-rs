@@ -79,6 +79,7 @@
 pub mod browser;
 pub mod browser_context;
 pub mod cookies;
+pub mod dialog;
 mod download_behavior;
 pub mod element;
 pub mod error;
@@ -125,6 +126,7 @@ pub use browser_context::{BrowserContext, BrowserContextBuilder};
 pub use cookies::{
     Cookie, CookieJar, CookiePartitionKey, CookiePriority, CookieSourceScheme, SameSite,
 };
+pub use dialog::{Dialog, DialogType};
 pub use element::Element;
 pub use element::actions::ClickOptions;
 pub use error::{BrowserError, Result, ZendriverError};
@@ -256,7 +258,7 @@ pub use expect::response::{MatchedResponse, ResponseExpectation};
 
 /// `expect_dialog` API re-exports.
 #[cfg(feature = "expect")]
-pub use expect::dialog::{DialogExpectation, DialogType, MatchedDialog};
+pub use expect::dialog::DialogExpectation;
 
 /// `expect_download` API re-exports.
 #[cfg(feature = "expect")]
@@ -426,6 +428,12 @@ mod auto_trait_assertions {
     }
 
     #[test]
+    fn dialog_is_send_sync() {
+        assert_send_sync::<Dialog>();
+        assert_send_sync::<DialogType>();
+    }
+
+    #[test]
     fn url_matcher_is_send_sync() {
         assert_send_sync::<UrlMatcher>();
     }
@@ -437,9 +445,7 @@ mod auto_trait_assertions {
         assert_send_sync::<RequestExpectation>();
         assert_send_sync::<MatchedResponse>();
         assert_send_sync::<ResponseExpectation>();
-        assert_send_sync::<MatchedDialog>();
         assert_send_sync::<DialogExpectation>();
-        assert_send_sync::<DialogType>();
         assert_send_sync::<MatchedDownload>();
         assert_send_sync::<DownloadExpectation>();
         assert_send_sync::<DownloadState>();

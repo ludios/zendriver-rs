@@ -319,6 +319,11 @@ impl NetworkExchange {
     /// response completes, so call this promptly after observing the
     /// [`NetworkEvent::Http`] exchange.
     ///
+    /// Chrome doesn't reply while a JavaScript dialog is open in the tab. This
+    /// waits for the dialog to be answered, instead of failing with
+    /// [`crate::ZendriverError::DialogOpen`] as most methods do, because a
+    /// monitor runs beside the code that drives the tab and answers dialogs.
+    ///
     /// # Errors
     ///
     /// Returns [`crate::ZendriverError::NetworkMonitor`] if Chrome rejected the
@@ -344,7 +349,7 @@ impl NetworkExchange {
     pub async fn body(&self) -> crate::Result<Vec<u8>> {
         let res = self
             .session
-            .call(
+            .call_through_dialogs(
                 "Network.getResponseBody",
                 serde_json::json!({ "requestId": self.request_id }),
             )
@@ -1060,7 +1065,7 @@ fn spawn_stream_resource_content(
     let warned_other_error = Arc::clone(warned_other_error);
     tokio::spawn(async move {
         match session
-            .call(
+            .call_through_dialogs(
                 "Network.streamResourceContent",
                 serde_json::json!({ "requestId": request_id }),
             )
@@ -2482,6 +2487,51 @@ mod tests {
             .await
             .expect("monitor stream did not end within 2s after Shutdown");
         assert!(next.is_none(), "expected the stream to end, got {next:?}");
+    }
+
+    /// A dialog that the page opens as soon as it has the response, e.g. by
+    /// `fetch(url).then(alert)`, delays the response's body, but doesn't lose
+    /// it.
+    #[tokio::test]
+    async fn bodies_wait_for_the_answer_to_a_dialog() {
+        let (mut mock, conn) = MockConnection::pair();
+        let session = SessionHandle::new(conn.clone(), SID);
+        let mut events = Box::pin(conn.subscribe_raw());
+        let opening = json!({ "url": "", "message": "", "type": "alert", "defaultPrompt": "" });
+        mock.emit_event_for_session("Page.javascriptDialogOpening", opening, SID)
+            .await;
+        events.next().await.unwrap();
+        assert!(session.open_dialog().is_some());
+
+        let mut exchange = make_exchange(Some(200), None).await;
+        exchange.session = session.clone();
+        let body = tokio::spawn(async move { exchange.body().await });
+        let limit = Duration::from_secs(2);
+        let sent = mock.expect_cmd("Network.getResponseBody");
+        let get_body = tokio::time::timeout(limit, sent)
+            .await
+            .expect("no Network.getResponseBody command was sent");
+        let (tx, mut chunks) = mpsc::channel(8);
+        let unset = Arc::new(AtomicBool::new(false));
+        spawn_stream_resource_content(&session, &tx, &unset, &unset, "r2".into());
+        let sent = mock.expect_cmd("Network.streamResourceContent");
+        let stream = tokio::time::timeout(limit, sent)
+            .await
+            .expect("no Network.streamResourceContent command was sent");
+
+        let closed = json!({ "result": true, "userInput": "" });
+        mock.emit_event_for_session("Page.javascriptDialogClosed", closed, SID)
+            .await;
+        let reply = json!({ "body": "late", "base64Encoded": false });
+        mock.reply(get_body, reply).await;
+        assert_eq!(body.await.unwrap().unwrap(), b"late");
+        mock.reply(stream, json!({ "bufferedData": BASE64.encode("late") }))
+            .await;
+        match chunks.recv().await {
+            Some(NetworkEvent::HttpData { chunk, .. }) => assert_eq!(chunk, b"late"),
+            other => panic!("expected HttpData, got {other:?}"),
+        }
+        conn.shutdown();
     }
 
     // `MockConnection::pair()` spawns the connection actor, which requires a

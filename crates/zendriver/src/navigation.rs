@@ -28,6 +28,7 @@
 use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::Duration;
 
@@ -37,7 +38,7 @@ use tokio::task::JoinHandle;
 use tokio::time::Sleep;
 use tracing::warn;
 use url::Url;
-use zendriver_transport::{SessionEnd, SessionHandle};
+use zendriver_transport::{DialogInfo, SessionEnd, SessionHandle};
 
 use crate::error::{Result, ZendriverError, wait_ended};
 use crate::url_matcher::UrlMatcher;
@@ -155,7 +156,9 @@ async fn ask_page(session: &SessionHandle) -> Option<(String, String)> {
         "expression": "[location.href, document.readyState]",
         "returnByValue": true,
     });
-    let reply = session.call("Runtime.evaluate", params).await;
+    let reply = session
+        .call_through_dialogs("Runtime.evaluate", params)
+        .await;
     let pair = reply.as_ref().ok().and_then(|reply| {
         let value = &reply["result"]["value"];
         Some((value[0].as_str()?.to_owned(), value[1].as_str()?.to_owned()))
@@ -172,7 +175,10 @@ async fn ask_page(session: &SessionHandle) -> Option<(String, String)> {
 /// The URL that the failed navigation behind the error page in the main
 /// frame was to, if Chrome tells.
 async fn unreachable_url(session: &SessionHandle) -> Option<String> {
-    let reply = session.call("Page.getFrameTree", json!({})).await.ok()?;
+    let reply = session
+        .call_through_dialogs("Page.getFrameTree", json!({}))
+        .await
+        .ok()?;
     let url = reply["frameTree"]["frame"]["unreachableUrl"].as_str()?;
     (!url.is_empty()).then(|| url.to_owned())
 }
@@ -325,7 +331,9 @@ async fn wait(
 /// [`Tab::expect_navigation`](crate::Tab::expect_navigation) and
 /// [`Tab::wait_for_url`](crate::Tab::wait_for_url): resolves with the
 /// [`Navigation`] the wait ended on, or with [`ZendriverError::Timeout`]
-/// after 30 s unless [`NavigationExpectation::timeout`] says otherwise.
+/// after 30 s unless [`NavigationExpectation::timeout`] says otherwise, or
+/// with [`ZendriverError::DialogOpen`] while a JavaScript dialog is open that
+/// nobody expects.
 ///
 /// Subscribes to the main frame's events when it is created, and reads
 /// them in a task of its own from then on, so a navigation after that can't
@@ -337,6 +345,10 @@ pub struct NavigationExpectation {
     timeout: Duration,
     /// Armed by the first poll, so that [`Self::timeout`] applies.
     sleep: Option<Pin<Box<Sleep>>>,
+    session: SessionHandle,
+    /// Waits for a dialog that would hold the navigation up; `None` until it
+    /// is polled, and again once it has found one.
+    dialog: Option<Pin<Box<dyn Future<Output = Arc<DialogInfo>> + Send + Sync>>>,
 }
 
 impl NavigationExpectation {
@@ -348,6 +360,8 @@ impl NavigationExpectation {
             task: tokio::spawn(wait),
             timeout: DEFAULT_TIMEOUT,
             sleep: None,
+            session: session.clone(),
+            dialog: None,
         }
     }
 
@@ -401,8 +415,17 @@ impl Future for NavigationExpectation {
                 )))
             }));
         }
-        let timeout = self.timeout;
-        let sleep = self
+        let this = &mut *self;
+        let dialog = this.dialog.get_or_insert_with(|| {
+            let session = this.session.clone();
+            Box::pin(async move { session.wait_for_dialog(None).await })
+        });
+        if let Poll::Ready(open) = dialog.as_mut().poll(cx) {
+            this.dialog = None;
+            return Poll::Ready(Err(ZendriverError::dialog_open(&open)));
+        }
+        let timeout = this.timeout;
+        let sleep = this
             .sleep
             .get_or_insert_with(|| Box::pin(tokio::time::sleep(timeout)));
         match sleep.as_mut().poll(cx) {

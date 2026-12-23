@@ -1,16 +1,16 @@
-//! [`DialogExpectation`] + [`MatchedDialog`] + [`crate::Tab::expect_dialog`]
+//! [`DialogExpectation`], the wait behind [`crate::Tab::expect_dialog`]
 //! (gated `expect`).
 //!
-//! Registers a one-shot subscription against `Page.javascriptDialogOpening`
-//! on a tab's session, resolves with the first dialog event, and exposes
-//! [`MatchedDialog::accept`] / [`MatchedDialog::dismiss`] which dispatch
-//! `Page.handleJavaScriptDialog`. No URL matcher: dialogs don't carry a URL
-//! the way requests/responses do; the page URL is captured on the matched
-//! dialog for context but isn't a filter — any dialog opened during the
-//! expectation window matches.
+//! It resolves with the first `Page.javascriptDialogOpening` on the tab's
+//! session. No URL matcher: dialogs don't carry a request URL the way
+//! requests/responses do, so any dialog opened during the expectation window
+//! matches.
 //!
-//! `Page.enable` is already on for every Tab via P1's `Tab::goto`, so this
-//! module does not re-enable the domain.
+//! An expectation claims the dialog
+//! ([`SessionHandle::claim_next_dialog`]), and hands the claim on to the
+//! [`Dialog`] that it resolves with. So the tab's other calls wait for the
+//! caller to answer it, instead of failing as they do for a dialog that
+//! nobody expects.
 
 use std::future::Future;
 use std::pin::Pin;
@@ -18,156 +18,49 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 
 use futures::StreamExt;
-use serde::Deserialize;
-use serde_json::json;
-use tokio::sync::oneshot;
 use tokio::time::Sleep;
-use zendriver_transport::SessionHandle;
+use zendriver_transport::{DialogClaim, DialogInfo, SessionEvents, SessionHandle};
 
+use crate::dialog::Dialog;
 use crate::error::{Result, ZendriverError};
 
 /// Default outer timeout for a [`DialogExpectation`] — matches the rest of
 /// the high-level surface (`wait_for_load`, etc).
 const DEFAULT_EXPECT_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// JavaScript dialog flavor reported by Chrome on
-/// `Page.javascriptDialogOpening`.
-///
-/// `Beforeunload` corresponds to the browser's leave-confirmation dialog;
-/// the others mirror the `window.alert` / `confirm` / `prompt` builtins.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum DialogType {
-    /// `window.alert(...)`.
-    Alert,
-    /// Navigation-away confirmation (`beforeunload` handler).
-    Beforeunload,
-    /// `window.confirm(...)`.
-    Confirm,
-    /// `window.prompt(...)`.
-    Prompt,
-}
-
-impl DialogType {
-    fn from_cdp(s: &str) -> Self {
-        match s {
-            "alert" => Self::Alert,
-            "beforeunload" => Self::Beforeunload,
-            "confirm" => Self::Confirm,
-            "prompt" => Self::Prompt,
-            // CDP only ever reports the four above; fall back to Alert as
-            // the safest default rather than introducing an Unknown variant.
-            _ => Self::Alert,
-        }
-    }
-}
-
-/// A JavaScript dialog observed via `Page.javascriptDialogOpening`.
-///
-/// The session handle is retained so [`Self::accept`] / [`Self::dismiss`]
-/// can dispatch `Page.handleJavaScriptDialog` against the same target the
-/// event arrived on. Consumed by value on accept/dismiss — each dialog can
-/// only be handled once.
-///
-/// `Debug` is manually implemented since [`SessionHandle`] does not derive
-/// it; the session is rendered as a placeholder.
-#[derive(Clone)]
-pub struct MatchedDialog {
-    /// Dialog flavor (alert/beforeunload/confirm/prompt).
-    pub dialog_type: DialogType,
-    /// Message text shown by the dialog.
-    pub message: String,
-    /// Default value for `prompt(...)` dialogs. `None` for alert/confirm/
-    /// beforeunload (which Chrome reports with an empty default).
-    pub default_prompt: Option<String>,
-    /// URL of the page that opened the dialog.
-    pub url: String,
-    /// Session this dialog arrived on. Retained so accept/dismiss dispatch
-    /// against the correct target.
-    pub session: SessionHandle,
-}
-
-impl std::fmt::Debug for MatchedDialog {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("MatchedDialog")
-            .field("dialog_type", &self.dialog_type)
-            .field("message", &self.message)
-            .field("default_prompt", &self.default_prompt)
-            .field("url", &self.url)
-            .field("session", &"<SessionHandle>")
-            .finish()
-    }
-}
-
-impl MatchedDialog {
-    /// Accept the dialog.
-    ///
-    /// For `prompt` dialogs, pass the value to submit via `prompt_text`;
-    /// for alert/confirm/beforeunload, pass `None`. Dispatches
-    /// `Page.handleJavaScriptDialog { accept: true, promptText }`.
-    ///
-    /// # Examples
-    ///
-    /// ```no_run
-    /// # async fn ex() -> zendriver::Result<()> {
-    /// # let browser = zendriver::Browser::builder().launch().await?;
-    /// # let tab = browser.main_tab();
-    /// let dialog = tab.expect_dialog().await?;
-    /// // ... trigger something that opens a prompt ...
-    /// dialog.accept(Some("Alice".into())).await?;
-    /// # Ok(()) }
-    /// ```
-    pub async fn accept(self, prompt_text: Option<String>) -> Result<()> {
-        let _ = self
-            .session
-            .call(
-                "Page.handleJavaScriptDialog",
-                json!({
-                    "accept": true,
-                    "promptText": prompt_text.unwrap_or_default(),
-                }),
-            )
-            .await?;
-        Ok(())
-    }
-
-    /// Dismiss the dialog.
-    ///
-    /// Dispatches `Page.handleJavaScriptDialog { accept: false }`.
-    ///
-    /// # Examples
-    ///
-    /// ```no_run
-    /// # async fn ex() -> zendriver::Result<()> {
-    /// # let browser = zendriver::Browser::builder().launch().await?;
-    /// # let tab = browser.main_tab();
-    /// let dialog = tab.expect_dialog().await?;
-    /// dialog.dismiss().await?;
-    /// # Ok(()) }
-    /// ```
-    pub async fn dismiss(self) -> Result<()> {
-        let _ = self
-            .session
-            .call("Page.handleJavaScriptDialog", json!({ "accept": false }))
-            .await?;
-        Ok(())
-    }
-}
-
 /// Awaitable handle returned by [`crate::Tab::expect_dialog`]. Resolves with
-/// the first matched [`MatchedDialog`] or [`ZendriverError::Timeout`] if no
-/// dialog opens within the configured timeout.
+/// the first [`Dialog`] that opens, or [`ZendriverError::Timeout`] if none
+/// opens within the configured timeout.
 ///
 /// Implements [`Future`] directly — `.await` works without calling
 /// `.matched()`. The `.matched()` accessor exists for parity with the
 /// Playwright-style fluent API.
 #[derive(Debug)]
+#[must_use = "does nothing unless awaited"]
 pub struct DialogExpectation {
-    rx: oneshot::Receiver<Result<MatchedDialog>>,
+    session: SessionHandle,
+    /// The claim on the dialog; `None` once it was handed on.
+    claim: Option<DialogClaim>,
+    /// The session's `Page.javascriptDialogOpening` events.
+    opening: SessionEvents,
     timeout: Duration,
+    /// Armed by the first poll, so that [`Self::timeout`] applies.
     sleep: Option<Pin<Box<Sleep>>>,
 }
 
 impl DialogExpectation {
+    /// Expect the next dialog that opens in `session`.
+    pub(crate) fn new(session: &SessionHandle) -> Self {
+        let (claim, opening) = session.claim_next_dialog();
+        Self {
+            session: session.clone(),
+            claim: Some(claim),
+            opening,
+            timeout: DEFAULT_EXPECT_TIMEOUT,
+            sleep: None,
+        }
+    }
+
     /// Override the default 30s timeout.
     ///
     /// # Examples
@@ -181,7 +74,6 @@ impl DialogExpectation {
     /// # let _ = dialog;
     /// # Ok(()) }
     /// ```
-    #[must_use]
     pub fn timeout(mut self, dur: Duration) -> Self {
         self.timeout = dur;
         // Reset any already-armed sleep — the next poll will rebuild it
@@ -204,32 +96,28 @@ impl DialogExpectation {
     /// dialog.dismiss().await?;
     /// # Ok(()) }
     /// ```
-    pub async fn matched(self) -> Result<MatchedDialog> {
+    pub async fn matched(self) -> Result<Dialog> {
         self.await
     }
 }
 
 impl Future for DialogExpectation {
-    type Output = Result<MatchedDialog>;
+    type Output = Result<Dialog>;
 
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        // Poll the oneshot first — if the subscriber already sent, return
-        // without ever arming the sleep timer.
-        match Pin::new(&mut self.rx).poll(cx) {
-            Poll::Ready(Ok(Ok(dialog))) => return Poll::Ready(Ok(dialog)),
-            // Subscriber observed a delivery-loss boundary (disconnect,
-            // shutdown, reconnect, lag, or a same-method decode failure) before a
-            // dialog opened — see `crate::expect::watch`. We can no longer
-            // prove a dialog didn't open just before the boundary, so
-            // reporting a plain timeout would be a lie.
-            Poll::Ready(Ok(Err(e))) => return Poll::Ready(Err(e)),
-            Poll::Ready(Err(_)) => {
-                // Sender dropped without sending anything — the watching
-                // task ended with no end and no match observed. The
-                // session's events always end with an `Err` saying why,
-                // so this arm is defensive. Surface as timeout: same
-                // observable shape as a genuine no-show.
-                return Poll::Ready(Err(ZendriverError::Timeout(self.timeout)));
+        // The event first: if it has come already, return without ever
+        // arming the timer.
+        match self.opening.poll_next_unpin(cx) {
+            Poll::Ready(Some(Ok(event))) => {
+                let info = DialogInfo::from_event(&event.params);
+                let claim = self.claim.take();
+                return Poll::Ready(Ok(Dialog::new(&info, &self.session, claim)));
+            }
+            // The events ended (the tab closed, the connection died, ...). A
+            // dialog may have opened just before, so reporting a plain
+            // timeout would be a lie.
+            Poll::Ready(Some(Err(_)) | None) => {
+                return Poll::Ready(Err(ZendriverError::EventStreamIncomplete));
             }
             Poll::Pending => {}
         }
@@ -247,100 +135,75 @@ impl Future for DialogExpectation {
     }
 }
 
-/// CDP `Page.javascriptDialogOpening` payload. Field names follow the
-/// protocol (camelCase) via serde rename.
-#[derive(Debug, Deserialize)]
-struct JavascriptDialogOpeningEvent {
-    url: String,
-    message: String,
-    #[serde(rename = "type")]
-    dialog_type: String,
-    #[serde(rename = "defaultPrompt", default)]
-    default_prompt: Option<String>,
-}
-
-/// Spawn a one-shot subscriber that watches `Page.javascriptDialogOpening`
-/// on `session`, sends the first event through the `tx`, and exits.
-/// Subscription registers synchronously before the returned
-/// [`DialogExpectation`] is constructed so dialogs fired immediately after
-/// a trigger action cannot slip past us.
-pub(crate) fn register(session: &SessionHandle) -> DialogExpectation {
-    let (tx, rx) = oneshot::channel();
-    let mut stream = crate::expect::watch::<JavascriptDialogOpeningEvent>(
-        session,
-        "Page.javascriptDialogOpening",
-    );
-    let session_for_dialog = session.clone();
-    tokio::spawn(async move {
-        if let Some(res) = stream.next().await {
-            let outcome = res.map(|ev| MatchedDialog {
-                dialog_type: DialogType::from_cdp(&ev.dialog_type),
-                message: ev.message,
-                // CDP sends an empty string for non-prompt dialogs; normalize
-                // to None so the field is meaningful only for `prompt`.
-                //
-                // Note: this collapses two distinct CDP states into one:
-                // (a) `defaultPrompt` field absent (alert/confirm), and
-                // (b) `defaultPrompt: ""` (a prompt with empty default).
-                // The protocol carries no signal that distinguishes them
-                // either — Chrome sends "" in both cases — so the
-                // collapse loses nothing observable and gives users one
-                // less invariant to track.
-                default_prompt: ev.default_prompt.filter(|s| !s.is_empty()),
-                url: ev.url,
-                session: session_for_dialog,
-            });
-            // Send is fallible only if the receiver was dropped; in that
-            // case the caller no longer cares and we just exit.
-            let _ = tx.send(outcome);
-        }
-    });
-    DialogExpectation {
-        rx,
-        timeout: DEFAULT_EXPECT_TIMEOUT,
-        sleep: None,
-    }
-}
-
 #[cfg(test)]
 #[allow(clippy::panic, clippy::unwrap_used)]
 mod tests {
     use super::*;
+    use crate::DialogType;
     use serde_json::json;
     use zendriver_transport::testing::MockConnection;
 
-    /// Register an expectation, emit a `Page.javascriptDialogOpening`, and
-    /// assert the expectation resolves with the decoded [`MatchedDialog`].
+    /// Open a `prompt` in session `S1` of `mock`.
+    async fn open_prompt(mock: &MockConnection) {
+        let params = json!({
+            "url": "https://example.com/form",
+            "message": "What is your name?",
+            "type": "prompt",
+            "defaultPrompt": "Anonymous",
+            "hasBrowserHandler": false,
+        });
+        mock.emit_event_for_session("Page.javascriptDialogOpening", params, "S1")
+            .await;
+    }
+
+    /// Register an expectation, open a dialog, and assert that the
+    /// expectation resolves with it. A call that needs the page waits for as
+    /// long as the caller holds the dialog, and fails once they drop it
+    /// without an answer.
     #[tokio::test]
-    async fn expect_dialog_resolves_on_javascript_dialog_opened() {
-        let (mock, conn) = MockConnection::pair();
+    async fn expect_dialog_resolves_with_the_dialog_and_claims_it() {
+        let (mut mock, conn) = MockConnection::pair();
         let session = SessionHandle::new(conn.clone(), "S1");
 
-        let expectation = register(&session);
+        let expectation = DialogExpectation::new(&session);
+        let evaluate = tokio::spawn({
+            let session = session.clone();
+            async move { session.call("Runtime.evaluate", json!({})).await }
+        });
+        mock.expect_cmd("Runtime.evaluate").await;
+        open_prompt(&mock).await;
 
-        mock.emit_event_for_session(
-            "Page.javascriptDialogOpening",
-            json!({
-                "url": "https://example.com/form",
-                "message": "What is your name?",
-                "type": "prompt",
-                "defaultPrompt": "Anonymous",
-                "hasBrowserHandler": false,
-            }),
-            "S1",
-        )
-        .await;
-
-        let matched = tokio::time::timeout(Duration::from_secs(2), expectation)
+        let dialog = tokio::time::timeout(Duration::from_secs(2), expectation)
             .await
             .expect("expectation did not resolve within 2s")
             .expect("expectation returned Err");
+        assert_eq!(dialog.dialog_type, DialogType::Prompt);
+        assert_eq!(dialog.message, "What is your name?");
+        assert_eq!(dialog.default_prompt.as_deref(), Some("Anonymous"));
+        assert_eq!(dialog.url, "https://example.com/form");
 
-        assert_eq!(matched.dialog_type, DialogType::Prompt);
-        assert_eq!(matched.message, "What is your name?");
-        assert_eq!(matched.default_prompt.as_deref(), Some("Anonymous"));
-        assert_eq!(matched.url, "https://example.com/form");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(!evaluate.is_finished(), "the caller may still answer");
+        drop(dialog);
+        let reply = tokio::time::timeout(Duration::from_secs(2), evaluate).await;
+        let error = ZendriverError::from(reply.unwrap().unwrap().unwrap_err());
+        assert!(
+            matches!(error, ZendriverError::DialogOpen { .. }),
+            "{error:?}"
+        );
+        conn.shutdown();
+    }
 
+    /// An expectation that was dropped doesn't claim the dialog.
+    #[tokio::test]
+    async fn a_dropped_expectation_claims_nothing() {
+        let (mock, conn) = MockConnection::pair();
+        let session = SessionHandle::new(conn.clone(), "S1");
+        drop(DialogExpectation::new(&session));
+        open_prompt(&mock).await;
+        tokio::time::timeout(Duration::from_secs(2), session.wait_for_dialog(None))
+            .await
+            .expect("the dialog is unclaimed");
         conn.shutdown();
     }
 
@@ -354,7 +217,7 @@ mod tests {
         let (mock, conn) = MockConnection::pair();
         let session = SessionHandle::new(conn.clone(), "S1");
 
-        let expectation = register(&session);
+        let expectation = DialogExpectation::new(&session);
 
         mock.disconnect();
 
@@ -371,14 +234,13 @@ mod tests {
 
     /// Register an expectation with a short timeout, emit no dialog and no
     /// teardown, and assert a genuine no-show still returns
-    /// `ZendriverError::Timeout` — the teardown fix must not change this
-    /// path.
+    /// `ZendriverError::Timeout`.
     #[tokio::test]
     async fn expect_dialog_times_out() {
         let (_mock, conn) = MockConnection::pair();
         let session = SessionHandle::new(conn.clone(), "S1");
 
-        let expectation = register(&session).timeout(Duration::from_millis(50));
+        let expectation = DialogExpectation::new(&session).timeout(Duration::from_millis(50));
 
         let res = expectation.await;
         match res {
@@ -387,37 +249,6 @@ mod tests {
             }
             other => panic!("expected Timeout(50ms), got {other:?}"),
         }
-
-        conn.shutdown();
-    }
-
-    /// Call `MatchedDialog::accept(Some("hello"))`, assert the outgoing CDP
-    /// request is `Page.handleJavaScriptDialog { accept: true, promptText:
-    /// "hello" }`.
-    #[tokio::test]
-    async fn accept_dispatches_handle_javascript_dialog() {
-        let (mut mock, conn) = MockConnection::pair();
-        let session = SessionHandle::new(conn.clone(), "S1");
-
-        let dialog = MatchedDialog {
-            dialog_type: DialogType::Prompt,
-            message: "What is your name?".into(),
-            default_prompt: Some("Anonymous".into()),
-            url: "https://example.com/form".into(),
-            session: session.clone(),
-        };
-
-        let fut = tokio::spawn(async move { dialog.accept(Some("hello".into())).await });
-
-        let id = mock.expect_cmd("Page.handleJavaScriptDialog").await;
-        let sent = mock.last_sent();
-        assert_eq!(sent["params"]["accept"], true);
-        assert_eq!(sent["params"]["promptText"], "hello");
-        mock.reply(id, json!({})).await;
-
-        fut.await
-            .expect("accept task panicked")
-            .expect("accept returned Err");
 
         conn.shutdown();
     }

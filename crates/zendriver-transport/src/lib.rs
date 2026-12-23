@@ -18,6 +18,9 @@
 //!   Its [`events`](session::SessionHandle::events) stream delivers the
 //!   session's events in order and without gaps ([`SessionEvents`]), until
 //!   one [`SessionEnd`] says why it stopped.
+//! - [`DialogInfo`] — a JavaScript dialog that is open in a session. Commands
+//!   that need the page fail with it ([`CallError::DialogOpen`]) unless
+//!   somebody holds a [`DialogClaim`] on it; see [`dialogs`].
 //! - [`CdpCommand`] / [`CdpInbound`] / [`CdpRpcError`] / [`RawEvent`] — wire
 //!   types.
 //! - [`AccountedRawEvent`] — opt-in loss-accounted alternative to
@@ -38,6 +41,7 @@
 
 pub mod actor;
 pub mod connection;
+pub mod dialogs;
 pub mod error;
 pub mod frame;
 pub mod observer;
@@ -51,6 +55,7 @@ pub use connection::{
     Connection, DEFAULT_CALL_TIMEOUT, DEFAULT_OBSERVER_TIMEOUT, connect, connect_with_observers,
     spawn_actor, spawn_actor_with_observers,
 };
+pub use dialogs::{DialogClaim, DialogInfo, DialogType};
 pub use error::{CallError, TransportError};
 pub use frame::{AccountedRawEvent, CdpCommand, CdpInbound, CdpRpcError, RawEvent};
 pub use observer::{

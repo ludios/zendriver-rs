@@ -1,5 +1,9 @@
 //! Transport-layer errors.
 
+use std::sync::Arc;
+
+use crate::dialogs::DialogInfo;
+
 /// Failures below a CDP response being routed back to its caller: of the
 /// connection, or ([`SessionDetached`](Self::SessionDetached)) of the
 /// command's session alone, while the connection lives on.
@@ -98,6 +102,16 @@ pub enum CallError {
         /// run out while the command was still queued, before Chrome saw it.
         budget: std::time::Duration,
     },
+
+    /// A JavaScript dialog is open in the command's session, so Chrome
+    /// wouldn't answer the command until somebody answers the dialog
+    /// (`Page.handleJavaScriptDialog`).
+    ///
+    /// The dialog was open already when the command was to be sent, and then
+    /// it wasn't sent; or it opened while the command was under way, and then
+    /// Chrome may still carry the command out once the dialog is closed.
+    #[error("{0}")]
+    DialogOpen(Arc<DialogInfo>),
 }
 
 #[cfg(test)]

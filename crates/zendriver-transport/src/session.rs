@@ -13,6 +13,7 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 use crate::connection::Connection;
+use crate::dialogs::{self, DialogClaim, DialogInfo};
 use crate::error::CallError;
 use crate::routes::{self, SessionEvents};
 
@@ -94,12 +95,81 @@ impl SessionHandle {
     }
 
     /// Send a CDP command routed to this session. A flat session tags the frame
-    /// with its `sessionId`; a root session sends none.
+    /// with its `sessionId`; a root session sends none. See
+    /// [`Connection::call_raw`].
     pub async fn call(&self, method: impl Into<String>, params: Value) -> Result<Value, CallError> {
         self.inner
             .conn
             .call_raw(method, params, self.inner.session_id.clone())
             .await
+    }
+
+    /// [`Self::call`], but wait for the answer to a JavaScript dialog instead
+    /// of failing with [`CallError::DialogOpen`].
+    ///
+    /// For a question to the page that a background task asks, whose caller
+    /// can't do anything about a dialog.
+    pub async fn call_through_dialogs(
+        &self,
+        method: impl Into<String>,
+        params: Value,
+    ) -> Result<Value, CallError> {
+        self.inner
+            .conn
+            .call_through_dialogs(method.into(), params, self.inner.session_id.clone())
+            .await
+    }
+
+    /// The JavaScript dialog that is open in this session, unless somebody
+    /// has claimed it ([`Self::claim_next_dialog`]). Known from the session's
+    /// events, so only while its `Page` domain is enabled.
+    pub fn open_dialog(&self) -> Option<Arc<DialogInfo>> {
+        let routes = routes::lock(&self.inner.conn.inner.routes);
+        let dialogs = routes.dialogs.borrow();
+        dialogs.unclaimed(&self.inner.session_id).cloned()
+    }
+
+    /// Wait until [`Self::open_dialog`] returns a dialog other than `known`,
+    /// one that it returned before, and return it.
+    pub async fn wait_for_dialog(&self, known: Option<&Arc<DialogInfo>>) -> Arc<DialogInfo> {
+        let mut dialogs = routes::lock(&self.inner.conn.inner.routes)
+            .dialogs
+            .subscribe();
+        dialogs::until(&mut dialogs, |dialogs| {
+            dialogs
+                .unclaimed(&self.inner.session_id)
+                .filter(|open| !known.is_some_and(|known| Arc::ptr_eq(open, known)))
+                .cloned()
+        })
+        .await
+    }
+
+    /// Promise to answer the next JavaScript dialog that opens in this
+    /// session. Commands then wait for the answer instead of failing with
+    /// [`CallError::DialogOpen`], until the claim is dropped.
+    ///
+    /// The first `Page.javascriptDialogOpening` that the returned stream
+    /// yields is that dialog's.
+    pub fn claim_next_dialog(&self) -> (DialogClaim, SessionEvents) {
+        // Under one lock, so that no dialog opens between the two.
+        let mut routes = routes::lock(&self.inner.conn.inner.routes);
+        let opening = routes.subscribe(
+            self.session_id(),
+            self.inner.generation,
+            &["Page.javascriptDialogOpening"],
+        );
+        (DialogClaim::next(self, &routes), opening)
+    }
+
+    /// From now on, accept every `beforeunload` dialog of this session that
+    /// nobody has claimed, so that the navigation goes on.
+    ///
+    /// Call this on only one session of a page: each of them sees the page's
+    /// dialogs, but doesn't know what is claimed in another.
+    pub fn accept_beforeunload(&self) {
+        routes::lock(&self.inner.conn.inner.routes)
+            .dialogs
+            .send_modify(|dialogs| dialogs.accept_beforeunload(self.inner.session_id.clone()));
     }
 
     /// Subscribe to this session's events whose method is one of `methods`.

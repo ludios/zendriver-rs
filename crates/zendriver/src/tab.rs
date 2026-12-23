@@ -519,6 +519,11 @@ impl Tab {
         // network tracker's subscription above.
         let frame_events = crate::frame::lifecycle::subscribe(&session);
 
+        // Here, because this is the page's only session that callers can
+        // claim a dialog in. The page may also have the session that Chrome
+        // attached it with, beside the tab's own socket.
+        session.accept_beforeunload();
+
         let inner = Arc::new_cyclic(|weak: &std::sync::Weak<TabInner>| {
             tokio::spawn({
                 let session_for_task = session.clone();
@@ -580,8 +585,11 @@ impl Tab {
     /// ([`zendriver_transport::TransportError::SessionDetached`]).
     pub(crate) async fn enable_network(&self) -> Result<(), zendriver_transport::CallError> {
         let session = self.session().clone();
-        let mut call =
-            Box::pin(async move { session.call("Network.enable", serde_json::json!({})).await });
+        let mut call = Box::pin(async move {
+            session
+                .call_through_dialogs("Network.enable", serde_json::json!({}))
+                .await
+        });
         match tokio::time::timeout(NETWORK_ENABLE_BUDGET, &mut call).await {
             Ok(result) => result.map(|_| ()),
             Err(_) => {
@@ -1078,8 +1086,13 @@ impl Tab {
     /// # Ok(()) }
     /// ```
     pub async fn goto(&self, url: impl AsRef<str>) -> Result<()> {
-        // Enable Page domain so we get the main frame's loading events.
-        self.call("Page.enable", json!({})).await?;
+        // Enable Page domain so we get the main frame's loading events. If
+        // we know of an open dialog, it's on; and the navigation closes the
+        // dialog.
+        match self.call("Page.enable", json!({})).await {
+            Ok(_) | Err(ZendriverError::DialogOpen { .. }) => {}
+            Err(e) => return Err(e),
+        }
         let res = self
             .navigate_main_frame("Page.navigate", json!({ "url": url.as_ref() }))
             .await?;
@@ -1128,7 +1141,9 @@ impl Tab {
     /// # Errors
     ///
     /// Returns [`ZendriverError::Timeout`] when the main frame is still
-    /// loading after 30s; [`ZendriverError::EventStreamIncomplete`] when the
+    /// loading after 30s; [`ZendriverError::DialogOpen`] when a JavaScript
+    /// dialog that nobody expects holds the load up (call this again once it
+    /// is answered); [`ZendriverError::EventStreamIncomplete`] when the
     /// wait fell so far behind the tab's events that they overflowed its
     /// queue; [`ZendriverError::Navigation`] if the tab is closed or its
     /// connection closes or is replaced first (because Chrome exited,
@@ -1153,6 +1168,39 @@ impl Tab {
             None => LoadTracker::current(&self.inner.session, self.target_id()),
         };
         tracker.wait(DEFAULT_LOAD_TIMEOUT).await
+    }
+
+    /// The JavaScript dialog that is open on this tab, if there is one.
+    ///
+    /// While an `alert`, `confirm` or `prompt` is open, the page stands
+    /// still, and every call that needs it fails with
+    /// [`ZendriverError::DialogOpen`]. Accept or dismiss the dialog to go on.
+    /// (Or leave the page: [`Tab::goto`] and [`Tab::reload`] work, and Chrome
+    /// dismisses the dialog.) A `beforeunload` dialog doesn't stay open: it
+    /// is accepted, so that the navigation goes on.
+    ///
+    /// `None` also for a dialog that `Tab::expect_dialog` (`expect` feature)
+    /// is waiting for or has handed out, which is the one to answer it.
+    ///
+    /// Known without asking Chrome, from the tab's events; so a dialog that
+    /// was open before zendriver attached to the tab isn't seen.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// # async fn ex() -> zendriver::Result<()> {
+    /// # let browser = zendriver::Browser::builder().launch().await?;
+    /// # let tab = browser.main_tab();
+    /// tab.find().css("#delete").one().await?.click().await?;
+    /// if let Some(dialog) = tab.dialog() {
+    ///     dialog.accept(None).await?;
+    /// }
+    /// # Ok(()) }
+    /// ```
+    pub fn dialog(&self) -> Option<crate::Dialog> {
+        let session = self.session();
+        let info = session.open_dialog()?;
+        Some(crate::Dialog::new(&info, session, None))
     }
 
     /// Arm a wait for the next navigation of the main frame, before the
@@ -1181,7 +1229,10 @@ impl Tab {
     /// # Errors
     ///
     /// Returns [`ZendriverError::Timeout`] when no navigation has ended
-    /// within the timeout; [`ZendriverError::EventStreamIncomplete`] when
+    /// within the timeout; [`ZendriverError::DialogOpen`] while a JavaScript
+    /// dialog that nobody expects is open (once it is answered, the
+    /// expectation can be awaited again, if it was awaited by reference);
+    /// [`ZendriverError::EventStreamIncomplete`] when
     /// the wait fell so far behind the tab's events that they overflowed
     /// its queue, so the navigation may have happened unseen; and
     /// [`ZendriverError::Navigation`] when the navigation ends on Chrome's
@@ -1242,7 +1293,8 @@ impl Tab {
     /// # Errors
     ///
     /// Returns [`ZendriverError::Timeout`] when the tab isn't at a matching,
-    /// loaded page within the timeout, and
+    /// loaded page within the timeout, [`ZendriverError::DialogOpen`] while a
+    /// JavaScript dialog that nobody expects is open, and
     /// [`ZendriverError::Navigation`] when a navigation to a matching URL
     /// ends on Chrome's error page because it couldn't be reached, or if the
     /// tab is closed or its connection closes or is replaced first (because
@@ -3062,38 +3114,50 @@ impl Tab {
         crate::expect::response::register(self.session(), pattern.into())
     }
 
-    /// Register a one-shot expectation for the first
-    /// `Page.javascriptDialogOpened` event on this tab.
+    /// Promise to answer the next JavaScript dialog that opens on this tab,
+    /// and wait for it.
     ///
-    /// There is no URL pattern: dialogs don't carry a request URL the way
-    /// requests/responses do — any dialog opened during the expectation
-    /// window matches. The page URL is captured on the resolved
-    /// [`MatchedDialog`](crate::expect::dialog::MatchedDialog) for context.
-    ///
+    /// Any dialog matches: `alert`, `confirm`, `prompt` or `beforeunload`.
     /// The returned
     /// [`DialogExpectation`](crate::expect::dialog::DialogExpectation) is
     /// awaitable directly (`expectation.await`) or via the
-    /// Playwright-style `expectation.matched().await`; configure the
-    /// timeout via
-    /// [`timeout`](crate::expect::dialog::DialogExpectation::timeout) before
-    /// awaiting.
+    /// Playwright-style `expectation.matched().await`, and resolves with the
+    /// [`Dialog`](crate::Dialog), to accept or dismiss it. Set the timeout
+    /// with [`timeout`](crate::expect::dialog::DialogExpectation::timeout)
+    /// before awaiting; the default is 30 s.
     ///
-    /// Resolves with a
-    /// [`MatchedDialog`](crate::expect::dialog::MatchedDialog) whose
-    /// [`accept`](crate::expect::dialog::MatchedDialog::accept) /
-    /// [`dismiss`](crate::expect::dialog::MatchedDialog::dismiss) methods
-    /// dispatch `Page.handleJavaScriptDialog`.
+    /// The expectation is registered when this returns, so a dialog that the
+    /// next action opens can't slip past.
     ///
-    /// The subscriber task is spawned synchronously inside this call — the
-    /// subscription is live by the time you receive the
-    /// `DialogExpectation`, so a trigger action issued immediately after
-    /// cannot race past us. `Page.enable` is already on per-Tab via P1's
-    /// `Tab::goto`; this call does not re-enable.
+    /// Until the [`Dialog`](crate::Dialog) is answered or dropped, the tab's
+    /// other calls wait for the answer, instead of failing with
+    /// [`ZendriverError::DialogOpen`](crate::ZendriverError::DialogOpen) as
+    /// they do for a dialog that nobody expects ([`Tab::dialog`]). So a
+    /// script that opens a dialog itself can still return its value, if the
+    /// dialog is answered while the script's call is pending. A click or a
+    /// key press returns when the dialog opens, so it can be awaited first.
     ///
     /// Gated by the `expect` cargo feature.
-    #[must_use]
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// # async fn ex() -> zendriver::Result<()> {
+    /// # let browser = zendriver::Browser::builder().launch().await?;
+    /// # let tab = browser.main_tab();
+    /// let expected = tab.expect_dialog();
+    /// tab.find().css("#delete").one().await?.click().await?;
+    /// expected.await?.accept(None).await?;
+    ///
+    /// // A script's call ends only once its dialog is answered.
+    /// let expected = tab.expect_dialog();
+    /// let answer = async { expected.await?.accept(None).await };
+    /// let (sure, ()) = tokio::try_join!(tab.evaluate_main::<bool>("confirm('Sure?')"), answer)?;
+    /// assert!(sure);
+    /// # Ok(()) }
+    /// ```
     pub fn expect_dialog(&self) -> crate::expect::dialog::DialogExpectation {
-        crate::expect::dialog::register(self.session())
+        crate::expect::dialog::DialogExpectation::new(self.session())
     }
 
     /// Register a one-shot expectation for the first `Page.downloadWillBegin`

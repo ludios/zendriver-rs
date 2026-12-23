@@ -17,8 +17,10 @@ use std::task::{Context, Poll, ready};
 use futures::Stream;
 use futures::stream::FusedStream;
 use tokio::sync::mpsc::{self, error::TrySendError};
+use tokio::sync::watch;
 use tracing::warn;
 
+use crate::dialogs::Dialogs;
 use crate::frame::RawEvent;
 
 /// How many events one subscriber of
@@ -173,6 +175,8 @@ pub(crate) struct Routes {
     parents: HashMap<String, String>,
     /// The size of each new subscriber's queue.
     capacity: usize,
+    /// The JavaScript dialogs of each session of the current generation.
+    pub(crate) dialogs: watch::Sender<Dialogs>,
 }
 
 impl Routes {
@@ -186,6 +190,7 @@ impl Routes {
             children: HashMap::new(),
             parents: HashMap::new(),
             capacity: SESSION_QUEUE_CAPACITY,
+            dialogs: watch::Sender::default(),
         }
     }
 
@@ -251,12 +256,22 @@ impl Routes {
     /// Put `event`, which the actor of generation `generation` received, on
     /// the queue of each subscriber that wants it. The subscribers share one
     /// copy of it, made only if one of them wants it.
-    pub(crate) fn dispatch(&mut self, generation: u64, event: &RawEvent) {
+    ///
+    /// Returns whether the event opened a dialog that the actor has to
+    /// accept (see [`Dialogs::apply`]).
+    pub(crate) fn dispatch(&mut self, generation: u64, event: &RawEvent) -> bool {
         if generation != self.generation {
-            return;
+            return false;
+        }
+        // Before the subscribers get the event, so that they find the
+        // dialogs as it left them.
+        let mut accept_dialog = false;
+        if Dialogs::wants(event) {
+            self.dialogs
+                .send_modify(|dialogs| accept_dialog = dialogs.apply(event));
         }
         let Some(routes) = self.by_session.get_mut(&event.session_id) else {
-            return;
+            return accept_dialog;
         };
         let mut shared: Option<Arc<RawEvent>> = None;
         routes.retain(|route| {
@@ -285,6 +300,7 @@ impl Routes {
         if routes.is_empty() {
             self.by_session.remove(&event.session_id);
         }
+        accept_dialog
     }
 
     /// The actor of generation `generation` received the attach of session
@@ -329,6 +345,8 @@ impl Routes {
             {
                 route.finish(SessionEnd::Detached);
             }
+            self.dialogs
+                .send_modify(|dialogs| dialogs.forget(&Some(id.clone())));
             if id != session_id {
                 descendants.push(id.clone());
             }
@@ -367,8 +385,9 @@ impl Routes {
     }
 
     /// End every subscriber's stream, for the reason `end`, and forget the
-    /// subscribers.
+    /// subscribers, and the dialogs.
     fn finish_all(&mut self, end: SessionEnd) {
+        self.dialogs.send_modify(Dialogs::clear);
         for route in self.by_session.drain().flat_map(|(_, routes)| routes) {
             route.finish(end);
         }

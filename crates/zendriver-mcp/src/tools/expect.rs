@@ -22,7 +22,7 @@
 //! ## Wire-shape mappers + drive
 //!
 //! Each kind has a small async free fn that flattens its lib-side struct
-//! (`MatchedRequest` / `MatchedResponse` / `MatchedDialog` / `MatchedDownload`
+//! (`MatchedRequest` / `MatchedResponse` / `Dialog` / `MatchedDownload`
 //! / `MatchedFileChooser`) into a `serde_json::Value` and, when asked,
 //! *drives* the matched object before it is dropped. The drive parameters
 //! live on `browser_expect_register` (not `_await`) because the spawned
@@ -54,8 +54,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::{Mutex, oneshot};
 use zendriver::{
-    DialogType, FileChooserMode, MatchedDialog, MatchedDownload, MatchedFileChooser,
-    MatchedRequest, MatchedResponse, UrlMatcher, ZendriverError,
+    Dialog, FileChooserMode, MatchedDownload, MatchedFileChooser, MatchedRequest, MatchedResponse,
+    UrlMatcher, ZendriverError,
 };
 
 use crate::errors::McpServerError;
@@ -72,7 +72,7 @@ pub enum ExpectKind {
     Request,
     /// `Network.responseReceived` — incoming response headers (no body in v0).
     Response,
-    /// `Page.javascriptDialogOpened` — alert/confirm/prompt/beforeunload.
+    /// `Page.javascriptDialogOpening` — alert/confirm/prompt/beforeunload.
     Dialog,
     /// `Page.downloadWillBegin` — start of a file download.
     Download,
@@ -99,13 +99,9 @@ impl ExpectKind {
 ///
 /// Applied by the spawned task the instant the dialog opens — so the page's
 /// blocking `alert()` / `confirm()` / `prompt()` call returns promptly and
-/// the matched event carries the chosen action. Omitting `dialog_action`
-/// leaves the dialog untouched: the matched handle is dropped without
-/// dispatching `Page.handleJavaScriptDialog` (`MatchedDialog` has no `Drop`
-/// impl, so nothing is sent to Chrome), so the dialog stays open and the
-/// page's blocking JS call does not return until something else resolves
-/// it. Use this to merely observe that a dialog opened without acting on
-/// it.
+/// the matched event carries the chosen action. Without `dialog_action`, the
+/// dialog stays open, as if nothing had been registered, until
+/// `browser_handle_dialog` answers it.
 #[derive(Debug, Clone, Copy, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum DialogAction {
@@ -174,7 +170,7 @@ pub struct RegisterInput {
     #[serde(default = "default_pre_timeout")]
     pub pre_await_timeout_ms: u64,
     /// Dialog only: drive the matched dialog (`accept` / `dismiss`) instead
-    /// of leaving it open for observation only. Decided here, at register
+    /// of leaving it open for `browser_handle_dialog`. Decided here, at register
     /// time, because the matched dialog handle is consumed by the spawned
     /// task.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -488,29 +484,19 @@ async fn response_to_json(m: MatchedResponse, fetch_body: bool) -> Result<Value,
     Ok(v)
 }
 
-/// Render a [`DialogType`] as a stable lowercase wire string.
-fn dialog_type_str(d: &DialogType) -> &'static str {
-    match d {
-        DialogType::Alert => "alert",
-        DialogType::Beforeunload => "beforeunload",
-        DialogType::Confirm => "confirm",
-        DialogType::Prompt => "prompt",
-    }
-}
-
-/// Flatten a [`MatchedDialog`] to a wire JSON object, driving the dialog
-/// (`accept` / `dismiss`) when `action` is set.
+/// Flatten a [`Dialog`] to a wire JSON object, driving the dialog (`accept` /
+/// `dismiss`) when `action` is set.
 ///
 /// Fields are captured by reference first so the handle stays intact for the
 /// consuming `accept`/`dismiss` call. With no `action`, the handle is merely
-/// dropped here — `MatchedDialog` has no `Drop` impl, so no CDP call is
-/// made and the dialog is left open (observe-only).
+/// dropped here, which leaves the dialog open and makes [`zendriver::Tab::dialog`]
+/// return it.
 async fn dialog_to_json(
-    m: MatchedDialog,
+    m: Dialog,
     action: Option<DialogAction>,
     prompt: Option<String>,
 ) -> Result<Value, ZendriverError> {
-    let dialog_type = dialog_type_str(&m.dialog_type);
+    let dialog_type = m.dialog_type.as_str();
     let message = m.message.clone();
     let default_prompt = m.default_prompt.clone();
     let url = m.url.clone();

@@ -12,7 +12,7 @@ oneOf:
   - description: "`Network.responseReceived` — incoming response headers (no body in v0)."
     type: string
     const: response
-  - description: "`Page.javascriptDialogOpened` — alert/confirm/prompt/beforeunload."
+  - description: "`Page.javascriptDialogOpening` — alert/confirm/prompt/beforeunload."
     type: string
     const: dialog
   - description: "`Page.downloadWillBegin` — start of a file download."

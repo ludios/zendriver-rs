@@ -16,6 +16,7 @@
 //! ([`Initial::question`]).
 
 use std::pin::Pin;
+use std::sync::Arc;
 use std::time::Duration;
 
 use futures::stream::Peekable;
@@ -24,8 +25,9 @@ use serde_json::json;
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use tracing::warn;
-use zendriver_transport::{SessionEnd, SessionHandle};
+use zendriver_transport::{DialogInfo, SessionEnd, SessionHandle};
 
+use crate::dialog::unless_dialog;
 use crate::error::{Result, ZendriverError, wait_ended};
 
 /// What happened to the followed frame, as far as its events tell.
@@ -106,9 +108,11 @@ fn changes(
 /// delivered). `None` if the evaluation failed, which is logged.
 async fn probe_complete(session: &SessionHandle, expression: &str) -> Option<bool> {
     let reply = async {
-        session.call("Page.enable", json!({})).await?;
         session
-            .call(
+            .call_through_dialogs("Page.enable", json!({}))
+            .await?;
+        session
+            .call_through_dialogs(
                 "Runtime.evaluate",
                 json!({ "expression": expression, "returnByValue": true }),
             )
@@ -186,7 +190,8 @@ async fn follow(
 /// # Errors
 ///
 /// [`ZendriverError::Timeout`] if none arrives within `within`; the error
-/// of [`wait_ended`] if the session's events end first.
+/// of [`wait_ended`] if the session's events end first, and that of
+/// [`unless_dialog`] if a dialog is open.
 pub(crate) async fn next_stop(
     session: &SessionHandle,
     frame_id: &str,
@@ -203,7 +208,7 @@ pub(crate) async fn next_stop(
         }
         Err(wait_ended(SessionEnd::Shutdown, "the frame to load"))
     };
-    tokio::time::timeout(within, stop)
+    tokio::time::timeout(within, unless_dialog(session, None, stop))
         .await
         .unwrap_or(Err(ZendriverError::Timeout(within)))
 }
@@ -212,6 +217,12 @@ pub(crate) async fn next_stop(
 /// tracker is dropped or the session's events end.
 #[derive(Debug)]
 pub(crate) struct LoadTracker {
+    /// The followed frame's session.
+    session: SessionHandle,
+    /// The dialog that was open before the navigation. Chrome closes it when
+    /// the new document replaces the old one, which can be after its reply
+    /// to the command that navigates.
+    old_dialog: Option<Arc<DialogInfo>>,
     load: watch::Receiver<Load>,
     task: JoinHandle<()>,
 }
@@ -222,7 +233,12 @@ impl LoadTracker {
         let changes = changes(session, frame_id);
         let (load_tx, load) = watch::channel(Load::Loading);
         let task = tokio::spawn(follow(changes, session.clone(), initial, load_tx));
-        Self { load, task }
+        Self {
+            session: session.clone(),
+            old_dialog: None,
+            load,
+            task,
+        }
     }
 
     /// For a caller that is about to start a navigation of the main frame,
@@ -230,7 +246,9 @@ impl LoadTracker {
     /// and then stops (normally that navigation's; TODO.md lists the ways
     /// another load's can count instead).
     pub(crate) fn before_navigating(session: &SessionHandle, frame_id: &str) -> Self {
-        Self::start(session, frame_id, Initial::Navigating)
+        let mut tracker = Self::start(session, frame_id, Initial::Navigating);
+        tracker.old_dialog = session.open_dialog();
+        tracker
     }
 
     /// For a new tab, whose main frame's id is `frame_id`, on `session`:
@@ -253,19 +271,26 @@ impl LoadTracker {
     /// # Errors
     ///
     /// [`ZendriverError::Timeout`] if it is still loading after `within`;
-    /// the error of [`wait_ended`] if the session's events end first.
+    /// the error of [`wait_ended`] if the session's events end first, and
+    /// that of [`unless_dialog`] if a dialog holds the load up.
     pub(crate) async fn wait(mut self, within: Duration) -> Result<()> {
-        let settled = self.load.wait_for(|load| *load != Load::Loading);
-        match tokio::time::timeout(within, settled).await {
-            Err(_) => Err(ZendriverError::Timeout(within)),
-            Ok(Err(_)) => Err(ZendriverError::Navigation(
-                "the frame's load tracker stopped while waiting for it to load".into(),
-            )),
-            Ok(Ok(load)) => match *load {
-                Load::Ended(end) => Err(wait_ended(end, "the frame to load")),
-                Load::Loading | Load::Loaded => Ok(()),
-            },
-        }
+        let settled = async {
+            match self.load.wait_for(|load| *load != Load::Loading).await {
+                Err(_) => Err(ZendriverError::Navigation(
+                    "the frame's load tracker stopped while waiting for it to load".into(),
+                )),
+                Ok(load) => match *load {
+                    Load::Ended(end) => Err(wait_ended(end, "the frame to load")),
+                    Load::Loading | Load::Loaded => Ok(()),
+                },
+            }
+        };
+        tokio::time::timeout(
+            within,
+            unless_dialog(&self.session, self.old_dialog.as_ref(), settled),
+        )
+        .await
+        .unwrap_or(Err(ZendriverError::Timeout(within)))
     }
 }
 

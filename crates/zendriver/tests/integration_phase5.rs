@@ -208,64 +208,6 @@ async fn expect_response_returns_matched() {
     browser.close().await.unwrap();
 }
 
-// `expect_dialog` against a real dialog on real Chrome, driven by a user
-// gesture (a click whose handler calls `alert()`).
-//
-// This test was `#[ignore]`d for a long time with a note blaming
-// `--headless=new` for "suppressing script-driven `alert()`". That was
-// WRONG. The real bug: `expect_dialog` subscribed to
-// `Page.javascriptDialogOpened` — a CDP event that DOES NOT EXIST (Chrome
-// fires `Page.javascriptDialogOpening`). So the expectation always timed
-// out against real Chrome, while the mock unit test — firing the same
-// non-existent name — stayed green and hid it. Fixed in `expect/dialog.rs`.
-// (Verified after the fix: a plain script-driven `alert()` resolves fine
-// too, headless included — the MCP `end_to_end_dialog_accept` test drives
-// exactly that. The gesture trigger here is just a stronger, more realistic
-// end-to-end.) `#[ignore]` now only because it needs real Chrome.
-#[tokio::test]
-#[serial]
-#[ignore = "launches real Chrome"]
-async fn expect_dialog_resolves_on_alert() {
-    let mock = MockServer::start().await;
-    Mock::given(method("GET"))
-        .and(path("/"))
-        .respond_with(
-            ResponseTemplate::new(200).set_body_raw(
-                r#"<!doctype html><html><body>
-              <button id="go" onclick="alert('hi')">go</button>
-            </body></html>"#
-                    .as_bytes()
-                    .to_vec(),
-                "text/html",
-            ),
-        )
-        .mount(&mock)
-        .await;
-
-    let browser = Browser::builder().headless(true).launch().await.unwrap();
-    let tab = browser.main_tab();
-    tab.goto(&mock.uri()).await.unwrap();
-    tab.wait_for_load().await.unwrap();
-
-    // Register BEFORE the click so the `Page.javascriptDialogOpened`
-    // subscriber is live when the dialog opens.
-    let expectation = tab.expect_dialog().timeout(Duration::from_secs(5));
-
-    // Click WITHOUT awaiting: `alert()` blocks the renderer's JS thread, so
-    // the mouseup dispatch won't return until the dialog is handled —
-    // awaiting the click here would deadlock against the expectation below.
-    // Fire it on a task; it completes once we `accept()` and JS unblocks.
-    let btn = tab.find().css("#go").one().await.unwrap();
-    let click = tokio::spawn(async move { btn.click().await });
-
-    let matched = expectation.await.expect("expect_dialog should resolve");
-    assert_eq!(matched.message, "hi");
-    matched.accept(None).await.unwrap();
-    let _ = click.await;
-
-    browser.close().await.unwrap();
-}
-
 #[tokio::test]
 #[serial]
 async fn cloudflare_is_challenge_present_returns_false_on_normal_page() {

@@ -175,6 +175,7 @@ const EVENTS: &[&str] = &[
     "Page.frameNavigated",
     "Page.frameStartedLoading",
     "Page.frameStoppedLoading",
+    "Page.javascriptDialogClosed",
     "Page.javascriptDialogOpening",
     "Page.loadEventFired",
     "Page.navigatedWithinDocument",

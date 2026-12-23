@@ -8,7 +8,7 @@ description: "Input for `browser_expect_register`."
 type: object
 properties:
   dialog_action:
-    description: "Dialog only: drive the matched dialog (`accept` / `dismiss`) instead\nof leaving it open for observation only. Decided here, at register\ntime, because the matched dialog handle is consumed by the spawned\ntask."
+    description: "Dialog only: drive the matched dialog (`accept` / `dismiss`) instead\nof leaving it open for `browser_handle_dialog`. Decided here, at register\ntime, because the matched dialog handle is consumed by the spawned\ntask."
     anyOf:
       - $ref: "#/$defs/DialogAction"
       - type: "null"
@@ -51,7 +51,7 @@ required:
   - kind
 $defs:
   DialogAction:
-    description: "How to drive a matched JavaScript dialog (`kind: dialog` only).\n\nApplied by the spawned task the instant the dialog opens — so the page's\nblocking `alert()` / `confirm()` / `prompt()` call returns promptly and\nthe matched event carries the chosen action. Omitting `dialog_action`\nleaves the dialog untouched: the matched handle is dropped without\ndispatching `Page.handleJavaScriptDialog` (`MatchedDialog` has no `Drop`\nimpl, so nothing is sent to Chrome), so the dialog stays open and the\npage's blocking JS call does not return until something else resolves\nit. Use this to merely observe that a dialog opened without acting on\nit."
+    description: "How to drive a matched JavaScript dialog (`kind: dialog` only).\n\nApplied by the spawned task the instant the dialog opens — so the page's\nblocking `alert()` / `confirm()` / `prompt()` call returns promptly and\nthe matched event carries the chosen action. Without `dialog_action`, the\ndialog stays open, as if nothing had been registered, until\n`browser_handle_dialog` answers it."
     oneOf:
       - description: "Accept the dialog. For a `prompt`, submit `dialog_prompt_text` (or the\ndialog's default value when that is unset)."
         type: string
@@ -68,7 +68,7 @@ $defs:
       - description: "`Network.responseReceived` — incoming response headers (no body in v0)."
         type: string
         const: response
-      - description: "`Page.javascriptDialogOpened` — alert/confirm/prompt/beforeunload."
+      - description: "`Page.javascriptDialogOpening` — alert/confirm/prompt/beforeunload."
         type: string
         const: dialog
       - description: "`Page.downloadWillBegin` — start of a file download."

@@ -814,9 +814,7 @@ covered = "browser_open.geo_auto / browser_open.geo_endpoint (mirrors input.prox
 # double-lists every item once under its defining module path
 # (`zendriver::expect::file_chooser::*`) and once under the crate-root
 # re-export (`zendriver::FileChooserMode`/`FileChooserExpectation`/
-# `MatchedFileChooser`) — same shape as the pre-existing (unledgered,
-# baseline-grandfathered) `DialogExpectation`/`MatchedDialog` duplication —
-# so both prefixes are ledgered below. `ZendriverError::FileChooser` is
+# `MatchedFileChooser`), so both prefixes are ledgered below. `ZendriverError::FileChooser` is
 # likewise double-listed (`zendriver::error::ZendriverError::FileChooser` /
 # `zendriver::ZendriverError::FileChooser`).
 #
@@ -1290,3 +1288,34 @@ covered = "browser_scroll.x / browser_scroll.y"
 [[entry]]
 api = "zendriver_mcp::state::StealthOverrides::chrome_full_version"
 covered = "browser_set_stealth_profile.overrides.chrome_full_version -> StealthProfile::chrome_full_version (applied to browser_open via session state)"
+
+# ── JavaScript dialogs: Tab::dialog, Dialog, ZendriverError::DialogOpen ─────
+# `Dialog` replaced `expect::dialog::MatchedDialog`; it and `DialogType` no
+# longer need the `expect` feature.
+[[entry]]
+api = "zendriver::tab::Tab::dialog"
+covered = "browser_handle_dialog / the `dialog` field of browser_status, browser_tab_list, and the action and navigation tools"
+
+[[entry]]
+api = "zendriver::dialog"
+covered = "browser_handle_dialog"
+
+[[entry]]
+api = "zendriver::expect::dialog"
+covered = "browser_expect_register (kind: dialog) / browser_expect_await"
+
+[[entry]]
+api = "zendriver::Dialog"
+covered = "browser_handle_dialog"
+
+[[entry]]
+api = "zendriver::DialogType"
+covered = "browser_handle_dialog (the `dialog_type` field)"
+
+[[entry]]
+api = "zendriver::error::ZendriverError::DialogOpen"
+covered = "every tool that needs the page: the error's text names browser_handle_dialog"
+
+[[entry]]
+api = "zendriver::ZendriverError::DialogOpen"
+covered = "every tool that needs the page: the error's text names browser_handle_dialog"

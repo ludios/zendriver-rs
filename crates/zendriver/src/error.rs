@@ -103,6 +103,29 @@ pub enum ZendriverError {
     )]
     ConflictingSelectors,
 
+    /// A JavaScript dialog (`alert`, `confirm`, `prompt`) is open on the
+    /// tab, so the page doesn't answer until somebody answers the dialog.
+    /// [`Tab::dialog`](crate::Tab::dialog) returns the dialog, to accept or
+    /// dismiss it.
+    ///
+    /// When the dialog opened while the call was under way, Chrome may still
+    /// carry the call out once the dialog is closed. An action such as
+    /// [`Element::click`](crate::Element::click) doesn't fail because of the
+    /// dialog that it makes the page open, unless something was left to send
+    /// other than the release of the button or key, such as the rest of a
+    /// text that was being typed.
+    ///
+    /// To answer a dialog while other calls wait for the answer instead of
+    /// failing, register `Tab::expect_dialog` (`expect` feature) before the
+    /// dialog opens.
+    #[error("a JavaScript {dialog_type} dialog is open: {message:?}")]
+    DialogOpen {
+        /// The kind of dialog.
+        dialog_type: crate::DialogType,
+        /// The text that the page shows in it.
+        message: String,
+    },
+
     /// Generic operation timeout.
     #[error("timed out after {0:?}")]
     Timeout(Duration),
@@ -349,6 +372,16 @@ impl From<zendriver_fetcher::FetcherError> for ZendriverError {
     }
 }
 
+impl ZendriverError {
+    /// The [`Self::DialogOpen`] for the open dialog `dialog`.
+    pub(crate) fn dialog_open(dialog: &zendriver_transport::DialogInfo) -> Self {
+        Self::DialogOpen {
+            dialog_type: dialog.dialog_type,
+            message: dialog.message.clone(),
+        }
+    }
+}
+
 impl From<CallError> for ZendriverError {
     fn from(e: CallError) -> Self {
         match e {
@@ -366,6 +399,7 @@ impl From<CallError> for ZendriverError {
             // method name — the only thing that makes a stuck call
             // diagnosable — survives.
             CallError::Timeout { method, budget } => ZendriverError::CdpTimeout { method, budget },
+            CallError::DialogOpen(dialog) => ZendriverError::dialog_open(&dialog),
             CallError::Rpc(code, message, data) => {
                 // Special-case: Chrome returns -32000 "Cannot find context in
                 // which to perform call" when the page navigated out from

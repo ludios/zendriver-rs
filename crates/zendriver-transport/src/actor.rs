@@ -169,6 +169,17 @@ fn socket_death_expected(
         })
 }
 
+/// Accept the dialog that is open in the session `session_id` of `conn`.
+async fn accept_dialog(conn: Connection, session_id: Option<String>) {
+    let params = json!({ "accept": true });
+    let reply = conn.call_raw("Page.handleJavaScriptDialog", params, session_id);
+    if let Err(e) = reply.await {
+        // Somebody else, such as the user of a headful Chrome, was faster;
+        // or the tab is gone.
+        debug!(error = %e, "couldn't accept a beforeunload dialog");
+    }
+}
+
 /// Ends a generation in the connection's [`Routes`] when the actor of that
 /// generation stops, however it stops: when it returns, panics, or its task
 /// is dropped (as a runtime shutting down does).
@@ -508,7 +519,11 @@ pub(crate) async fn run_actor<S>(
                                 }
                                 let ev = RawEvent { method, params, session_id };
                                 if let Some(routes) = &routes {
-                                    routes::lock(routes).dispatch(accounted.generation, &ev);
+                                    let accept = routes::lock(routes).dispatch(accounted.generation, &ev);
+                                    if accept && let Some(inner) = weak_inner.upgrade() {
+                                        let conn = Connection { inner };
+                                        tokio::spawn(accept_dialog(conn, ev.session_id.clone()));
+                                    }
                                 }
                                 // Gate the per-event clone + accounted-bus send
                                 // behind an actual subscriber: cloning `ev`

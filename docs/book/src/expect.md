@@ -24,7 +24,7 @@ Five entry points on [`Tab`]:
 |--------|-----------|---------|
 | [`expect_request`] | `Network.requestWillBeSent` | [`RequestExpectation`] → [`MatchedRequest`] |
 | [`expect_response`] | `Network.responseReceived` | [`ResponseExpectation`] → [`MatchedResponse`] |
-| [`expect_dialog`] | `Page.javascriptDialogOpened` | [`DialogExpectation`] → [`MatchedDialog`] |
+| [`expect_dialog`] | `Page.javascriptDialogOpening` | [`DialogExpectation`] → [`Dialog`] |
 | [`expect_download`] | `Page.downloadWillBegin` + progress | [`DownloadExpectation`] → [`MatchedDownload`] |
 | [`expect_file_chooser`] | `Page.fileChooserOpened` | [`FileChooserExpectation`] → [`MatchedFileChooser`] |
 
@@ -39,7 +39,7 @@ Five entry points on [`Tab`]:
 [`ResponseExpectation`]: https://docs.rs/zendriver/latest/zendriver/struct.ResponseExpectation.html
 [`MatchedResponse`]: https://docs.rs/zendriver/latest/zendriver/struct.MatchedResponse.html
 [`DialogExpectation`]: https://docs.rs/zendriver/latest/zendriver/struct.DialogExpectation.html
-[`MatchedDialog`]: https://docs.rs/zendriver/latest/zendriver/struct.MatchedDialog.html
+[`Dialog`]: https://docs.rs/zendriver/latest/zendriver/struct.Dialog.html
 [`DownloadExpectation`]: https://docs.rs/zendriver/latest/zendriver/struct.DownloadExpectation.html
 [`MatchedDownload`]: https://docs.rs/zendriver/latest/zendriver/struct.MatchedDownload.html
 [`FileChooserExpectation`]: https://docs.rs/zendriver/latest/zendriver/struct.FileChooserExpectation.html
@@ -115,22 +115,56 @@ Three things worth noting:
 
 ## Dialogs
 
-Pages that call `alert()` / `confirm()` / `prompt()` hang waiting for
-user input. `expect_dialog` lets you handle the dialog programmatically:
+A page that calls `alert()`, `confirm()` or `prompt()` stands still until
+the dialog is answered. Handling one needs no cargo feature. The click that
+opens the dialog returns, and [`Tab::dialog`] then returns the dialog:
 
 ```rust,ignore
-let dlg = tab.expect_dialog();
+tab.find().css("#delete").one().await?.click().await?;
 
-// Trigger code that opens the dialog.
-tab.evaluate_main::<()>("alert('hi')").await?;
-
-let matched = dlg.await?;
-println!("dialog type: {:?}, message: {}", matched.dialog_type, matched.message);
-matched.accept(None).await?;  // dismiss with no prompt response
+if let Some(dialog) = tab.dialog() {
+    println!("{}: {}", dialog.dialog_type, dialog.message);
+    dialog.accept(None).await?;
+}
 ```
 
-`MatchedDialog::accept(Some("text"))` supplies a response for `prompt()`
-dialogs. `MatchedDialog::dismiss()` closes without accepting.
+[`Dialog::accept`] presses OK: `accept(Some("text".into()))` enters the text in
+a `prompt()` first, and `accept(None)` keeps the text that the page prefilled
+the prompt with. [`Dialog::dismiss`] presses Cancel.
+
+While a dialog is open that nobody expects, a call that needs the page, such as
+`find`, `click` or `evaluate`, doesn't hang: it fails at once with
+[`ZendriverError::DialogOpen`], which carries the dialog's type and message. So
+does such a call that was already waiting for the page when the dialog opened,
+for example `tab.evaluate_main("confirm('Sure?')")`. Answer the dialog and
+repeat the call, or leave the page: `goto` and `reload` still work, and Chrome
+dismisses the dialog.
+
+The exception is the `beforeunload` dialog, "Leave site?". If nobody expects
+it, zendriver accepts it, so that the navigation goes on.
+
+With the `expect` feature, `expect_dialog` promises that you will answer the
+next dialog, whatever its type. Until you do, the tab's other calls wait
+instead of failing. A script that opens a dialog itself can then return its
+value, provided that the dialog is answered while the script's call is
+pending:
+
+```rust,ignore
+let expected = tab.expect_dialog();
+let answer = async { expected.await?.accept(None).await };
+let (sure, ()) =
+    tokio::try_join!(tab.evaluate_main::<bool>("confirm('Sure?')"), answer)?;
+```
+
+Two limits: a dialog also freezes the other tabs that share the page's renderer
+process, such as a popup that the page opened, and zendriver doesn't notice
+that a call on such a tab is waiting for a dialog elsewhere. And a dialog that
+was open before zendriver attached to the tab isn't seen.
+
+[`Tab::dialog`]: https://docs.rs/zendriver/latest/zendriver/struct.Tab.html#method.dialog
+[`Dialog::accept`]: https://docs.rs/zendriver/latest/zendriver/struct.Dialog.html#method.accept
+[`Dialog::dismiss`]: https://docs.rs/zendriver/latest/zendriver/struct.Dialog.html#method.dismiss
+[`ZendriverError::DialogOpen`]: https://docs.rs/zendriver/latest/zendriver/enum.ZendriverError.html#variant.DialogOpen
 
 ## Downloads
 
@@ -254,8 +288,9 @@ tab, so traffic of other methods or other tabs never fills it.
   body). The most common one in tests.
 - **`expect_request`** — assert *what* a page sent (headers, body,
   method). Useful for verifying CSRF tokens, auth bearer formats.
-- **`expect_dialog`** — automate `alert` / `confirm` flows; required
-  whenever the page may pop a dialog or your script will hang.
+- **`expect_dialog`** — answer a dialog that you know is coming, above all
+  one that your own `evaluate` opens, or cancel a `beforeunload`. For a
+  dialog that may or may not come, `Tab::dialog` after the action is enough.
 - **`expect_download`** — capture file downloads end-to-end; replaces
   the headless-Chrome "downloads vanish silently" footgun.
 - **`expect_file_chooser`** — feed files into a button/label-triggered

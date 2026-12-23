@@ -81,7 +81,10 @@ wait with a `Navigation` error. If a wait's events pile up unread until its
 queue overflows (4,096 of them), `expect_navigation` fails with
 `EventStreamIncomplete`, since the navigation may have happened unseen;
 `wait_for_url` asks the page where it is and keeps waiting, and then
-reports `same_document` as `false`.
+reports `same_document` as `false`. A JavaScript dialog that nobody expects
+holds the page up, so a wait fails with `DialogOpen` when one opens; answer
+it ([Dialogs](./expect.md#dialogs)) and wait again (for that, await the
+`expect_navigation` handle by `&mut` reference).
 
 ## In the MCP server
 
@@ -90,7 +93,10 @@ and `timeout_ms`. `browser_click` and `browser_press` take
 `wait_for_navigation: true` (and `navigation_timeout_ms`), which arms
 `expect_navigation` before the action, so the reply comes once the page
 that the next navigation led to has loaded; a `pushState` or fragment
-change ends that wait at once, on the same page.
+change ends that wait at once, on the same page. A JavaScript dialog ends it
+too: the result's `dialog` describes the dialog, and after
+`browser_handle_dialog` has answered it, `browser_wait_for_url` waits for the
+rest.
 
 [`wait_for_load`]: https://docs.rs/zendriver/latest/zendriver/struct.Tab.html#method.wait_for_load
 [`expect_navigation`]: https://docs.rs/zendriver/latest/zendriver/struct.Tab.html#method.expect_navigation
