@@ -426,7 +426,7 @@ impl ZendriverServer {
     /// Type text into an element with realistic per-character timing.
     #[tool(
         name = "browser_type",
-        description = "Type `text` into an element with realistic per-character timing (occasional typos + thinking pauses per the active stealth profile). When `clear_first: true`, the element's value is reset before typing — useful for replacing pre-filled inputs."
+        description = "Type `text` into an element with realistic per-character timing (occasional typos + thinking pauses per the active stealth profile). When `clear_first: true`, the element's value is reset before typing — useful for replacing pre-filled inputs. Fails, and changes nothing, on an element that can't take text: one that doesn't take the focus, a read-only field, a button, a link, a checkbox."
     )]
     pub async fn browser_type(
         &self,

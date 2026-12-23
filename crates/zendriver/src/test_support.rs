@@ -219,3 +219,11 @@ pub(crate) async fn serve_focus(mock: &mut MockConnection) {
     let js = serve_call_js(mock, json!({ "type": "undefined" })).await;
     assert!(js.contains("this.focus()"), "{js}");
 }
+
+/// Serve the focus before typing: a [`serve_focus`], then the check that the
+/// element takes text, which finds that it does.
+pub(crate) async fn serve_focus_for_typing(mock: &mut MockConnection) {
+    serve_focus(mock).await;
+    let js = serve_call_js(mock, json!({ "type": "object", "value": null })).await;
+    assert!(js.contains("isContentEditable"), "{js}");
+}

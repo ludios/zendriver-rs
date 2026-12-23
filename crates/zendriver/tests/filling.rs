@@ -7,7 +7,7 @@
 #![allow(clippy::panic)]
 
 use serde_json::json;
-use zendriver::{Browser, KeySequence, Tab, ZendriverError};
+use zendriver::{Browser, Key, KeySequence, SpecialKey, Tab, ZendriverError};
 use zendriver_testkit::{FixtureServer, SITE_A, TestBrowser, eval, launch_for_test, load};
 
 /// Launch a browser and load the fixture server's `/controls` in its main tab.
@@ -80,6 +80,127 @@ fn refusal(what: &str, result: Result<(), ZendriverError>) -> String {
         Err(ZendriverError::NotFillable(reason)) => reason,
         other => panic!("{what}: expected NotFillable, got {other:?}"),
     }
+}
+
+/// Typing into an element that can't take the text is an error, and the text
+/// doesn't land in the field that had the focus before.
+#[tokio::test]
+async fn typing_refuses_an_element_that_takes_no_text() {
+    let server = FixtureServer::start().await;
+    let browser = launch_for_test(Browser::builder()).await;
+    let tab = browser.main_tab();
+    load_markup(
+        &server,
+        &tab,
+        "<input id=before value=keep>\
+         <div id=plain>text</div>\
+         <div contenteditable><p id=paragraph>text</p></div>\
+         <input id=readonly readonly value=keep>\
+         <textarea id=readonly-area readonly>keep</textarea>\
+         <button id=button onclick='window.clicked = true'>button</button>\
+         <a id=link href='#x'>link</a>\
+         <input id=checkbox type=checkbox>",
+    )
+    .await;
+    let before = tab.find().css("#before").one().await.expect("find");
+
+    for (id, reason) in [
+        ("plain", "doesn't take the focus"),
+        ("paragraph", "doesn't take the focus"),
+        ("readonly", "read-only"),
+        ("readonly-area", "read-only"),
+        ("button", "<button>"),
+        ("link", "<a>"),
+        ("checkbox", "<input type=\"checkbox\">"),
+    ] {
+        let element = tab.find().css(format!("#{id}")).one().await.expect("find");
+        for typing in [
+            "type_text",
+            "type_text_fast",
+            "type_keys",
+            "clear_by_deleting",
+        ] {
+            before.focus().await.expect("focus");
+            let what = format!("{typing} on #{id}");
+            let result = match typing {
+                "type_text" => element.type_text("a b").await,
+                "type_text_fast" => element.type_text_fast("a b").await,
+                "type_keys" => element.type_keys(KeySequence::new().text("a b")).await,
+                _ => element.clear_by_deleting().await,
+            };
+            let refused = refusal(&what, result);
+            assert!(refused.contains(reason), "{what}: {refused}");
+        }
+    }
+    let state = "[before.value, plain.textContent, readonly.value, checkbox.checked, \
+                  document.getElementById('readonly-area').value, window.clicked ?? false]";
+    assert_eq!(
+        eval(&tab, state).await,
+        json!(["keep", "text", "keep", false, "keep", false])
+    );
+
+    // Keys without text still go to such an element.
+    let button = tab.find().css("#button").one().await.expect("find");
+    button
+        .press(Key::Special(SpecialKey::Enter))
+        .await
+        .expect("press");
+    button
+        .type_keys(KeySequence::new().key(SpecialKey::Tab))
+        .await
+        .expect("type_keys without text");
+    assert_eq!(eval(&tab, "window.clicked").await, json!(true));
+
+    browser.close().await;
+}
+
+/// An element that takes the focus gets the text even if it isn't a field,
+/// because the page can read the keys itself.
+#[tokio::test]
+async fn typing_reaches_whatever_reads_the_keys() {
+    let server = FixtureServer::start().await;
+    let browser = launch_for_test(Browser::builder()).await;
+    let tab = browser.main_tab();
+    load_markup(
+        &server,
+        &tab,
+        "<canvas id=canvas tabindex=0></canvas>\
+         <div id=terminal tabindex=0>terminal</div>\
+         <button id=combobox role=combobox>pick</button>\
+         <input id=late readonly onfocus='this.readOnly = false'>\
+         <select id=select><option>Apple<option>Banana</select>\
+         <div id=wrapper tabindex=0 onfocus='inner.focus()'><input id=inner></div>\
+         <div id=host></div>\
+         <iframe id=frame srcdoc='<body contenteditable></body>'></iframe>\
+         <script>\
+           window.keys = '';\
+           addEventListener('keydown', e => keys += e.key);\
+           host.attachShadow({ mode: 'open', delegatesFocus: true }).innerHTML = '<input>';\
+         </script>",
+    )
+    .await;
+
+    for id in [
+        "canvas", "terminal", "combobox", "late", "select", "wrapper", "host",
+    ] {
+        eval(&tab, "keys = ''").await;
+        let element = tab.find().css(format!("#{id}")).one().await.expect("find");
+        element
+            .type_text_fast("ba")
+            .await
+            .unwrap_or_else(|e| panic!("type into #{id}: {e}"));
+        assert_eq!(eval(&tab, "keys").await, json!("ba"), "#{id}");
+    }
+    // With nothing focused, `<body>` has the focus.
+    eval(&tab, "keys = ''; document.activeElement.blur()").await;
+    let body = tab.find().css("body").one().await.expect("find");
+    body.type_text_fast("ba").await.expect("type into <body>");
+    assert_eq!(eval(&tab, "keys").await, json!("ba"), "<body>");
+
+    let state = "[late.value, select.value, inner.value, host.shadowRoot.firstChild.value]";
+    assert_eq!(eval(&tab, state).await, json!(["ba", "Banana", "ba", "ba"]));
+
+    browser.close().await;
 }
 
 /// The page's record of `input` and `change` events on `#target` since the

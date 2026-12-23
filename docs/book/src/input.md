@@ -323,13 +323,19 @@ Combine with `|`: `KeyModifiers::CTRL | KeyModifiers::SHIFT`.
 [`Element::press(key)`]: https://docs.rs/zendriver/latest/zendriver/struct.Element.html#method.press
 [`Element::press_with(key, mods)`]: https://docs.rs/zendriver/latest/zendriver/struct.Element.html#method.press_with
 
-### Characters without a key
+## What takes text, and what doesn't
+
+`type_text`, `type_text_fast` and `type_keys` (if it has text) fail with
+`ZendriverError::NotFillable`, and type nothing, when the text wouldn't end
+up in the element: it doesn't take the focus (a plain `<div>`), it is
+read-only, or it ignores text (a button, a link, a checkbox). Any other
+element that takes the focus gets the keys, because its page can read those
+itself, as a terminal does. `press` and `press_with` send their key whatever
+the element is.
 
 A character that a US keyboard has is typed as a press and a release of its
 key. Any other one (é, あ, 👩‍💻) is inserted whole, the way an input method
 does it: the page gets `beforeinput` and `input`, but no key events.
-
-## Setting a value, choosing an option
 
 [`Element::set_value()`] sets the value of an `<input>`, `<textarea>` or
 `<select>` at once, and fires `input` and `change`. It fails with

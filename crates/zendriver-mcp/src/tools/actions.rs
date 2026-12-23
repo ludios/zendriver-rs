@@ -579,17 +579,14 @@ pub struct TypeInput {
     pub selector: Selector,
     /// Text to type, character-by-character with realistic timing.
     pub text: String,
-    /// When `true`, call `clear()` on the element before typing.
-    /// Useful for replacing the contents of a pre-filled input. Default: `false`.
+    /// When `true`, empty the field before typing, to replace what is in it.
+    /// Nothing is emptied if the element can't take text. Default: `false`.
     #[serde(default)]
     pub clear_first: bool,
 }
 
-/// Type `text` into an element with realistic per-character timing.
-///
-/// When `clear_first: true`, the element's `value` is reset to `''` (via
-/// `Element::clear`) before typing — useful for replacing the contents
-/// of a pre-filled input without an explicit two-call sequence.
+/// Type `text` into an element with realistic per-character timing, after
+/// emptying it if `clear_first`.
 pub async fn type_text(
     state: Arc<Mutex<SessionState>>,
     input: TypeInput,
@@ -598,6 +595,8 @@ pub async fn type_text(
     let tab = current_tab(&s).await?;
     let el = resolve(&tab, &input.selector).await?;
     if input.clear_first {
+        // Typing nothing fails if the element can't take text.
+        el.type_text_fast("").await?;
         el.clear().await?;
     }
     el.type_text(&input.text).await?;

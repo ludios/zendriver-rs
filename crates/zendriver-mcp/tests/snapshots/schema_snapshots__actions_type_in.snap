@@ -13,7 +13,7 @@ properties:
     items:
       $ref: "#/$defs/AttrPredicate"
   clear_first:
-    description: "When `true`, call `clear()` on the element before typing.\nUseful for replacing the contents of a pre-filled input. Default: `false`."
+    description: "When `true`, empty the field before typing, to replace what is in it.\nNothing is emptied if the element can't take text. Default: `false`."
     type: boolean
     default: false
   css:

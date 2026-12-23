@@ -693,6 +693,13 @@ impl KeySequence {
         self
     }
 
+    /// Whether a step of the sequence types text.
+    pub(crate) fn has_text(&self) -> bool {
+        self.steps
+            .iter()
+            .any(|step| matches!(step, KeyStep::Text(_)))
+    }
+
     /// Flatten the whole sequence to ordered CDP events.
     pub(crate) fn to_events(&self) -> Vec<TypedEvent> {
         let mut out = Vec::new();

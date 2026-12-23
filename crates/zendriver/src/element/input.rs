@@ -1,10 +1,11 @@
 //! [`Element`] keyboard input: `type_text` / `type_text_fast` / `press` /
 //! `press_with`.
 //!
-//! Each method focuses this element first (so keystrokes route to it),
-//! then dispatches via the shared [`crate::input::InputController`].
-//! `type_text` / `type_text_fast` route through realistic/fast typing
-//! helpers, and `press` / `press_with` issue a single keydown/keyup pair.
+//! Each method focuses this element first (so keystrokes route to it); those
+//! that type text also check that it takes text. Then each dispatches via the
+//! shared [`crate::input::InputController`]. `type_text` / `type_text_fast`
+//! route through realistic/fast typing helpers, and `press` / `press_with`
+//! issue a single keydown/keyup pair.
 //!
 //! Everything wraps in an internal "refresh on stale" wrapper so a stale
 //! handle transparently re-resolves once and retries.
@@ -16,11 +17,52 @@
 //! keeps the held-modifier state from drifting if a dispatch errors
 //! mid-flight.
 
+use serde_json::json;
+
 use crate::element::Element;
+use crate::element::actions::not_fillable;
 use crate::error::Result;
 use crate::input::keyboard::{self, Key, KeyModifiers, KeySequence};
 
+/// Returns null if text typed now goes into the element, or the reason why it
+/// doesn't.
+///
+/// The focus must be on the element or inside it, on something that may read
+/// text. That is any element that can take the focus, since a page can read
+/// the keys itself (in a terminal, a game, a list that jumps to what is
+/// typed), except a read-only field and the elements that are known to ignore
+/// text, or to act on some of it: a button is pressed by a space.
+const TEXT_REFUSAL_JS: &str = r#"function() {
+    let field = this.getRootNode().activeElement;
+    if (!this.contains(field)) {
+        return "it doesn't take the focus, so the text would go to another element";
+    }
+    while (field.shadowRoot?.activeElement) field = field.shadowRoot.activeElement;
+    if (field.isContentEditable) return null;
+    const name = field.localName;
+    const ignores = name === 'input'
+        ? ['button', 'checkbox', 'color', 'file', 'image', 'radio', 'range', 'reset', 'submit']
+            .includes(field.type)
+        : ['a', 'area', 'button', 'summary'].includes(name)
+            && !['combobox', 'searchbox', 'textbox'].includes(field.getAttribute('role'));
+    if (ignores) {
+        return `the focus is on ${name === 'input' ? `an <input type="${field.type}">` : `a <${name}>`}`
+            + ', which ignores text';
+    }
+    return field.readOnly ? 'the field is read-only' : null;
+}"#;
+
 impl Element {
+    /// Focus this element, and check that text typed now goes into it.
+    ///
+    /// The check comes after the focus because some pages make a field
+    /// writable only when it gets the focus, to keep browsers from filling it.
+    pub(crate) async fn focus_for_typing(&self) -> Result<()> {
+        self.focus().await?;
+        let refusal = self.call_on_main(TEXT_REFUSAL_JS, json!([])).await?;
+        not_fillable(&refusal)
+    }
+
     /// Focus this element, then type `text` with realistic timing.
     ///
     /// Per-character delays, occasional typos, and "thinking" pauses are
@@ -30,6 +72,14 @@ impl Element {
     /// Use [`Element::type_text_fast`] when you want a deterministic
     /// keystroke sequence (no delays, no typos) — that path is preferable
     /// for tests + fast automation flows.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ZendriverError::NotFillable`](crate::ZendriverError::NotFillable),
+    /// and types nothing, when the element doesn't take the focus (a plain
+    /// `<div>`), when it is read-only, or when it ignores text (a button, a
+    /// link, a checkbox). Any other element that takes the focus gets the
+    /// keys, because a page can read those itself, as a terminal does.
     ///
     /// # Examples
     ///
@@ -46,7 +96,7 @@ impl Element {
         self.with_refresh(|| {
             let text = text.clone();
             async move {
-                self.focus().await?;
+                self.focus_for_typing().await?;
                 let input = self.inner.tab.input().clone();
                 keyboard::type_text_realistic(&input, &self.inner.tab, &text).await
             }
@@ -65,6 +115,10 @@ impl Element {
     /// that's keystroke-timing-sensitive, paths under the `spoofed`
     /// stealth profile, etc.).
     ///
+    /// # Errors
+    ///
+    /// The same as for [`Element::type_text`].
+    ///
     /// # Examples
     ///
     /// ```no_run
@@ -80,7 +134,7 @@ impl Element {
         self.with_refresh(|| {
             let text = text.clone();
             async move {
-                self.focus().await?;
+                self.focus_for_typing().await?;
                 let input = self.inner.tab.input().clone();
                 keyboard::type_text_fast(&input, &self.inner.tab, &text).await
             }
@@ -151,6 +205,12 @@ impl Element {
     /// ordered key-event stream. Text segments type grapheme-by-grapheme
     /// (full unicode / shift / emoji handling, same as [`Element::type_text`]).
     ///
+    /// # Errors
+    ///
+    /// The same as for [`Element::type_text`] if the sequence has text in it.
+    /// A sequence of only keys and chords is sent whatever has the focus, as
+    /// [`Element::press`] does.
+    ///
     /// # Examples
     ///
     /// ```no_run
@@ -173,7 +233,11 @@ impl Element {
         self.with_refresh(|| {
             let seq = seq.clone();
             async move {
-                self.focus().await?;
+                if seq.has_text() {
+                    self.focus_for_typing().await?;
+                } else {
+                    self.focus().await?;
+                }
                 let events = seq.to_events();
                 keyboard::dispatch_typed_events(&self.inner.tab, &events).await
             }
@@ -187,10 +251,9 @@ impl Element {
 mod tests {
     use super::*;
     use crate::input::keyboard::SpecialKey;
-    use crate::query::actionability::ActionabilityCheck;
     use crate::tab::Tab;
-    use crate::test_support::{expect, serve_gate_probes, serve_scroll_into_view};
-    use serde_json::{Value, json};
+    use crate::test_support::{expect, serve_focus, serve_focus_for_typing};
+    use serde_json::Value;
     use zendriver_transport::SessionHandle;
     use zendriver_transport::testing::MockConnection;
 
@@ -209,23 +272,7 @@ mod tests {
             async move { e.type_text_fast("hi").await }
         });
 
-        // focus() scrolls the element into view first — the visibility gate
-        // below is a viewport check, so a field under the fold would fail it.
-        serve_scroll_into_view(&mut mock).await;
-        // focus() then runs the actionability gate: visible → enabled.
-        // ActionabilityCheck::TEXT_INPUT skips stable + receives_pointer.
-        serve_gate_probes(&mut mock, ActionabilityCheck::TEXT_INPUT).await;
-        // focus() then calls el.focus() — one more Runtime.callFunctionOn.
-        let id = expect(&mut mock, "Runtime.callFunctionOn").await;
-        let sent = mock.last_sent();
-        assert!(
-            sent["params"]["functionDeclaration"]
-                .as_str()
-                .unwrap()
-                .contains("this.focus()")
-        );
-        mock.reply(id, json!({ "result": { "type": "undefined" } }))
-            .await;
+        serve_focus_for_typing(&mut mock).await;
 
         // type_text_fast "hi" emits 4 Input.dispatchKeyEvent calls in
         // order: h-down, h-up, i-down, i-up.
@@ -247,17 +294,6 @@ mod tests {
         conn.shutdown();
     }
 
-    /// Drain the focus() sequence — `scroll_into_view`, the actionability
-    /// gate (visible → enabled), then the final `this.focus()` call —
-    /// replying to each.
-    async fn drain_focus(mock: &mut MockConnection) {
-        serve_scroll_into_view(mock).await;
-        serve_gate_probes(mock, ActionabilityCheck::TEXT_INPUT).await;
-        let id = expect(mock, "Runtime.callFunctionOn").await;
-        mock.reply(id, json!({ "result": { "type": "undefined" } }))
-            .await;
-    }
-
     #[tokio::test]
     async fn press_with_ctrl_a_emits_control_wrapper_events() {
         let (mut mock, conn) = MockConnection::pair();
@@ -270,7 +306,7 @@ mod tests {
             async move { e.press_with(Key::Char('a'), KeyModifiers::CTRL).await }
         });
 
-        drain_focus(&mut mock).await;
+        serve_focus(&mut mock).await;
 
         // Ctrl+A: Control-down, a-down, a-up, Control-up. Conventional order
         // releases the main key *before* the modifier, so the a-keyUp still
@@ -314,7 +350,7 @@ mod tests {
             }
         });
 
-        drain_focus(&mut mock).await;
+        serve_focus_for_typing(&mut mock).await;
 
         // "hi" → h/i down+up; Enter → keyDown+keyUp (Enter inserts text, so
         // it carries it like any printable key); Ctrl+a → Control wrap around
@@ -355,7 +391,7 @@ mod tests {
             async move { e.type_text_fast("🚀").await }
         });
 
-        drain_focus(&mut mock).await;
+        serve_focus_for_typing(&mut mock).await;
 
         let id = expect(&mut mock, "Input.insertText").await;
         assert_eq!(mock.last_sent()["params"]["text"], "🚀");

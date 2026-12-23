@@ -5538,18 +5538,8 @@ mod tests {
         mock.reply(id_d, json!({ "node": { "backendNodeId": 7 } }))
             .await;
 
-        // Step 2: type_text_fast focuses the body first — scroll_into_view,
-        // the actionability gate (TEXT_INPUT = visible → enabled), then
-        // this.focus(). Reply truthy/undefined to each.
-        crate::test_support::serve_scroll_into_view(&mut mock).await;
-        crate::test_support::serve_gate_probes(
-            &mut mock,
-            crate::query::actionability::ActionabilityCheck::TEXT_INPUT,
-        )
-        .await;
-        let id_focus = mock.expect_cmd("Runtime.callFunctionOn").await;
-        mock.reply(id_focus, json!({ "result": { "type": "undefined" } }))
-            .await;
+        // Step 2: type_text_fast focuses the body first.
+        crate::test_support::serve_focus_for_typing(&mut mock).await;
 
         // Step 3: each of the 12 chars of "thisisunsafe" emits a keyDown +
         // keyUp via Input.dispatchKeyEvent. Drain them all and reconstruct

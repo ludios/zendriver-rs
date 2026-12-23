@@ -218,7 +218,7 @@ impl Default for ClickOptions {
 
 /// An error if `refusal`, the result of a page function that returns null or
 /// the reason why the element can't be filled, is a reason.
-fn not_fillable(refusal: &Value) -> Result<()> {
+pub(crate) fn not_fillable(refusal: &Value) -> Result<()> {
     match refusal["value"].as_str() {
         Some(reason) => Err(ZendriverError::NotFillable(reason.to_string())),
         None => Ok(()),
@@ -747,7 +747,8 @@ impl Element {
     /// value-set (e.g. fields with custom `onKeyDown` handling that
     /// [`Element::clear`] can't drive). Sequence:
     ///
-    /// 1. [`Element::focus`] the element.
+    /// 1. [`Element::focus`] the element, and check that it takes text (see
+    ///    [`Element::type_text`]).
     /// 2. Select-all chord — `Cmd+A` on macOS, `Ctrl+A` elsewhere — so the
     ///    whole value is selected before deletion.
     /// 3. Read the length of the focused field's `value` to size a Backspace
@@ -782,7 +783,7 @@ impl Element {
     /// ```
     pub async fn clear_by_deleting(&self) -> Result<()> {
         self.with_refresh(|| async move {
-            self.focus().await?;
+            self.focus_for_typing().await?;
             // Select-all so the field's whole value is highlighted; Backspace
             // then clears the selection in one stroke before falling back to
             // per-character deletion for any stragglers.
@@ -1064,7 +1065,8 @@ mod tests {
     use super::*;
     use crate::tab::Tab;
     use crate::test_support::{
-        expect, js_params, serve_call, serve_focus, serve_gate_probes, serve_scroll_point_into_view,
+        expect, js_params, serve_call, serve_focus, serve_focus_for_typing, serve_gate_probes,
+        serve_scroll_point_into_view,
     };
     use zendriver_transport::SessionHandle;
     use zendriver_transport::testing::MockConnection;
@@ -1417,8 +1419,8 @@ mod tests {
             async move { e.clear_by_deleting().await }
         });
 
-        // Step 1: the focus.
-        serve_focus(&mut mock).await;
+        // Step 1: the focus, and the check that the element takes text.
+        serve_focus_for_typing(&mut mock).await;
 
         // Step 2: select-all chord via press_with(Key::Char('a'), Ctrl|Meta).
         // press_with focuses first, then emits the chord, with the modifier as

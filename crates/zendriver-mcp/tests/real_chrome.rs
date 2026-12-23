@@ -568,6 +568,41 @@ async fn the_typing_tools_type_the_whole_text() {
     }
 }
 
+/// `browser_type` fails on an element that can't take text, and the text
+/// doesn't go to the field that had the focus.
+#[tokio::test]
+async fn typing_into_an_element_that_takes_no_text_fails() {
+    let fixtures = FixtureServer::start().await;
+    let mut server = McpServer::start(Transport::Stdio).await;
+    server
+        .open_at(json!({}), &fixtures.url("127.0.0.1", "/controls"))
+        .await;
+    evaluate(
+        &server,
+        "document.body.append(Object.assign(document.createElement('div'), \
+         { id: 'plain', textContent: 'Plain' })); \
+         notes.readOnly = true; document.querySelector('#name').focus()",
+    )
+    .await;
+
+    for (css, says) in [
+        ("#plain", "doesn't take the focus"),
+        ("#notes", "read-only"),
+        ("#agree", "ignores text"),
+    ] {
+        for clear_first in [false, true] {
+            let arguments = json!({ "css": css, "text": " x", "clear_first": clear_first });
+            let text = failure_text(&server, "browser_type", arguments).await;
+            assert!(text.contains(says), "{css}: {text}");
+        }
+    }
+    let fields = "[document.querySelector('#name').value, notes.value, agree.checked]";
+    assert_eq!(
+        evaluate(&server, fields).await,
+        json!(["", "Some notes", false])
+    );
+}
+
 /// `browser_select_option` chooses by value or by label, and one that doesn't
 /// exist is an error that names the others.
 #[tokio::test]
