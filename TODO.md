@@ -117,6 +117,7 @@ Also for this round:
 - [ ] **`check_stable` waits on `requestAnimationFrame` with no timeout.** Bound the wait. *(QE #10)* Test `chrome` with a background tab.
 - [ ] **An isolated-world context id can still name another context, for one command.** Zendriver asks for the id with `Page.createIsolatedWorld`, then sends the command that uses it. A navigation into another renderer process in between can give the id to a context of the new page (an iframe's, say), and the command then runs there with no error. `uniqueContextId` would make Chrome refuse it, but Chrome reports that only in `Runtime.executionContextCreated`, which needs `Runtime.enable`. *(reviews of 6c6593aa4)*
 - [ ] **A navigation during a query's poll ends `.one()` instead of letting it poll on.** `eval_expr_in_scope` retries only `Cannot find context` from its `Runtime.evaluate`. `Inspected target navigated or closed`, and stale errors from the `Runtime.getProperties` / `DOM.describeNode` that read the result, still end the query. Treat them as "no match yet" in the poll loops. Test `chrome`: `.one()` polling while the page navigates repeatedly. *(reviews of b0e5a49cc)*
+- [ ] **`Tab::content` returns an empty string, as a success, right after a navigation** *(found 2026-12-23)*, while the new document doesn't have a root element. `Frame::content` waits for one, and the two could share that. Test `chrome`: the `/late-body` page of `tests/isolated_world.rs`.
 
 ### Selectors
 - [ ] **Text selectors pick the wrong element.**
@@ -230,7 +231,15 @@ These are mostly covered by `probe` (`stealth_probe.rs`) / the conformance test 
 - [ ] **Many errors don't say what to do next.** *(R)* The texts are in `zendriver_text` (`crates/zendriver-mcp/src/errors.rs`), and an error without one there gets the library's own text. E.g. after Chrome crashed, "connection to chrome lost unexpectedly" could name `browser_close` and `browser_open`. Test `unit` on the texts.
 - [ ] **Smaller MCP bugs:** *(MCP #11, #12, #14)*
   - a per-launch `stealth_profile` becomes the session default
-  - stale tool descriptions
+  - stale tool descriptions, e.g. `browser_element_state` promises `in_viewport: null`, but leaves the field out
+- [ ] **More MCP bugs from review** *(2026-12-23; confirmed by reading the code)*
+  - `browser_cookies_persist` saves with a plain write: a new file gets the umask's permissions, so other users can usually read the session cookies, and a save that fails halfway destroys the old file. `CookieJar::save_to_file` avoids both (mode 0600, write then rename), though the comment on `cookies_persist` says that the jar can't save. `load` adds to the browser's cookies, though the schema says that it replaces them.
+  - `browser_download` saves the body of a 404 under the requested name and answers `ok: true`, because `Tab::download_file` doesn't check the response's status.
+  - `browser_request` with `json: null` sends an empty body, because serde reads an explicit null as a missing field.
+  - `browser_find_all` accepts the selector's `nth` and ignores it.
+  - `browser_expect_cancel` can't cancel an expectation that a `browser_expect_await` is waiting for, because awaiting removes it from the registry first.
+  - `browser_expect_register` and `browser_monitor_start` release the session lock before they add their entry, so an entry can appear after a `browser_close` that should have removed it.
+  - `html_trim` takes `<script>` inside an HTML comment for a tag, and removes the page from there to the next `</script>`, or to its end.
 
 ---
 
