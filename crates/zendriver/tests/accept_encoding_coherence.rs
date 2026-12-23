@@ -36,6 +36,8 @@ async fn pinned_chrome_major_leaks_binary_accept_encoding() {
 
     let requests = server.requests_to("/plain");
     assert_eq!(requests.len(), 1, "{requests:?}");
+    let user_agent = requests[0].header("user-agent").expect("a User-Agent");
+    assert!(user_agent.contains("Chrome/120."), "{user_agent}");
     let encodings: Vec<_> = requests[0]
         .headers
         .get_all("accept-encoding")
