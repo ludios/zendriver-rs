@@ -1143,31 +1143,25 @@ impl BrowserBuilder {
     /// browser, rather than run without the proxy.
     #[must_use]
     pub fn proxy(mut self, proxy: impl Into<String>) -> Self {
-        let raw = proxy.into();
-        match crate::proxy::split_proxy_url(&raw) {
-            Ok(parsed) => {
-                // Auto-wiring `proxy_auth` from the URL's userinfo only makes
-                // sense when that field exists at all, which requires the
-                // `interception` feature (it drives the `Fetch.authRequired`
-                // auto-reply actor at launch). Credentials that an earlier
-                // URL wired in belong to that proxy, so they're replaced (or
-                // dropped, when this URL carries none); `proxy_auth`'s own
-                // stay, unless they equal the earlier URL's.
-                #[cfg(feature = "interception")]
-                {
-                    let wired_earlier = self
-                        .proxy
-                        .as_ref()
-                        .and_then(|p| p.as_ref().ok())
-                        .and_then(|p| p.credentials.clone());
-                    if self.proxy_auth.is_none() || self.proxy_auth == wired_earlier {
-                        self.proxy_auth = parsed.credentials.clone();
-                    }
-                }
-                self.proxy = Some(Ok(parsed));
+        let parsed = crate::proxy::split_proxy_url(&proxy.into());
+        // Auto-wiring `proxy_auth` from the URL's userinfo only makes sense
+        // when that field exists at all, which requires the `interception`
+        // feature (it drives the `Fetch.authRequired` auto-reply actor at
+        // launch). Credentials that an earlier URL wired in belong to that
+        // proxy, so they're replaced (or dropped, when this URL carries none
+        // or doesn't parse); `proxy_auth`'s own stay, unless they equal the
+        // earlier URL's.
+        #[cfg(feature = "interception")]
+        {
+            let wired_earlier = match &self.proxy {
+                Some(Ok(earlier)) => earlier.credentials.clone(),
+                _ => None,
+            };
+            if self.proxy_auth.is_none() || self.proxy_auth == wired_earlier {
+                self.proxy_auth = parsed.as_ref().ok().and_then(|p| p.credentials.clone());
             }
-            Err(reason) => self.proxy = Some(Err(reason)),
         }
+        self.proxy = Some(parsed);
         self
     }
 
@@ -7595,6 +7589,13 @@ mod tests {
         let b = b.proxy("http://amy:pw2@two:3128");
         assert_eq!(b.proxy_auth, Some(("amy".into(), "pw2".into())));
         let b = b.proxy("http://three:3128");
+        assert_eq!(b.proxy_auth, None);
+
+        // Also when a URL that doesn't parse came in between.
+        let b = Browser::builder()
+            .proxy("http://bob:pw@one:3128")
+            .proxy("not a url")
+            .proxy("http://three:3128");
         assert_eq!(b.proxy_auth, None);
 
         // Credentials given with `proxy_auth` stay.
