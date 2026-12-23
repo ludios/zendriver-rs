@@ -77,8 +77,8 @@ const fn default_true() -> bool {
     true
 }
 
-/// Roughly 20,000 tokens of markup, which is less than MCP clients commonly
-/// accept from one tool call (Claude Code: 25,000).
+/// Roughly 20,000 tokens of English-language markup, which is less than MCP
+/// clients commonly accept from one tool call (Claude Code: 25,000).
 const fn default_max_chars() -> usize {
     50_000
 }
@@ -93,7 +93,7 @@ fn limit(mut html: String, input: &HtmlInput) -> Result<String, McpServerError> 
         return Ok(html);
     };
     let total = html.chars().count();
-    let advice = "Pass a `selector` for a part of the page, or a larger `max_chars`. For the text without the markup, use `browser_evaluate` with `document.body.innerText`.";
+    let advice = "Pass a larger `max_chars`, or a `selector` for one part (for a part of a frame, put the `frame_id` in the selector). For the text without the markup, use `browser_evaluate` with `document.body.innerText`, and the `frame_id` if you passed one.";
     if !input.trim {
         return Err(McpServerError::InvalidInput(format!(
             "The HTML has {total} characters, more than `max_chars` ({max_chars}), and `trim: false` returns it whole or not at all. {advice}"
@@ -130,6 +130,8 @@ pub async fn html(
     }
     let s = state.lock().await;
     let tab = current_tab(&s).await?;
+    // Reading the HTML can wait for a new page to arrive.
+    drop(s);
 
     let raw = if let Some(sel) = input.selector.as_ref() {
         let el = resolve(&tab, sel).await?;

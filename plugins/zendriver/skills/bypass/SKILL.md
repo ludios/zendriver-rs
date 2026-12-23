@@ -24,8 +24,8 @@ If you can't tell, re-`browser_html { trim: true }` and inspect; don't guess-fir
 
 1. Confirm the wall (table above).
 2. Call the matching `browser_solve_*` tool.
-3. Re-check: `browser_html { trim: true }` (or a `browser_find` for known content) — did the
-   real page load?
+3. Re-check: `browser_find` for known content, or `browser_evaluate` with
+   `document.body.innerText` — did the real page load?
 4. If solved → return to the `scraping` skill and extract.
 
 ## When a solve doesn't stick
