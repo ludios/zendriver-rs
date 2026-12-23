@@ -10,22 +10,13 @@
 //!
 //! See `docs/superpowers/specs/2026-06-02-header-coherence-design.md`.
 //!
-//! Gated by `#[cfg(feature = "integration-tests")]` + `#[ignore]` (same
-//! convention as `fingerprint_integration.rs`). Run on a machine with a real
-//! Chrome **>= 123**:
-//! ```sh
-//! cargo test -p zendriver --test accept_encoding_coherence \
-//!     --features integration-tests -- --ignored --nocapture
-//! ```
+//! Needs a real Chrome **>= 123**.
+
 #![cfg(feature = "integration-tests")]
 
-use std::io::{BufRead, BufReader, Write};
-use std::net::TcpListener;
-use std::sync::mpsc;
-
-use serial_test::serial;
 use zendriver::Browser;
 use zendriver::stealth::StealthProfile;
+use zendriver_testkit::{FixtureServer, launch_for_test, load};
 
 /// With a forced claimed-major skew (claim Chrome 120 on a >=123 binary), the
 /// navigation request STILL advertises the binary's encodings (`zstd` present) —
@@ -33,63 +24,30 @@ use zendriver::stealth::StealthProfile;
 /// only warn. Exactly one `Accept-Encoding` header (no duplication) is asserted
 /// to rule out any accidental append.
 #[tokio::test]
-#[serial]
-#[ignore] // requires a real Chrome binary >= 123; run with --ignored
 async fn pinned_chrome_major_leaks_binary_accept_encoding() {
-    // One-shot local HTTP/1.1 server that records the request headers it sees.
-    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
-    let port = listener.local_addr().unwrap().port();
-    let (tx, rx) = mpsc::channel::<Vec<String>>();
-    std::thread::spawn(move || {
-        if let Ok((stream, _)) = listener.accept() {
-            let mut reader = BufReader::new(&stream);
-            let mut headers = Vec::new();
-            loop {
-                let mut line = String::new();
-                if reader.read_line(&mut line).unwrap_or(0) == 0 {
-                    break;
-                }
-                if line == "\r\n" {
-                    break;
-                }
-                headers.push(line.trim_end().to_string());
-            }
-            let mut w = &stream;
-            let _ =
-                w.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
-            let _ = tx.send(headers);
-        }
-    });
-
+    let server = FixtureServer::start().await;
     // Claim Chrome 120 (pre-`zstd`). On a real >=123 binary this is a skew the
     // stealth layer warns about but cannot correct.
     let profile = StealthProfile::spoofed().chrome_full_version("120.0.6099.234");
-    let browser = Browser::builder()
-        .stealth(profile)
-        .headless(true)
-        .launch()
-        .await
-        .expect("launch");
-    let tab = browser.main_tab();
-    let _ = tab.goto(format!("http://127.0.0.1:{port}/")).await;
+    let browser = launch_for_test(Browser::builder().stealth(profile)).await;
+    // Over plain HTTP, Chrome offers `br` and `zstd` only to a loopback host.
+    let url = server.url("127.0.0.1", "/plain");
+    load(&browser.main_tab(), &url).await;
 
-    let headers = rx
-        .recv_timeout(std::time::Duration::from_secs(20))
-        .expect("server saw a request");
-    let ae: Vec<&String> = headers
+    let requests = server.requests_to("/plain");
+    assert_eq!(requests.len(), 1, "{requests:?}");
+    let encodings: Vec<_> = requests[0]
+        .headers
+        .get_all("accept-encoding")
         .iter()
-        .filter(|h| h.to_ascii_lowercase().starts_with("accept-encoding:"))
         .collect();
     // Exactly one Accept-Encoding header — the binary's, undisturbed.
-    assert_eq!(
-        ae.len(),
-        1,
-        "expected one Accept-Encoding header, got {ae:?}"
-    );
+    assert_eq!(encodings.len(), 1, "{encodings:?}");
+    let encoding = encodings[0].to_str().expect("an ASCII header");
     assert!(
-        ae[0].to_ascii_lowercase().contains("zstd"),
+        encoding.contains("zstd"),
         "expected the >=123 binary to leak `zstd` despite the claimed major; \
-         got {ae:?} (is this Chrome older than 123?)",
+         got {encoding:?} (is this Chrome older than 123?)",
     );
-    browser.close().await.ok();
+    browser.close().await;
 }
