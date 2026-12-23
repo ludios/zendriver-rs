@@ -48,7 +48,7 @@ A tab leaves an unexpected `alert`, `confirm` or `prompt` open and fails the cal
 
 ---
 
-## 3. A `target="_blank"` link must open a tab that the agent can use
+## 3. A `target="_blank"` link must open a tab that the agent can use (taken 2026-12-23 by bf714e4a)
 
 - **Seen:** `browser_click` on such a link returns `{"ok": true}`, and `browser_tab_list` still shows one tab. A tab opened with `window.open(url)` does appear in the list.
 - **Shares with TODO.md:** "A `target="_blank"` link opens a dead tab" (under P0, "Broken outright"), which has the full analysis and the fix candidate. The test is `known_bug_a_target_blank_link_opens_a_tab` in `crates/zendriver/tests/tab_registry.rs`.
