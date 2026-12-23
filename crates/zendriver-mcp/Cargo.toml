@@ -25,7 +25,7 @@ default = ["interception", "expect", "cloudflare", "imperva", "datadome", "fetch
 interception  = ["zendriver/interception"]
 tracker-blocking  = ["zendriver/tracker-blocking"]
 expect        = ["zendriver/expect", "dep:uuid"]
-monitor       = ["zendriver/monitor", "dep:uuid", "dep:futures"]
+monitor       = ["zendriver/monitor", "dep:uuid"]
 cloudflare    = ["zendriver/cloudflare"]
 imperva       = ["zendriver/imperva"]
 datadome      = ["zendriver/datadome"]
@@ -51,12 +51,12 @@ serde_json          = { workspace = true }
 thiserror           = { workspace = true }
 clap                = { workspace = true }
 url                 = { workspace = true }
+futures             = { workspace = true }
 percent-encoding    = { workspace = true }
 regex               = { workspace = true }
 base64              = { workspace = true }
 axum                = { workspace = true }
 uuid                    = { workspace = true, optional = true }
-futures                 = { workspace = true, optional = true }
 zendriver-fingerprints  = { workspace = true, optional = true, features = ["pool", "generative"] }
 zendriver-stealth       = { workspace = true, optional = true }
 

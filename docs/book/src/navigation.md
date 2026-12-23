@@ -95,9 +95,11 @@ and `timeout_ms`. `browser_click` and `browser_press` take
 that the next navigation led to has loaded; a `pushState` or fragment
 change ends that wait at once, on the same page. If the page opens a tab
 instead, the reply comes once that tab has loaded, and the result's
-`opened_tab` describes the tab. A JavaScript dialog ends the wait too: the
-result's `dialog` describes the dialog. If the answer that you give it with
-`browser_handle_dialog` lets the navigation go on, `browser_wait_for_url`
+`opened_tab` describes the tab. (If it does both, the wait is for its own
+navigation.) A JavaScript dialog ends the wait too: the result's `dialog`
+describes the dialog, or `opened_tab.dialog` if the new tab shows it, to which
+you switch first with `browser_tab_switch`. If the answer that you give it
+with `browser_handle_dialog` lets the navigation go on, `browser_wait_for_url`
 waits for the rest.
 
 [`wait_for_load`]: https://docs.rs/zendriver/latest/zendriver/struct.Tab.html#method.wait_for_load

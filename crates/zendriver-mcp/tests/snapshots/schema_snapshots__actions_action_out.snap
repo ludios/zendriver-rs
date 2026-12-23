@@ -16,7 +16,7 @@ properties:
     description: "Always `true` for successful returns."
     type: boolean
   opened_tab:
-    description: "The tab that the page opened (a `target=\"_blank\"` link,\n`window.open`), if it opened one. The current tab stays the same: to\nwork in the new one, call `browser_tab_switch` with its `id`."
+    description: "The tab that the page opened (a `target=\"_blank\"` link,\n`window.open`), if it has opened one by now: `browser_tab_list` shows\none that a script opens later. The current tab stays the same: to\nwork in the new one, call `browser_tab_switch` with its `id`."
     anyOf:
       - $ref: "#/$defs/OpenedTab"
       - type: "null"

@@ -12,11 +12,16 @@ use serde_json::{Value, json};
 use support::{McpServer, Transport};
 use zendriver_testkit::FixtureServer;
 use zendriver_testkit::axum::Router;
+use zendriver_testkit::axum::response::Html;
 use zendriver_testkit::axum::routing::get;
 
-/// The fixture server, plus `/silent`, whose site never responds.
+/// The fixture server, plus `/silent`, whose site never responds, and
+/// `/alerts`, whose page shows an alert.
 async fn start_fixtures() -> FixtureServer {
-    let routes = Router::new().route("/silent", get(std::future::pending::<&'static str>));
+    let alerts = Html("<!doctype html><script>alert('Hello')</script>");
+    let routes = Router::new()
+        .route("/silent", get(std::future::pending::<&'static str>))
+        .route("/alerts", get(move || async move { alerts }));
     FixtureServer::start_with(routes).await
 }
 
@@ -47,7 +52,7 @@ async fn evaluate(server: &McpServer, expression: &str) -> Value {
 /// The tab that `result`, the result of an action, says the page opened.
 fn opened(result: &Value) -> &Value {
     let tab = &result["opened_tab"];
-    assert!(tab["id"].is_string(), "no opened tab in {result}");
+    assert!(tab["id"].is_string(), "{result} doesn't name a new tab");
     tab
 }
 
@@ -104,22 +109,33 @@ async fn an_action_names_the_tab_that_it_opens() {
     }
 }
 
-/// `wait_for_navigation` waits for the page in the new tab, whether the click
+/// `wait_for_navigation` waits for the page in the new tab, whether the action
 /// opens the tab at once or the page's script does so later.
 #[tokio::test]
 async fn wait_for_navigation_waits_for_the_page_in_the_new_tab() {
     let fixtures = start_fixtures().await;
     let server = open(&fixtures).await;
     let slow = fixtures.url("127.0.0.1", "/slow-load?delay_ms=700");
-    for markup in [
-        "<a id=open href='/slow-load?delay_ms=700' target=_blank>link</a>",
-        "<button id=open onclick=\"setTimeout(() => window.open('/slow-load?delay_ms=700'), \
-         300)\">script</button>",
+    for (tool, key, markup) in [
+        (
+            "browser_press",
+            Some("Enter"),
+            "<a id=open href='/slow-load?delay_ms=700' target=_blank>link</a>",
+        ),
+        (
+            "browser_click",
+            None,
+            "<button id=open onclick=\"setTimeout(() => window.open('/slow-load?delay_ms=700'), \
+             300)\">script</button>",
+        ),
     ] {
         show(&server, markup).await;
         let since = fixtures.requests_to("/slow-resource").len();
-        let click = json!({ "css": "#open", "wait_for_navigation": true });
-        let result = server.call("browser_click", click).await;
+        let mut action = json!({ "css": "#open", "wait_for_navigation": true });
+        if let Some(key) = key {
+            action["key"] = json!(key);
+        }
+        let result = server.call(tool, action).await;
         fixtures
             .last_responded_at_after("/slow-resource", since)
             .unwrap_or_else(|| panic!("{markup}: the reply came before the page had loaded"));
@@ -127,8 +143,41 @@ async fn wait_for_navigation_waits_for_the_page_in_the_new_tab() {
     }
 }
 
+/// A click that opens a tab and also navigates this one: the wait is for this
+/// tab's page, and it doesn't matter that the new tab's page can't be loaded.
+#[tokio::test]
+async fn a_page_that_opens_a_tab_and_navigates_is_waited_for_itself() {
+    let fixtures = start_fixtures().await;
+    let server = open(&fixtures).await;
+    let markup = "<a id=open href='/slow-load?delay_ms=700' \
+                  onclick=\"window.open('http://127.0.0.1:1/')\">link</a>";
+    show(&server, markup).await;
+    let click = json!({ "css": "#open", "wait_for_navigation": true });
+    let result = server.call("browser_click", click).await;
+    opened(&result);
+    fixtures
+        .last_responded_at("/slow-resource")
+        .expect("the reply came before the page had loaded");
+    let path = evaluate(&server, "location.pathname").await;
+    assert_eq!(path, "/slow-load");
+}
+
+/// A dialog that the new tab's page shows ends the wait, and is reported as
+/// that tab's.
+#[tokio::test]
+async fn a_dialog_in_the_new_tab_is_reported_with_the_tab() {
+    let fixtures = start_fixtures().await;
+    let server = open(&fixtures).await;
+    show(&server, "<a id=open href=/alerts target=_blank>link</a>").await;
+    let click = json!({ "css": "#open", "wait_for_navigation": true });
+    let result = server.call("browser_click", click).await;
+    assert_eq!(opened(&result)["dialog"]["message"], "Hello", "{result}");
+    assert_eq!(result.get("dialog"), None, "{result}");
+}
+
 /// A new tab whose page doesn't load: without a wait, the click succeeds and
-/// the tab can be closed; with one, the error names the tab.
+/// the tab can be closed; with one, the error names the tab, however short the
+/// wait.
 #[tokio::test]
 async fn a_new_tab_whose_page_doesnt_load_is_named() {
     let fixtures = start_fixtures().await;
@@ -141,9 +190,8 @@ async fn a_new_tab_whose_page_doesnt_load_is_named() {
     .await;
 
     let started = Instant::now();
-    let result = server
-        .call("browser_click", json!({ "css": "#silent" }))
-        .await;
+    let click = json!({ "css": "#silent", "navigation_timeout_ms": 1 });
+    let result = server.call("browser_click", click).await;
     let took = started.elapsed();
     assert!(took < Duration::from_secs(10), "{took:?}");
     assert_eq!(opened(&result).get("url"), None, "{result}");
@@ -151,7 +199,7 @@ async fn a_new_tab_whose_page_doesnt_load_is_named() {
     server.call("browser_tab_close", close).await;
 
     for (link, within_ms, why) in [
-        ("#silent", 3_000, "hasn't loaded in time"),
+        ("#silent", 300, "hasn't loaded in time"),
         ("#refused", 30_000, "can't be loaded"),
     ] {
         let click = json!({
@@ -184,15 +232,16 @@ async fn a_new_tab_that_a_download_closes_is_reported_as_closed() {
         "<a id=open href=/download target=_blank>report.csv</a>",
     )
     .await;
-    let click = json!({ "css": "#open", "wait_for_navigation": true });
-    let result = server.call("browser_click", click).await;
-    assert!(opened(&result)["closed"].is_string(), "{result}");
+    for wait in [false, true] {
+        let click = json!({ "css": "#open", "wait_for_navigation": wait });
+        let result = server.call("browser_click", click).await;
+        assert!(opened(&result)["closed"].is_string(), "{wait}: {result}");
+    }
 }
 
-/// A click that navigates this tab opens none, and says so by the absence of
-/// the field.
+/// The result of a click that only navigates this tab doesn't have the field.
 #[tokio::test]
-async fn a_click_that_opens_no_tab_names_none() {
+async fn a_click_that_doesnt_open_a_tab_doesnt_name_one() {
     let fixtures = start_fixtures().await;
     let server = open(&fixtures).await;
     show(&server, "<a id=here href='/plain?title=Here'>here</a>").await;

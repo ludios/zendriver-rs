@@ -55,7 +55,8 @@ pub struct TabSummary {
     /// Live tab title (best-effort; empty string on transient lookup
     /// failure).
     pub title: String,
-    /// `true` iff this tab is the session's current focused tab.
+    /// `true` iff this is the session's current tab, the one that the other
+    /// tools work in. (Chrome may show another one in front.)
     pub is_current: bool,
     /// The id of the tab whose page opened this one (a `target="_blank"`
     /// link, `window.open`), if a page did. That tab may be closed by now.

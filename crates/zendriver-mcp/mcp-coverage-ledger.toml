@@ -1196,6 +1196,14 @@ api = "zendriver::PopupExpectation"
 covered = "browser_click / browser_tap / browser_press / browser_key_sequence / browser_mouse (opened_tab in their output)"
 
 [[entry]]
+api = "zendriver::PopupExpectation::opened"
+covered = "browser_click / browser_tap / browser_press / browser_key_sequence / browser_mouse (opened_tab in their output)"
+
+[[entry]]
+api = "zendriver::PopupExpectation::timeout"
+covered = "browser_click.navigation_timeout_ms / browser_press.navigation_timeout_ms"
+
+[[entry]]
 api = "zendriver::tab::Tab::expect_popup"
 covered = "browser_click / browser_tap / browser_press / browser_key_sequence / browser_mouse (opened_tab in their output)"
 

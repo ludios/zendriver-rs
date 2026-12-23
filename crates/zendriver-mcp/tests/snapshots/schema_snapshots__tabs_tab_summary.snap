@@ -16,7 +16,7 @@ properties:
     description: "Stable CDP target id. Use this with `browser_tab_switch` /\n`_close` / `_activate`."
     type: string
   is_current:
-    description: "`true` iff this tab is the session's current focused tab."
+    description: "`true` iff this is the session's current tab, the one that the other\ntools work in. (Chrome may show another one in front.)"
     type: boolean
   opener_id:
     description: "The id of the tab whose page opened this one (a `target=\"_blank\"`\nlink, `window.open`), if a page did. That tab may be closed by now."
