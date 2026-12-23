@@ -104,7 +104,7 @@ Also for this round:
 - [ ] **OOPIF fixes.** OOPIFs attach since 2026-11-14 (each page's session auto-attaches them, see `ChildTargetAutoAttach`), and get the stealth setup. But `tab.frames()` / `frame_by_url` still don't show them: after the load of a page with a cross-site iframe, `tab.frames()` lists only the main frame (Chrome 157). Every profile makes OOPIFs (site isolation is on, see "Launch flags" under Stealth), so all of these are reachable.
   - keep the frame's entry when the iframe becomes remote. `register_oopif_frame` does run for the OOPIF (it logs no warning), so presumably the parent's `frameDetached` with reason `swap` then removes the entry *(FI #5)*. Nothing follows the OOPIF session's own `Page.frame*` events either, so such an entry's URL would stay empty.
   - elements bound to the OOPIF's session *(QE #3)*
-  - parent id *(FI #4)*
+  - parent id *(FI #4)*: Chrome sends an iframe target's parent as `parentFrameId`, and we read `openerFrameId`
   - a `tab.set_user_agent` after launch isn't sent to the sessions of the tab's OOPIFs, which keep the launch's user agent
   - `connect()` returns before the observer chain has run on the OOPIFs of the tabs that are open already
   - in-flight request leak in the idle tracker *(TAB #5)*
