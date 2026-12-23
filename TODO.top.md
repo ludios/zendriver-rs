@@ -56,7 +56,7 @@ The user chose on 2026-12-23: a tab whose setup fails is closed, and the click's
 
 ---
 
-## 4. Finding and filling must tell the truth
+## 4. Finding and filling must tell the truth (taken 2026-12-23 by ed37f52d)
 
 ### 4a. `text_exact` must not pick a wrapper of the element that holds the text
 
