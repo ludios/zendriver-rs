@@ -15,8 +15,8 @@ use zendriver::ClickOptions;
 
 use crate::errors::{McpServerError, map_error};
 use crate::state::SessionState;
-use crate::tools::actions::{ActionOutput, MouseButtonArg};
-use crate::tools::common::{ModifierArg, current_tab, modifiers_to_bits, page_snapshot};
+use crate::tools::actions::{AckOutput, MouseButtonArg};
+use crate::tools::common::{ModifierArg, current_tab, modifiers_to_bits};
 
 /// Which pointer operation `browser_mouse` performs.
 #[derive(Debug, Clone, Copy, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
@@ -62,9 +62,6 @@ pub struct MouseInput {
     /// Interpolation steps for `drag`. Default `20`.
     #[serde(default = "default_steps")]
     pub steps: usize,
-    /// When `true`, include the trimmed page HTML in the response.
-    #[serde(default)]
-    pub return_snapshot: bool,
 }
 
 fn default_steps() -> usize {
@@ -75,7 +72,7 @@ fn default_steps() -> usize {
 pub async fn mouse(
     state: Arc<Mutex<SessionState>>,
     input: MouseInput,
-) -> Result<ActionOutput, ErrorData> {
+) -> Result<AckOutput, ErrorData> {
     let s = state.lock().await;
     let tab = current_tab(&s).await?;
     match input.action {
@@ -116,12 +113,7 @@ pub async fn mouse(
             .await
             .map_err(|e| map_error(McpServerError::from(e)))?,
     }
-    let snapshot = if input.return_snapshot {
-        Some(page_snapshot(&tab).await?)
-    } else {
-        None
-    };
-    Ok(ActionOutput { ok: true, snapshot })
+    Ok(AckOutput { ok: true })
 }
 
 #[cfg(test)]
@@ -144,7 +136,6 @@ mod tests {
                 click_count: None,
                 modifiers: Vec::new(),
                 steps: 20,
-                return_snapshot: false,
             },
         )
         .await

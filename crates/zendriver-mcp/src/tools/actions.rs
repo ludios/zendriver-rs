@@ -9,14 +9,7 @@
 //!    [`crate::tools::find::resolve`].
 //! 3. Invoke the corresponding `Element::*` method (with options when the
 //!    tool accepts them).
-//! 4. Optionally collect a trimmed HTML snapshot of the post-action page
-//!    state when the input set `return_snapshot: true`.
-//!
-//! The shared [`ActionOutput`] struct carries `ok: true` plus the optional
-//! snapshot. Non-visual tools (`browser_focus` / `_scroll_into_view` /
-//! `_upload`) intentionally don't accept `return_snapshot` — they have no
-//! observable page-rendering side effect for the agent to inspect, and
-//! avoiding the eval round-trip keeps them cheap.
+//! 4. Reply with an [`AckOutput`].
 //!
 //! ## Key string → `zendriver::Key` mapping
 //!
@@ -45,63 +38,18 @@ use zendriver::{ClickOptions, Key, KeySequence, MouseButton, NavigationExpectati
 
 use crate::errors::{McpServerError, map_error};
 use crate::selectors::Selector;
-use crate::snapshot::html_trim;
 use crate::state::SessionState;
 use crate::tools::common::{ModifierArg, current_tab, modifiers_to_bits};
 use crate::tools::find::resolve;
 
 // ---------- shared output ------------------------------------------------
 
-/// Common output of every action tool that accepts `return_snapshot`.
-///
-/// `ok` is always `true` on a `Result::Ok`; errors come back as
-/// [`rmcp::ErrorData`], not an `ok: false`. `snapshot` is populated only
-/// when the caller opted in.
-#[derive(Debug, Serialize, JsonSchema)]
-pub struct ActionOutput {
-    /// Always `true` for successful action returns; failures surface as
-    /// `Err(ErrorData)` instead of an `ok: false` body.
-    pub ok: bool,
-    /// Trimmed rendered HTML of the page after the action completes
-    /// (drops `<script>` / `<style>` blocks + collapses whitespace).
-    /// Populated only when `return_snapshot: true` is on the input.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub snapshot: Option<String>,
-}
-
-/// `{ ok: true }` reply for non-visual tools that don't accept a snapshot
-/// (focus, scroll_into_view, upload). Distinct from [`ActionOutput`] so
-/// the schema doesn't carry a permanently-absent `snapshot` field.
+/// `{ ok: true }` reply of the tools that have nothing else to report. A
+/// failure is reported as an error, never as `ok: false`.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct AckOutput {
     /// Always `true` for successful returns.
     pub ok: bool,
-}
-
-/// Collect a trimmed snapshot of the current rendered HTML.
-///
-/// Mirrors the helper in [`crate::tools::navigation`] — uses
-/// `document.documentElement.outerHTML` (rather than CDP's
-/// `Page.captureSnapshot`) so the result reflects post-script DOM mutations.
-async fn snapshot_now(tab: &zendriver::Tab) -> Result<String, ErrorData> {
-    let html: String = tab
-        .evaluate_main("document.documentElement.outerHTML")
-        .await
-        .map_err(|e| map_error(McpServerError::from(e)))?;
-    Ok(html_trim::trim(&html))
-}
-
-/// Build an [`ActionOutput`] from a tab + an optional snapshot flag.
-async fn ok_with_snapshot(
-    tab: &zendriver::Tab,
-    return_snapshot: bool,
-) -> Result<ActionOutput, ErrorData> {
-    let snapshot = if return_snapshot {
-        Some(snapshot_now(tab).await?)
-    } else {
-        None
-    };
-    Ok(ActionOutput { ok: true, snapshot })
 }
 
 // ---------- MouseButton + Key wire shapes --------------------------------
@@ -208,18 +156,14 @@ pub struct ClickInput {
     pub click_count: Option<u32>,
     /// When `true`, wait for the next navigation of the page after the
     /// click, armed before it: the reply comes once the new document has
-    /// loaded, so a snapshot shows it. A navigation that stays in the
-    /// document (`pushState`, a fragment) ends the wait at once; one that
-    /// fails is an error; none within `navigation_timeout_ms` is a timeout.
-    /// Default: `false`.
+    /// loaded. A navigation that stays in the document (`pushState`, a
+    /// fragment) ends the wait at once; one that fails is an error; none
+    /// within `navigation_timeout_ms` is a timeout. Default: `false`.
     #[serde(default)]
     pub wait_for_navigation: bool,
     /// How many milliseconds `wait_for_navigation` waits. Default: 30000.
     #[serde(default = "default_navigation_timeout_ms")]
     pub navigation_timeout_ms: u64,
-    /// When `true`, include the trimmed page HTML in the response.
-    #[serde(default)]
-    pub return_snapshot: bool,
 }
 
 const fn default_navigation_timeout_ms() -> u64 {
@@ -258,7 +202,7 @@ async fn await_navigation(armed: Option<NavigationExpectation>) -> Result<(), Er
 pub async fn click(
     state: Arc<Mutex<SessionState>>,
     input: ClickInput,
-) -> Result<ActionOutput, ErrorData> {
+) -> Result<AckOutput, ErrorData> {
     let s = state.lock().await;
     let tab = current_tab(&s).await?;
     let el = resolve(&tab, &input.selector).await?;
@@ -274,7 +218,7 @@ pub async fn click(
     // Other tools go on while the page loads.
     drop(s);
     await_navigation(navigation).await?;
-    ok_with_snapshot(&tab, input.return_snapshot).await
+    Ok(AckOutput { ok: true })
 }
 
 // ---------- browser_hover ------------------------------------------------
@@ -285,23 +229,20 @@ pub async fn click(
 pub struct HoverInput {
     #[serde(flatten)]
     pub selector: Selector,
-    /// When `true`, include the trimmed page HTML in the response.
-    #[serde(default)]
-    pub return_snapshot: bool,
 }
 
 /// Hover the cursor over an element's bbox center (realistic Bezier path).
 pub async fn hover(
     state: Arc<Mutex<SessionState>>,
     input: HoverInput,
-) -> Result<ActionOutput, ErrorData> {
+) -> Result<AckOutput, ErrorData> {
     let s = state.lock().await;
     let tab = current_tab(&s).await?;
     let el = resolve(&tab, &input.selector).await?;
     el.hover()
         .await
         .map_err(|e| map_error(McpServerError::from(e)))?;
-    ok_with_snapshot(&tab, input.return_snapshot).await
+    Ok(AckOutput { ok: true })
 }
 
 // ---------- browser_tap ---------------------------------------------------
@@ -312,9 +253,6 @@ pub async fn hover(
 pub struct TapInput {
     #[serde(flatten)]
     pub selector: Selector,
-    /// When `true`, include the trimmed page HTML in the response.
-    #[serde(default)]
-    pub return_snapshot: bool,
 }
 
 /// Tap an element's bbox center: a touch `touchStart`/`touchEnd` pair, not
@@ -325,17 +263,14 @@ pub struct TapInput {
 /// — for pages that branch on touch vs mouse input. Touch only (no pen /
 /// pressure / tilt); see [`zendriver::Element::tap`]'s rustdoc for the
 /// touch-capability-emulation caveat.
-pub async fn tap(
-    state: Arc<Mutex<SessionState>>,
-    input: TapInput,
-) -> Result<ActionOutput, ErrorData> {
+pub async fn tap(state: Arc<Mutex<SessionState>>, input: TapInput) -> Result<AckOutput, ErrorData> {
     let s = state.lock().await;
     let tab = current_tab(&s).await?;
     let el = resolve(&tab, &input.selector).await?;
     el.tap()
         .await
         .map_err(|e| map_error(McpServerError::from(e)))?;
-    ok_with_snapshot(&tab, input.return_snapshot).await
+    Ok(AckOutput { ok: true })
 }
 
 // ---------- browser_type -------------------------------------------------
@@ -352,9 +287,6 @@ pub struct TypeInput {
     /// Useful for replacing the contents of a pre-filled input. Default: `false`.
     #[serde(default)]
     pub clear_first: bool,
-    /// When `true`, include the trimmed page HTML in the response.
-    #[serde(default)]
-    pub return_snapshot: bool,
 }
 
 /// Type `text` into an element with realistic per-character timing.
@@ -365,7 +297,7 @@ pub struct TypeInput {
 pub async fn type_text(
     state: Arc<Mutex<SessionState>>,
     input: TypeInput,
-) -> Result<ActionOutput, ErrorData> {
+) -> Result<AckOutput, ErrorData> {
     let s = state.lock().await;
     let tab = current_tab(&s).await?;
     let el = resolve(&tab, &input.selector).await?;
@@ -377,7 +309,7 @@ pub async fn type_text(
     el.type_text(&input.text)
         .await
         .map_err(|e| map_error(McpServerError::from(e)))?;
-    ok_with_snapshot(&tab, input.return_snapshot).await
+    Ok(AckOutput { ok: true })
 }
 
 // ---------- browser_press ------------------------------------------------
@@ -397,18 +329,15 @@ pub struct PressInput {
     pub modifiers: Vec<ModifierArg>,
     /// When `true`, wait for the next navigation of the page after the key
     /// press (Enter in a form, say), armed before it: the reply comes once
-    /// the new document has loaded, so a snapshot shows it. A navigation
-    /// that stays in the document (`pushState`, a fragment) ends the wait at
-    /// once; one that fails is an error; none within `navigation_timeout_ms`
-    /// is a timeout. Default: `false`.
+    /// the new document has loaded. A navigation that stays in the document
+    /// (`pushState`, a fragment) ends the wait at once; one that fails is an
+    /// error; none within `navigation_timeout_ms` is a timeout. Default:
+    /// `false`.
     #[serde(default)]
     pub wait_for_navigation: bool,
     /// How many milliseconds `wait_for_navigation` waits. Default: 30000.
     #[serde(default = "default_navigation_timeout_ms")]
     pub navigation_timeout_ms: u64,
-    /// When `true`, include the trimmed page HTML in the response.
-    #[serde(default)]
-    pub return_snapshot: bool,
 }
 
 /// Focus an element + dispatch a single keystroke.
@@ -418,7 +347,7 @@ pub struct PressInput {
 pub async fn press(
     state: Arc<Mutex<SessionState>>,
     input: PressInput,
-) -> Result<ActionOutput, ErrorData> {
+) -> Result<AckOutput, ErrorData> {
     let key = parse_key(&input.key)?;
     let mods = modifiers_to_bits(&input.modifiers);
     let s = state.lock().await;
@@ -437,7 +366,7 @@ pub async fn press(
     // Other tools go on while the page loads.
     drop(s);
     await_navigation(navigation).await?;
-    ok_with_snapshot(&tab, input.return_snapshot).await
+    Ok(AckOutput { ok: true })
 }
 
 // ---------- browser_key_sequence -----------------------------------------
@@ -470,16 +399,13 @@ pub struct KeySequenceInput {
     /// presses. Example: `[{ "key": "a", "modifiers": ["ctrl"] }, { "text":
     /// "replacement" }]` selects-all then types over it.
     pub sequence: Vec<KeyStep>,
-    /// When `true`, include the trimmed page HTML in the response.
-    #[serde(default)]
-    pub return_snapshot: bool,
 }
 
 /// Focus an element + dispatch a mixed text / key-chord sequence in order.
 pub async fn key_sequence(
     state: Arc<Mutex<SessionState>>,
     input: KeySequenceInput,
-) -> Result<ActionOutput, ErrorData> {
+) -> Result<AckOutput, ErrorData> {
     // Build the lib sequence up front so a bad key name fails before we touch
     // the browser.
     let mut seq = KeySequence::new();
@@ -512,7 +438,7 @@ pub async fn key_sequence(
     el.type_keys(seq)
         .await
         .map_err(|e| map_error(McpServerError::from(e)))?;
-    ok_with_snapshot(&tab, input.return_snapshot).await
+    Ok(AckOutput { ok: true })
 }
 
 // ---------- browser_set_value --------------------------------------------
@@ -541,9 +467,6 @@ pub struct SetValueInput {
     /// `textContent` (other elements). Default `value`.
     #[serde(default)]
     pub mode: SetValueMode,
-    /// When `true`, include the trimmed page HTML in the response.
-    #[serde(default)]
-    pub return_snapshot: bool,
 }
 
 /// Set an element's `value` (or `textContent`) directly.
@@ -555,7 +478,7 @@ pub struct SetValueInput {
 pub async fn set_value(
     state: Arc<Mutex<SessionState>>,
     input: SetValueInput,
-) -> Result<ActionOutput, ErrorData> {
+) -> Result<AckOutput, ErrorData> {
     let s = state.lock().await;
     let tab = current_tab(&s).await?;
     let el = resolve(&tab, &input.selector).await?;
@@ -564,7 +487,7 @@ pub async fn set_value(
         SetValueMode::Text => el.set_text(&input.value).await,
     }
     .map_err(|e| map_error(McpServerError::from(e)))?;
-    ok_with_snapshot(&tab, input.return_snapshot).await
+    Ok(AckOutput { ok: true })
 }
 
 // ---------- browser_clear ------------------------------------------------
@@ -590,16 +513,13 @@ pub struct ClearInput {
     /// Clearing strategy. Default `value`.
     #[serde(default)]
     pub mode: ClearMode,
-    /// When `true`, include the trimmed page HTML in the response.
-    #[serde(default)]
-    pub return_snapshot: bool,
 }
 
 /// Clear an element's value (directly, or by deleting keystroke-by-keystroke).
 pub async fn clear(
     state: Arc<Mutex<SessionState>>,
     input: ClearInput,
-) -> Result<ActionOutput, ErrorData> {
+) -> Result<AckOutput, ErrorData> {
     let s = state.lock().await;
     let tab = current_tab(&s).await?;
     let el = resolve(&tab, &input.selector).await?;
@@ -608,7 +528,7 @@ pub async fn clear(
         ClearMode::Backspace => el.clear_by_deleting().await,
     }
     .map_err(|e| map_error(McpServerError::from(e)))?;
-    ok_with_snapshot(&tab, input.return_snapshot).await
+    Ok(AckOutput { ok: true })
 }
 
 // ---------- browser_focus ------------------------------------------------
@@ -622,9 +542,6 @@ pub struct FocusInput {
 }
 
 /// Move keyboard focus to an element.
-///
-/// No snapshot field — focus has no visual side effect for the agent to
-/// inspect, and skipping the eval round-trip keeps the call cheap.
 pub async fn focus(
     state: Arc<Mutex<SessionState>>,
     input: FocusInput,
@@ -650,10 +567,6 @@ pub struct ScrollInput {
 
 /// Scroll an element into view if it isn't already (see
 /// [`zendriver::Element::scroll_into_view`]).
-///
-/// No snapshot — the layout-shift side effect is best inspected via a
-/// follow-up `browser_html` / `browser_element_state` call if the agent
-/// cares about it.
 pub async fn scroll_into_view(
     state: Arc<Mutex<SessionState>>,
     input: ScrollInput,
@@ -752,7 +665,6 @@ mod tests {
                 click_count: None,
                 wait_for_navigation: false,
                 navigation_timeout_ms: default_navigation_timeout_ms(),
-                return_snapshot: false,
             },
         )
         .await
@@ -762,15 +674,9 @@ mod tests {
 
     #[tokio::test]
     async fn hover_with_no_browser_suggests_browser_open() {
-        let err = hover(
-            fresh(),
-            HoverInput {
-                selector: css("a"),
-                return_snapshot: false,
-            },
-        )
-        .await
-        .expect_err("must error without an open browser");
+        let err = hover(fresh(), HoverInput { selector: css("a") })
+            .await
+            .expect_err("must error without an open browser");
         assert_suggests_browser_open(&err);
     }
 
@@ -780,7 +686,6 @@ mod tests {
             fresh(),
             TapInput {
                 selector: css("button"),
-                return_snapshot: false,
             },
         )
         .await
@@ -796,7 +701,6 @@ mod tests {
                 selector: css("input"),
                 text: "hello".into(),
                 clear_first: false,
-                return_snapshot: false,
             },
         )
         .await
@@ -817,7 +721,6 @@ mod tests {
                 modifiers: Vec::new(),
                 wait_for_navigation: false,
                 navigation_timeout_ms: default_navigation_timeout_ms(),
-                return_snapshot: false,
             },
         )
         .await
@@ -833,7 +736,6 @@ mod tests {
                 selector: css("input"),
                 value: "rust async".into(),
                 mode: SetValueMode::Value,
-                return_snapshot: false,
             },
         )
         .await
@@ -848,7 +750,6 @@ mod tests {
             ClearInput {
                 selector: css("input"),
                 mode: ClearMode::Value,
-                return_snapshot: false,
             },
         )
         .await

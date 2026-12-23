@@ -86,10 +86,10 @@ reports `same_document` as `false`.
 ## In the MCP server
 
 `browser_wait_for_url` is `wait_for_url` with `url_substr` or `url_regex`,
-`timeout_ms`, and `return_snapshot`. `browser_click` and `browser_press`
-take `wait_for_navigation: true` (and `navigation_timeout_ms`), which arms
-`expect_navigation` before the action, so the reply (and its snapshot)
-describes the page the next navigation led to; a `pushState` or fragment
+and `timeout_ms`. `browser_click` and `browser_press` take
+`wait_for_navigation: true` (and `navigation_timeout_ms`), which arms
+`expect_navigation` before the action, so the reply comes once the page
+that the next navigation led to has loaded; a `pushState` or fragment
 change ends that wait at once, on the same page.
 
 [`wait_for_load`]: https://docs.rs/zendriver/latest/zendriver/struct.Tab.html#method.wait_for_load

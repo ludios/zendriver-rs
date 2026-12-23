@@ -7,10 +7,6 @@ title: HistoryInput
 description: "Arg block for `browser_back` / `_forward` / `_reload`."
 type: object
 properties:
-  return_snapshot:
-    description: "When `true`, include the trimmed page HTML in the response."
-    type: boolean
-    default: false
   wait_for:
     description: "Post-navigation wait strategy. Default: `load`."
     $ref: "#/$defs/WaitFor"

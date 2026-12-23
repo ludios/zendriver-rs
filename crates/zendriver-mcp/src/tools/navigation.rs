@@ -3,8 +3,7 @@
 //!
 //! All of them share the [`crate::tools::common::current_tab`] helper
 //! and (those that navigate or wait for a page) a [`NavOutput`] return type
-//! that reports the page's `url` + `title` plus an optional rendered HTML
-//! snapshot.
+//! that reports the page's `url` + `title`.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -16,7 +15,6 @@ use tokio::sync::Mutex;
 use zendriver::{IdleLossPolicy, IdleOptions, ReadyState, ReloadOptions, UrlMatcher};
 
 use crate::errors::{McpServerError, map_error};
-use crate::snapshot::html_trim;
 use crate::state::SessionState;
 use crate::tools::actions::AckOutput;
 use crate::tools::common::{EmptyInput, current_tab, lookup_frame};
@@ -24,48 +22,20 @@ use crate::tools::common::{EmptyInput, current_tab, lookup_frame};
 // ---------- shared types --------------------------------------------------
 
 /// Common output of navigation tools that change the page URL.
-///
-/// `snapshot` is populated only when the caller passes
-/// `return_snapshot: true` on tools that accept that flag.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct NavOutput {
     /// Current tab URL after the operation completes.
     pub url: String,
     /// Current tab title after the operation completes.
     pub title: String,
-    /// Trimmed rendered HTML of the page (drops script/style + collapses
-    /// whitespace). Only populated when the caller asks for it.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub snapshot: Option<String>,
 }
 
-/// Build a [`NavOutput`] from the current tab, optionally collecting a
-/// trimmed HTML snapshot of the rendered page.
-async fn nav_output(tab: &zendriver::Tab, return_snapshot: bool) -> Result<NavOutput, ErrorData> {
-    let url = tab.url().await.map(|u| u.to_string()).unwrap_or_default();
-    let title = tab.title().await.unwrap_or_default();
-    let snapshot = if return_snapshot {
-        Some(snapshot_now(tab).await?)
-    } else {
-        None
-    };
-    Ok(NavOutput {
-        url,
-        title,
-        snapshot,
-    })
-}
-
-/// Collect the current rendered HTML and trim it.
-///
-/// Uses `document.documentElement.outerHTML` rather than CDP's
-/// `Page.captureSnapshot` so the result reflects post-script DOM mutations.
-async fn snapshot_now(tab: &zendriver::Tab) -> Result<String, ErrorData> {
-    let html: String = tab
-        .evaluate_main("document.documentElement.outerHTML")
-        .await
-        .map_err(|e| map_error(McpServerError::from(e)))?;
-    Ok(html_trim::trim(&html))
+/// Build a [`NavOutput`] from the current tab.
+async fn nav_output(tab: &zendriver::Tab) -> NavOutput {
+    NavOutput {
+        url: tab.url().await.map(|u| u.to_string()).unwrap_or_default(),
+        title: tab.title().await.unwrap_or_default(),
+    }
 }
 
 // ---------- browser_goto --------------------------------------------------
@@ -79,9 +49,6 @@ pub struct GotoInput {
     /// Post-navigation wait strategy. Default: `load`.
     #[serde(default = "default_wait")]
     pub wait_for: WaitFor,
-    /// When `true`, include the trimmed page HTML in the response.
-    #[serde(default)]
-    pub return_snapshot: bool,
 }
 
 /// Wait strategy options for `browser_goto`, `browser_back`,
@@ -105,11 +72,7 @@ const fn default_wait() -> WaitFor {
 
 /// Wait as `wait_for` says for the navigation that `tab` last started, then
 /// report the page it reached.
-async fn waited_output(
-    tab: &zendriver::Tab,
-    wait_for: WaitFor,
-    return_snapshot: bool,
-) -> Result<NavOutput, ErrorData> {
+async fn waited_output(tab: &zendriver::Tab, wait_for: WaitFor) -> Result<NavOutput, ErrorData> {
     match wait_for {
         WaitFor::Load => tab
             .wait_for_load()
@@ -121,7 +84,7 @@ async fn waited_output(
             .map_err(|e| map_error(McpServerError::from(e)))?,
         WaitFor::None => {}
     }
-    nav_output(tab, return_snapshot).await
+    Ok(nav_output(tab).await)
 }
 
 /// Navigate the current tab to a URL.
@@ -134,7 +97,7 @@ pub async fn goto(
     tab.goto(&input.url)
         .await
         .map_err(|e| map_error(McpServerError::from(e)))?;
-    waited_output(&tab, input.wait_for, input.return_snapshot).await
+    waited_output(&tab, input.wait_for).await
 }
 
 // ---------- browser_back / _forward / _reload -----------------------------
@@ -146,9 +109,6 @@ pub struct HistoryInput {
     /// Post-navigation wait strategy. Default: `load`.
     #[serde(default = "default_wait")]
     pub wait_for: WaitFor,
-    /// When `true`, include the trimmed page HTML in the response.
-    #[serde(default)]
-    pub return_snapshot: bool,
 }
 
 /// Step back one entry in the tab's history, and wait as `wait_for` says.
@@ -161,7 +121,7 @@ pub async fn back(
     tab.back()
         .await
         .map_err(|e| map_error(McpServerError::from(e)))?;
-    waited_output(&tab, input.wait_for, input.return_snapshot).await
+    waited_output(&tab, input.wait_for).await
 }
 
 /// Step forward one entry in the tab's history, and wait as `wait_for`
@@ -175,7 +135,7 @@ pub async fn forward(
     tab.forward()
         .await
         .map_err(|e| map_error(McpServerError::from(e)))?;
-    waited_output(&tab, input.wait_for, input.return_snapshot).await
+    waited_output(&tab, input.wait_for).await
 }
 
 /// Arg block for `browser_reload`.
@@ -189,9 +149,6 @@ pub struct ReloadInput {
     /// Post-navigation wait strategy. Default: `load`.
     #[serde(default = "default_wait")]
     pub wait_for: WaitFor,
-    /// When `true`, include the trimmed page HTML in the response.
-    #[serde(default)]
-    pub return_snapshot: bool,
 }
 
 /// Reload the current page, optionally bypassing the cache, and wait as
@@ -214,7 +171,7 @@ pub async fn reload(
             .await
             .map_err(|e| map_error(McpServerError::from(e)))?;
     }
-    waited_output(&tab, input.wait_for, input.return_snapshot).await
+    waited_output(&tab, input.wait_for).await
 }
 
 /// Document-ready milestone `browser_wait_for_load` can target.
@@ -274,7 +231,7 @@ pub async fn wait_for_load(
             .await
             .map_err(|e| map_error(McpServerError::from(e)))?;
     }
-    nav_output(&tab, false).await
+    Ok(nav_output(&tab).await)
 }
 
 /// Click through Chrome's "Your connection is not private" interstitial on
@@ -310,9 +267,6 @@ pub struct WaitForUrlInput {
     /// hand may need more.
     #[serde(default = "default_url_wait_ms")]
     pub timeout_ms: u64,
-    /// When `true`, include the trimmed page HTML in the response.
-    #[serde(default)]
-    pub return_snapshot: bool,
 }
 
 const fn default_url_wait_ms() -> u64 {
@@ -340,8 +294,8 @@ fn url_matcher(input: &WaitForUrlInput) -> Result<UrlMatcher, ErrorData> {
 /// Wait until the tab is at a URL matching the input, and the page there
 /// has loaded; then report that page. The session's lock is released while
 /// waiting, which can take minutes, so another tool may navigate the tab
-/// again before the title and the snapshot are read: the URL reported is
-/// the one the wait ended on.
+/// again before the title is read: the URL reported is the one the wait
+/// ended on.
 pub async fn wait_for_url(
     state: Arc<Mutex<SessionState>>,
     input: WaitForUrlInput,
@@ -353,7 +307,7 @@ pub async fn wait_for_url(
         .timeout(Duration::from_millis(input.timeout_ms))
         .await
         .map_err(|e| map_error(McpServerError::from(e)))?;
-    let mut output = nav_output(&tab, input.return_snapshot).await?;
+    let mut output = nav_output(&tab).await;
     output.url = reached.url.to_string();
     Ok(output)
 }
@@ -431,18 +385,6 @@ pub async fn wait_for_idle(
     Ok(IdleOutput { idle: true })
 }
 
-// ---------- shim -----------------------------------------------------------
-
-/// `browser_back` / `_forward` / `_reload` accept either no args or an arg
-/// block with `return_snapshot`. The thin wrapper in `server.rs` always
-/// passes an `EmptyInput`; alternative call sites can pre-build a
-/// [`HistoryInput`].
-impl From<EmptyInput> for HistoryInput {
-    fn from(_: EmptyInput) -> Self {
-        Self::default()
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -455,7 +397,6 @@ mod tests {
             GotoInput {
                 url: "https://example.com".into(),
                 wait_for: WaitFor::Load,
-                return_snapshot: false,
             },
         )
         .await
@@ -516,7 +457,6 @@ mod tests {
             url_substr: url_substr.map(str::to_owned),
             url_regex: url_regex.map(str::to_owned),
             timeout_ms: default_url_wait_ms(),
-            return_snapshot: false,
         }
     }
 

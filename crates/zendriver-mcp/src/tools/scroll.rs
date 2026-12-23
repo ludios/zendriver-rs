@@ -16,7 +16,7 @@ use zendriver::ScrollOptions;
 
 use crate::errors::{McpServerError, map_error};
 use crate::state::SessionState;
-use crate::tools::common::{current_tab, page_snapshot};
+use crate::tools::common::current_tab;
 
 /// Input for `browser_scroll`.
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -45,9 +45,6 @@ pub struct PageScrollInput {
     /// give it together with `x`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub y: Option<f64>,
-    /// When `true`, include the trimmed page HTML in the response.
-    #[serde(default)]
-    pub return_snapshot: bool,
 }
 
 /// Output of `browser_scroll`: the page scroll offset after the gesture. A
@@ -58,9 +55,6 @@ pub struct PageScrollOutput {
     pub scroll_x: f64,
     /// `window.scrollY` after the gesture.
     pub scroll_y: f64,
-    /// Trimmed rendered HTML, populated only when `return_snapshot: true`.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub snapshot: Option<String>,
 }
 
 /// Scroll by a signed pixel distance (intuitive axes: `+dy` = down, `+dx` =
@@ -96,16 +90,7 @@ pub async fn scroll(
         .evaluate_main("[window.scrollX, window.scrollY]")
         .await
         .map_err(|e| map_error(McpServerError::from(e)))?;
-    let snapshot = if input.return_snapshot {
-        Some(page_snapshot(&tab).await?)
-    } else {
-        None
-    };
-    Ok(PageScrollOutput {
-        scroll_x,
-        scroll_y,
-        snapshot,
-    })
+    Ok(PageScrollOutput { scroll_x, scroll_y })
 }
 
 #[cfg(test)]
@@ -124,7 +109,6 @@ mod tests {
                 speed: None,
                 x: None,
                 y: None,
-                return_snapshot: false,
             },
         )
         .await
@@ -146,7 +130,6 @@ mod tests {
                     speed: None,
                     x,
                     y,
-                    return_snapshot: false,
                 },
             )
             .await

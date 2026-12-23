@@ -11,10 +11,6 @@ properties:
     description: "Bypass the HTTP cache (hard reload) when `true`. Default `false`\n(normal soft reload)."
     type: boolean
     default: false
-  return_snapshot:
-    description: "When `true`, include the trimmed page HTML in the response."
-    type: boolean
-    default: false
   wait_for:
     description: "Post-navigation wait strategy. Default: `load`."
     $ref: "#/$defs/WaitFor"

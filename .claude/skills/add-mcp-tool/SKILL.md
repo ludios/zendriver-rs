@@ -46,7 +46,7 @@ use tokio::sync::Mutex;
 
 use crate::errors::{McpServerError, map_error};
 use crate::state::SessionState;
-use crate::tools::common::current_tab; // + page_snapshot if you support return_snapshot
+use crate::tools::common::current_tab;
 
 /// Input for `browser_<name>`.
 #[derive(Debug, Deserialize, JsonSchema)]

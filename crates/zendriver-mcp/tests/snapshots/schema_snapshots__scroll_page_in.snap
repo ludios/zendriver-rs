@@ -17,10 +17,6 @@ properties:
     type: number
     format: double
     default: 0
-  return_snapshot:
-    description: "When `true`, include the trimmed page HTML in the response."
-    type: boolean
-    default: false
   speed:
     description: "Optional gesture speed in pixels/second. Omitted → Chrome's default."
     type:

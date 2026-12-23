@@ -7,10 +7,6 @@ title: WaitForUrlInput
 description: "Input for `browser_wait_for_url`. Exactly one of `url_substr` /\n`url_regex` must be set."
 type: object
 properties:
-  return_snapshot:
-    description: "When `true`, include the trimmed page HTML in the response."
-    type: boolean
-    default: false
   timeout_ms:
     description: "Give up after this many milliseconds. Default: 30000. A login done by\nhand may need more."
     type: integer

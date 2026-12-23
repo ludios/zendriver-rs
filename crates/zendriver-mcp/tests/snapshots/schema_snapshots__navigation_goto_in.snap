@@ -7,10 +7,6 @@ title: GotoInput
 description: "`browser_goto` arg block."
 type: object
 properties:
-  return_snapshot:
-    description: "When `true`, include the trimmed page HTML in the response."
-    type: boolean
-    default: false
   url:
     description: Absolute URL to navigate to.
     type: string

@@ -344,9 +344,9 @@ async fn cookies_get_by_url_and_delete() {
 }
 
 /// `browser_click` with `wait_for_navigation` replies once the page the
-/// click leads to has loaded, so the reply describes that page.
+/// click leads to has loaded.
 #[tokio::test]
-async fn click_with_wait_for_navigation_reports_the_page_it_leads_to() {
+async fn click_with_wait_for_navigation_waits_for_the_page_it_leads_to() {
     let fixtures = FixtureServer::start().await;
     let mut server = McpServer::start(Transport::Stdio).await;
     // `fresh=1`: each load of the page asks for the slow resource anew.
@@ -354,13 +354,12 @@ async fn click_with_wait_for_navigation_reports_the_page_it_leads_to() {
     let start = fixtures.url("127.0.0.1", "/plain?link=/slow-load%3Ffresh%3D1");
     server.open_at(json!({}), &start).await;
     let since = fixtures.requests_to("/slow-resource").len();
-    let reply = server
+    server
         .call(
             "browser_click",
             json!({
                 "css": "#link",
                 "wait_for_navigation": true,
-                "return_snapshot": true,
                 "timeout_ms": FIND_WITHIN_MS,
             }),
         )
@@ -370,11 +369,6 @@ async fn click_with_wait_for_navigation_reports_the_page_it_leads_to() {
         .last_responded_at_after("/slow-resource", since)
         .expect("browser_click returned before the page's slow resource was answered");
     assert_not_before(returned, answered, "browser_click: the slow resource");
-    let snapshot = reply["snapshot"].as_str().expect("a snapshot");
-    assert!(
-        snapshot.contains("Slow load"),
-        "snapshot of the old page: {snapshot}"
-    );
     let state = server
         .call(
             "browser_evaluate",
@@ -385,9 +379,9 @@ async fn click_with_wait_for_navigation_reports_the_page_it_leads_to() {
 }
 
 /// `browser_press` with `wait_for_navigation`: Enter submits the form, and
-/// the reply describes the result page.
+/// the reply comes once the result page has loaded.
 #[tokio::test]
-async fn press_with_wait_for_navigation_reports_the_page_it_leads_to() {
+async fn press_with_wait_for_navigation_waits_for_the_page_it_leads_to() {
     let fixtures = FixtureServer::start().await;
     let mut server = McpServer::start(Transport::Stdio).await;
     server
@@ -399,23 +393,17 @@ async fn press_with_wait_for_navigation_reports_the_page_it_leads_to() {
             json!({ "css": "#q", "text": "hello", "timeout_ms": FIND_WITHIN_MS }),
         )
         .await;
-    let reply = server
+    server
         .call(
             "browser_press",
             json!({
                 "css": "#q",
                 "key": "Enter",
                 "wait_for_navigation": true,
-                "return_snapshot": true,
                 "timeout_ms": FIND_WITHIN_MS,
             }),
         )
         .await;
-    let snapshot = reply["snapshot"].as_str().expect("a snapshot");
-    assert!(
-        snapshot.contains("Form result"),
-        "snapshot of the old page: {snapshot}"
-    );
     let state = server
         .call(
             "browser_evaluate",

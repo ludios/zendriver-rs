@@ -28,10 +28,6 @@ properties:
     default: []
     items:
       $ref: "#/$defs/ModifierArg"
-  return_snapshot:
-    description: "When `true`, include the trimmed page HTML in the response."
-    type: boolean
-    default: false
   steps:
     description: "Interpolation steps for `drag`. Default `20`."
     type: integer

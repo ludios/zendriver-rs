@@ -154,7 +154,7 @@ impl ZendriverServer {
     /// Reload the current tab.
     #[tool(
         name = "browser_reload",
-        description = "Reload the current tab. `wait_for` as for `browser_goto` (default `load`: wait for the page to finish loading). Set `ignore_cache: true` for a hard reload that bypasses the HTTP cache. `return_snapshot: true` includes the trimmed page HTML."
+        description = "Reload the current tab. `wait_for` as for `browser_goto` (default `load`: wait for the page to finish loading). Set `ignore_cache: true` for a hard reload that bypasses the HTTP cache."
     )]
     pub async fn browser_reload(
         &self,
@@ -374,12 +374,12 @@ impl ZendriverServer {
     /// with `wait_for_navigation`, wait for the page it leads to.
     #[tool(
         name = "browser_click",
-        description = "Click an element (realistic Bezier-path cursor + full actionability gate). Set `button` to `middle` / `right` for non-primary buttons or `click_count: 2` for a double-click. `wait_for_navigation: true` waits (up to `navigation_timeout_ms`) for the next navigation after the click, so the reply comes once the new document has loaded; a `pushState` or fragment change ends the wait at once. `return_snapshot: true` includes the post-click trimmed page HTML."
+        description = "Click an element (realistic Bezier-path cursor + full actionability gate). Set `button` to `middle` / `right` for non-primary buttons or `click_count: 2` for a double-click. `wait_for_navigation: true` waits (up to `navigation_timeout_ms`) for the next navigation after the click, so the reply comes once the new document has loaded; a `pushState` or fragment change ends the wait at once."
     )]
     pub async fn browser_click(
         &self,
         Parameters(input): Parameters<actions::ClickInput>,
-    ) -> Result<Json<actions::ActionOutput>, ErrorData> {
+    ) -> Result<Json<actions::AckOutput>, ErrorData> {
         actions::click(self.state.clone(), input).await.map(Json)
     }
 
@@ -391,19 +391,19 @@ impl ZendriverServer {
     pub async fn browser_hover(
         &self,
         Parameters(input): Parameters<actions::HoverInput>,
-    ) -> Result<Json<actions::ActionOutput>, ErrorData> {
+    ) -> Result<Json<actions::AckOutput>, ErrorData> {
         actions::hover(self.state.clone(), input).await.map(Json)
     }
 
     /// Tap an element's bbox center (touch, not mouse).
     #[tool(
         name = "browser_tap",
-        description = "Tap an element's bbox center: a touch `touchStart`/`touchEnd` pair (not a mouse click) via `Input.dispatchTouchEvent`. Same scroll/actionability-gate/bbox-center path as `browser_click`. Touch only — no pen/pressure/tilt. `return_snapshot: true` includes the post-tap trimmed page HTML."
+        description = "Tap an element's bbox center: a touch `touchStart`/`touchEnd` pair (not a mouse click) via `Input.dispatchTouchEvent`. Same scroll/actionability-gate/bbox-center path as `browser_click`. Touch only — no pen/pressure/tilt."
     )]
     pub async fn browser_tap(
         &self,
         Parameters(input): Parameters<actions::TapInput>,
-    ) -> Result<Json<actions::ActionOutput>, ErrorData> {
+    ) -> Result<Json<actions::AckOutput>, ErrorData> {
         actions::tap(self.state.clone(), input).await.map(Json)
     }
 
@@ -415,7 +415,7 @@ impl ZendriverServer {
     pub async fn browser_type(
         &self,
         Parameters(input): Parameters<actions::TypeInput>,
-    ) -> Result<Json<actions::ActionOutput>, ErrorData> {
+    ) -> Result<Json<actions::AckOutput>, ErrorData> {
         actions::type_text(self.state.clone(), input)
             .await
             .map(Json)
@@ -430,7 +430,7 @@ impl ZendriverServer {
     pub async fn browser_press(
         &self,
         Parameters(input): Parameters<actions::PressInput>,
-    ) -> Result<Json<actions::ActionOutput>, ErrorData> {
+    ) -> Result<Json<actions::AckOutput>, ErrorData> {
         actions::press(self.state.clone(), input).await.map(Json)
     }
 
@@ -442,7 +442,7 @@ impl ZendriverServer {
     pub async fn browser_set_value(
         &self,
         Parameters(input): Parameters<actions::SetValueInput>,
-    ) -> Result<Json<actions::ActionOutput>, ErrorData> {
+    ) -> Result<Json<actions::AckOutput>, ErrorData> {
         actions::set_value(self.state.clone(), input)
             .await
             .map(Json)
@@ -456,14 +456,14 @@ impl ZendriverServer {
     pub async fn browser_clear(
         &self,
         Parameters(input): Parameters<actions::ClearInput>,
-    ) -> Result<Json<actions::ActionOutput>, ErrorData> {
+    ) -> Result<Json<actions::AckOutput>, ErrorData> {
         actions::clear(self.state.clone(), input).await.map(Json)
     }
 
     /// Move keyboard focus to an element.
     #[tool(
         name = "browser_focus",
-        description = "Move keyboard focus to an element by calling `el.focus()`. No snapshot field — focus has no visual side effect for the agent to inspect."
+        description = "Move keyboard focus to an element by calling `el.focus()`."
     )]
     pub async fn browser_focus(
         &self,
@@ -702,7 +702,7 @@ impl ZendriverServer {
     /// distance.
     #[tool(
         name = "browser_scroll",
-        description = "Scroll by a signed pixel distance via `Input.synthesizeScrollGesture`. Intuitive axes: positive `dy` scrolls **down**, positive `dx` scrolls **right** (the tool negates internally for CDP). Optional `speed` (px/sec). Optional `x` + `y` (given together, viewport CSS pixels) pick where the gesture is made, which decides what it scrolls, as for a mouse wheel: e.g. a point in a scrollable list's bbox (from `browser_find`) scrolls that list rather than the page, unless the list is already at its end. The point must be in the viewport, which a bbox's center may not be when the bbox is partly out of view. Without them the gesture is at (100, 100). Returns the page's resulting `{ scroll_x, scroll_y }`, which a gesture that scrolled an element leaves unchanged (and the trimmed HTML when `return_snapshot: true`). Use `browser_scroll_into_view` instead when you want to bring a specific element into view."
+        description = "Scroll by a signed pixel distance via `Input.synthesizeScrollGesture`. Intuitive axes: positive `dy` scrolls **down**, positive `dx` scrolls **right** (the tool negates internally for CDP). Optional `speed` (px/sec). Optional `x` + `y` (given together, viewport CSS pixels) pick where the gesture is made, which decides what it scrolls, as for a mouse wheel: e.g. a point in a scrollable list's bbox (from `browser_find`) scrolls that list rather than the page, unless the list is already at its end. The point must be in the viewport, which a bbox's center may not be when the bbox is partly out of view. Without them the gesture is at (100, 100). Returns the page's resulting `{ scroll_x, scroll_y }`, which a gesture that scrolled an element leaves unchanged. Use `browser_scroll_into_view` instead when you want to bring a specific element into view."
     )]
     pub async fn browser_scroll(
         &self,
@@ -764,12 +764,12 @@ impl ZendriverServer {
     /// Dispatch a coordinate-anchored mouse action.
     #[tool(
         name = "browser_mouse",
-        description = "Dispatch a coordinate-anchored pointer action for canvas / drag-and-drop / map / game interactions not reachable via element-targeted tools. `action`: `move` (Bezier path to `x,y`), `click` (at `x,y`, with optional `button` / `click_count` / `modifiers`), `drag` (press at `x,y`, drag to `to_x,to_y` over `steps`, release), or `tap` (touch `touchStart`/`touchEnd` at `x,y`, no mouse events). Coordinates are viewport CSS pixels. Returns `{ ok }` (and trimmed HTML when `return_snapshot: true`)."
+        description = "Dispatch a coordinate-anchored pointer action for canvas / drag-and-drop / map / game interactions not reachable via element-targeted tools. `action`: `move` (Bezier path to `x,y`), `click` (at `x,y`, with optional `button` / `click_count` / `modifiers`), `drag` (press at `x,y`, drag to `to_x,to_y` over `steps`, release), or `tap` (touch `touchStart`/`touchEnd` at `x,y`, no mouse events). Coordinates are viewport CSS pixels. Returns `{ ok }`."
     )]
     pub async fn browser_mouse(
         &self,
         Parameters(input): Parameters<mouse::MouseInput>,
-    ) -> Result<Json<actions::ActionOutput>, ErrorData> {
+    ) -> Result<Json<actions::AckOutput>, ErrorData> {
         mouse::mouse(self.state.clone(), input).await.map(Json)
     }
 
@@ -783,7 +783,7 @@ impl ZendriverServer {
     pub async fn browser_key_sequence(
         &self,
         Parameters(input): Parameters<actions::KeySequenceInput>,
-    ) -> Result<Json<actions::ActionOutput>, ErrorData> {
+    ) -> Result<Json<actions::AckOutput>, ErrorData> {
         actions::key_sequence(self.state.clone(), input)
             .await
             .map(Json)

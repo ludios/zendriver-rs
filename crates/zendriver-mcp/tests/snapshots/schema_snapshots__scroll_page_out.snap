@@ -15,11 +15,6 @@ properties:
     description: "`window.scrollY` after the gesture."
     type: number
     format: double
-  snapshot:
-    description: "Trimmed rendered HTML, populated only when `return_snapshot: true`."
-    type:
-      - string
-      - "null"
 required:
   - scroll_x
   - scroll_y

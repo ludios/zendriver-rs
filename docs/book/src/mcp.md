@@ -118,14 +118,12 @@ bare `(?i)` prefix). The same `(?i:…)` group is the only way to make
 in both modes (so a lookbehind such as `(?<=Total: )\d+` works). A
 selector whose css, xpath or regex the page can't run is an
 `invalid_params` error that quotes the browser's message, rather than
-`found: false`. State-changing tools accept
-`return_snapshot: bool` for one-call action + observe. `browser_pdf` /
-`_save_mhtml` / `_download` return a binary-output shape (`{ byte_len,
-saved_path? , base64? }`): bytes go to `save_path` on the MCP host when
-given, else base64-inline (capped at 5 MiB). The default build enables
-`interception` / `expect` / `cloudflare` / `imperva` / `datadome` /
-`monitor` / `fetcher` / `tracker-blocking`; `fingerprints` and `geo` are
-opt-in.
+`found: false`. `browser_pdf` / `_save_mhtml` / `_download` return a
+binary-output shape (`{ byte_len, saved_path? , base64? }`): bytes go
+to `save_path` on the MCP host when given, else base64-inline (capped
+at 5 MiB). The default build enables `interception` / `expect` /
+`cloudflare` / `imperva` / `datadome` / `monitor` / `fetcher` /
+`tracker-blocking`; `fingerprints` and `geo` are opt-in.
 
 Full JSON Schema for every tool's input + output is captured in
 `crates/zendriver-mcp/tests/snapshots/` and changes there require an

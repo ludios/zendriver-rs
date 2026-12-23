@@ -4,7 +4,7 @@ expression: "schema_for! (tools::actions::AckOutput)"
 ---
 $schema: "https://json-schema.org/draft/2020-12/schema"
 title: AckOutput
-description: "`{ ok: true }` reply for non-visual tools that don't accept a snapshot\n(focus, scroll_into_view, upload). Distinct from [`ActionOutput`] so\nthe schema doesn't carry a permanently-absent `snapshot` field."
+description: "`{ ok: true }` reply of the tools that have nothing else to report. A\nfailure is reported as an error, never as `ok: false`."
 type: object
 properties:
   ok:

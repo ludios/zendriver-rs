@@ -44,10 +44,6 @@ properties:
       - "null"
     format: uint
     minimum: 0
-  return_snapshot:
-    description: "When `true`, include the trimmed page HTML in the response."
-    type: boolean
-    default: false
   role:
     type:
       - string
@@ -87,7 +83,7 @@ properties:
     type: boolean
     default: true
   wait_for_navigation:
-    description: "When `true`, wait for the next navigation of the page after the\nclick, armed before it: the reply comes once the new document has\nloaded, so a snapshot shows it. A navigation that stays in the\ndocument (`pushState`, a fragment) ends the wait at once; one that\nfails is an error; none within `navigation_timeout_ms` is a timeout.\nDefault: `false`."
+    description: "When `true`, wait for the next navigation of the page after the\nclick, armed before it: the reply comes once the new document has\nloaded. A navigation that stays in the document (`pushState`, a\nfragment) ends the wait at once; one that fails is an error; none\nwithin `navigation_timeout_ms` is a timeout. Default: `false`."
     type: boolean
     default: false
   xpath:

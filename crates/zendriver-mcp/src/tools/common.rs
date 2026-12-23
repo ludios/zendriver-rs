@@ -14,7 +14,6 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::errors::{McpServerError, map_error};
-use crate::snapshot::html_trim;
 use crate::state::SessionState;
 
 /// Maximum blob size (bytes) returned inline as base64 before the caller is
@@ -79,21 +78,6 @@ pub async fn lookup_frame(
                 zendriver::ZendriverError::FrameNotFound(frame_id.to_string()),
             ))
         })
-}
-
-/// Collect a trimmed snapshot of the current rendered HTML.
-///
-/// Uses `document.documentElement.outerHTML` (rather than CDP's
-/// `Page.captureSnapshot`) so the result reflects post-script DOM mutations,
-/// then drops `<script>` / `<style>` and collapses whitespace. Shared by the
-/// tools (`scroll`, `mouse`) whose `return_snapshot` flag wants the same
-/// shape `navigation` / `actions` produce.
-pub async fn page_snapshot(tab: &zendriver::Tab) -> Result<String, ErrorData> {
-    let html: String = tab
-        .evaluate_main("document.documentElement.outerHTML")
-        .await
-        .map_err(|e| map_error(McpServerError::from(e)))?;
-    Ok(html_trim::trim(&html))
 }
 
 /// MCP-layer keyboard-modifier flag, mapped onto [`zendriver::KeyModifiers`].
