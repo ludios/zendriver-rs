@@ -12,10 +12,10 @@
 //! - **How it goes.** One task per browser follows
 //!   `Browser.downloadProgress` on the browser's own connection, which goes
 //!   on after the tab closes, and keeps what it learns per download guid.
-//!   The tab's event and the browser's may come on different sockets (they
-//!   do for a tab with its own socket), so either can come first: whichever
-//!   does makes the record, and the records of the last 256 finished
-//!   downloads are kept, for a claim that comes late.
+//!   The tab's event and the browser's come on two sessions, whose events
+//!   are read by two tasks, so either can be read first: whichever is makes
+//!   the record, and the records of the last 256 finished downloads are
+//!   kept, for a claim that comes late.
 //! - **Where the file goes.** The first `expect_download` in a browser
 //!   context where zendriver set no download behavior yet sends the
 //!   context's downloads into zendriver's staging directory (one per
@@ -809,7 +809,7 @@ mod tests {
     }
 
     /// The browser's progress and the tab's event come on different
-    /// sockets, so a download can complete before its tab's event claims
+    /// sessions, so a download can complete before its tab's event claims
     /// it; the claim still finds how it ended.
     #[tokio::test]
     async fn a_download_that_completed_before_its_claim_is_found() {
@@ -832,9 +832,8 @@ mod tests {
         conn.shutdown();
     }
 
-    /// A download goes on after its tab's session detaches (as closing a
-    /// tab on the browser's socket makes it do): it is followed through the
-    /// browser's events.
+    /// A download goes on after its tab's session detaches (as closing the
+    /// tab makes it do): it is followed through the browser's events.
     #[tokio::test]
     async fn a_download_is_followed_after_its_tab_closes() {
         let (mut mock, conn) = MockConnection::pair();
@@ -975,33 +974,22 @@ mod tests {
     }
 
     /// A download that the tab reports after the follower may have lost
-    /// events (here, the browser's connection was replaced), and that no
-    /// event mentioned before, may have had all its events then: it is
-    /// `Unknown`, instead of waiting forever. The tab has its own socket,
-    /// whose events go on.
+    /// events (here, its queue overflowed), and that no event mentioned
+    /// before, may have had all its events then: it is `Unknown`, instead of
+    /// waiting forever.
     #[tokio::test]
     async fn a_download_claimed_after_lost_events_is_unknown() {
-        let (mut browser_mock, browser_conn) = MockConnection::pair();
-        let (tab_mock, tab_conn) = MockConnection::pair();
-        let inner = crate::browser::test_only_inner_from_conn(browser_conn.clone());
-        let tab = Tab::new_for_test_in(
-            SessionHandle::new_root(tab_conn.clone()),
-            Arc::downgrade(&inner),
-            "T2",
-            None,
-        );
-        let (expectation, _) = expect_download(&mut browser_mock, &tab, true).await;
+        let (mut mock, conn) = MockConnection::pair_with_session_queue_capacity(1);
+        let inner = crate::browser::test_only_inner_from_conn(conn.clone());
+        let (expectation, _) =
+            expect_download(&mut mock, inner.main_tab.get().unwrap(), true).await;
 
-        browser_mock.reconnect(&browser_conn);
-        // Let the follower see the reconnect before the claim.
+        for _ in 0..8 {
+            progress(&mock, "G2", "inProgress", json!({})).await;
+        }
+        // Let the follower see the overflow before the claim.
         tokio::time::sleep(Duration::from_millis(100)).await;
-        let params = json!({
-            "frameId": "F0",
-            "guid": "G1",
-            "url": "https://example.com/report.pdf",
-            "suggestedFilename": "report.pdf",
-        });
-        tab_mock.emit_event("Page.downloadWillBegin", params).await;
+        begin(&mock, "G1").await;
         let dl = tokio::time::timeout(PROMPTLY, expectation)
             .await
             .unwrap()
@@ -1011,8 +999,7 @@ mod tests {
             matches!(ended, Err(ZendriverError::EventStreamIncomplete)),
             "{ended:?}"
         );
-        tab_conn.shutdown();
-        browser_conn.shutdown();
+        conn.shutdown();
     }
 
     /// A progress event that can't be read may be the download's end: the

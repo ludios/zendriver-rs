@@ -9,11 +9,11 @@ use zendriver::Browser;
 use zendriver::interception::Position;
 use zendriver_testkit::{FixtureServer, SITE_A, assert_eventually, eval, launch_for_test, load};
 
-/// The tabs from before a reconnect lose their own sockets: a call on one
+/// The tabs from before a reconnect lose their sessions: a call on one
 /// fails, and a rule set on one no longer answers the target's requests,
 /// which the rebuilt tab now sees.
 #[tokio::test]
-async fn reconnect_closes_the_sockets_of_the_tabs_from_before() {
+async fn reconnect_ends_the_sessions_of_the_tabs_from_before() {
     let server = FixtureServer::start().await;
     let browser = launch_for_test(Browser::builder()).await;
     let old = browser.main_tab();

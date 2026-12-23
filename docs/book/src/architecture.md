@@ -25,7 +25,7 @@ performance ("is interception serializing my requests?").
                                             │
                                             ▼
                             ┌─────────────────────────────────┐
-                            │   CDP Actor (one per socket)    │
+                            │   CDP Actor (one per browser)   │
                             │   – cmd/response routing        │
                             │   – event fan-out + observers   │
                             └────────────────┬────────────────┘
@@ -78,11 +78,11 @@ explicit locking, while keeping the public surface cloneable (`Tab`,
 `Element` are `Clone + Send + Sync`). All concurrency happens in
 user-space Futures handed back from `connection.call(...)`.
 
-There is one browser socket, which carries browser-level commands and
-the observer chain. Each page tab also dials its own socket at
-`/devtools/page/<targetId>` with its own actor. If that dial fails or
-takes longer than 2s, the tab uses a session on the browser socket
-instead.
+A browser has one socket. Every target (a page, an out-of-process
+iframe, a dedicated worker) is a session on it, named by the `sessionId`
+in each frame, and frames without one belong to the browser itself.
+Chrome runs the commands of one socket in the order it gets them, so what
+the observers send on a tab's session comes before what the tab sends.
 
 ## Observer pattern
 

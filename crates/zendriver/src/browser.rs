@@ -2693,7 +2693,7 @@ pub(crate) fn test_only_inner_from_conn(conn: Connection) -> Arc<BrowserInner> {
 }
 
 /// [`test_only_inner_from_conn`], with its fields then changed by
-/// `customize` (for example, a DevTools `host:port` for per-tab dials).
+/// `customize` (for example, a DevTools `host:port`).
 #[cfg(test)]
 pub(crate) fn test_only_inner_with(
     conn: Connection,
@@ -2732,51 +2732,6 @@ pub(crate) fn test_only_inner_with(
         customize(&mut inner);
         inner
     })
-}
-
-/// Build the [`SessionHandle`] a [`Tab`] will drive.
-///
-/// When the browser's DevTools `host:port` is known (any real launch), dial a
-/// dedicated per-target WebSocket (`/devtools/page/<targetId>`) and return a
-/// [root](SessionHandle::new_root) session on it, so each tab's traffic rides
-/// its own socket + reader task instead of the single flattened browser socket
-/// shared by every tab. This matches the one-connection-per-tab model of the
-/// upstream Python zendriver / nodriver. Falls back to the flat `session` for
-/// test-constructed browsers (no `host:port`) or if the dial fails. Stealth is
-/// unaffected: it is installed by the observer chain on the flat attach session
-/// before the debugger resumes, and its overrides carry over to the target.
-async fn per_tab_session(
-    debug_host_port: Option<&str>,
-    browser_ws_url: Option<&str>,
-    flat: SessionHandle,
-    target_id: &str,
-) -> SessionHandle {
-    let Some(host_port) = debug_host_port else {
-        return flat;
-    };
-    let scheme = if browser_ws_url.is_some_and(|u| u.starts_with("wss://")) {
-        "wss"
-    } else {
-        "ws"
-    };
-    let ws_url = format!("{scheme}://{host_port}/devtools/page/{target_id}");
-    // Must stay under the 5s observer timeout, or a stalled dial detaches the target.
-    const DIAL_BUDGET: std::time::Duration = std::time::Duration::from_secs(2);
-    match tokio::time::timeout(DIAL_BUDGET, zendriver_transport::connect(&ws_url)).await {
-        Ok(Ok(conn)) => SessionHandle::new_root(conn),
-        Ok(Err(err)) => {
-            warn!(%err, target_id, "per-tab socket dial failed; using the shared session");
-            flat
-        }
-        Err(_) => {
-            warn!(
-                target_id,
-                budget = ?DIAL_BUDGET,
-                "per-tab socket dial timed out; using the shared session"
-            );
-            flat
-        }
-    }
 }
 
 /// Params for the browser-scoped `Target.setAutoAttach`. Shared by the launch
@@ -2946,8 +2901,8 @@ impl TargetObserver for TabRegistrar {
 
                 // A target that already has a tab keeps it, should Chrome
                 // attach it again under another sessionId: a second `Tab`
-                // would be a second owner of the target's `Fetch`, trackers
-                // and socket. Only the registry's key moves to the new
+                // would be a second owner of the target's `Fetch` and
+                // trackers. Only the registry's key moves to the new
                 // sessionId.
                 {
                     let target_id = &session.target_info.target_id;
@@ -2964,21 +2919,10 @@ impl TargetObserver for TabRegistrar {
                     }
                 }
 
-                let new_session = session.session_handle();
                 let input = InputController::new(self.input_profile.clone());
                 let weak_inner = Arc::downgrade(&browser);
-                // Give this tab its own CDP socket for its traffic (falls back to
-                // the flat attach session — see `per_tab_session`). Stealth
-                // stays on the flat session.
-                let tab_session = per_tab_session(
-                    browser.debug_host_port.as_deref(),
-                    browser.ws_url.as_deref(),
-                    new_session,
-                    &session.target_info.target_id,
-                )
-                .await;
                 let tab = Tab::new(
-                    tab_session,
+                    session.session_handle(),
                     weak_inner,
                     input,
                     session.target_info.target_id.clone(),
@@ -3007,8 +2951,9 @@ impl TargetObserver for TabRegistrar {
 
                 // Before the target runs (the observer chain resumes it
                 // after this), so the page's first request is intercepted.
-                // Bounded, like the dial above, to stay well under the
-                // observer timeout, whose expiry detaches the target.
+                // Bounded, like the wait for `Network.enable`, to stay well
+                // under the observer timeout, whose expiry detaches the
+                // target.
                 #[cfg(feature = "interception")]
                 {
                     const INTERCEPT_BUDGET: std::time::Duration = std::time::Duration::from_secs(2);
@@ -5408,9 +5353,8 @@ impl Browser {
     /// Re-attaching to Chrome's targets yields **new `sessionId`s**. Every
     /// [`Tab`], `Frame`, and `Element` handle obtained before the reconnect
     /// caches a now-stale session id and **must not be reused** — calls on
-    /// them will fail. (A tab with its own socket has that socket closed,
-    /// along with its interception rules.) After `reconnect` returns,
-    /// **re-acquire** handles:
+    /// them will fail, and their interception rules are gone. After
+    /// `reconnect` returns, **re-acquire** handles:
     ///
     /// - live page handles via [`Browser::tabs`] (the registry is rebuilt from
     ///   the re-attached targets);
@@ -5477,18 +5421,8 @@ impl Browser {
 
         // Drop the stale tab registry — every entry's session id is invalid
         // now. The re-armed auto-attach below re-populates it from the
-        // re-attached targets via the `TabRegistrar` observer. A stale tab
-        // that has its own socket still reaches its target, so its trackers
-        // and interception would keep running beside the rebuilt tab's:
-        // close that socket.
-        let mut tabs = self.inner.tabs.write().await;
-        for tab in tabs.values().chain(self.inner.main_tab.get()) {
-            if tab.session().is_root() {
-                tab.session().connection().shutdown();
-            }
-        }
-        tabs.clear();
-        drop(tabs);
+        // re-attached targets via the `TabRegistrar` observer.
+        self.inner.tabs.write().await.clear();
 
         // Re-arm browser-scoped auto-attach. Chrome re-fires
         // `Target.attachedToTarget` for every existing target, which runs the
@@ -5596,19 +5530,11 @@ impl Browser {
     /// bounds every phase; borrows `&self` because the outer wrapper owns the
     /// `Browser` for the duration of the call.
     async fn close_owning(&self, browser_close_budget: Duration) -> Result<(), ZendriverError> {
-        // As it quits, Chrome resets its DevTools sockets: the browser's, and
-        // each tab's own (a tab on a flat session has none, and uses the
-        // browser's). Declare that beforehand, so that their actors log the
-        // reset at debug, not as an error. Only the log level changes: a
-        // tab's own socket works until Chrome resets it, and the reset ends
-        // any wait in flight on that tab. The browser's socket is shut down
-        // below once the quit is answered, so it may never see the reset.
+        // As it quits, Chrome resets the DevTools socket. Declare that
+        // beforehand, so that the reset is logged at debug, not as an error.
+        // The socket is shut down below once the quit is answered, so it may
+        // never see the reset.
         self.inner.conn.expect_disconnect();
-        let tabs = self.inner.tabs.read().await;
-        for tab in tabs.values().chain(self.inner.main_tab.get()) {
-            tab.session().connection().expect_disconnect();
-        }
-        drop(tabs);
 
         // Ask Chrome to quit over the protocol. This must precede
         // `conn.shutdown()` — that tears down the very transport the command
@@ -8889,7 +8815,7 @@ mod tests {
     /// [`Browser::cookies`] returns a [`crate::CookieJar`] bound to the
     /// browser's root [`zendriver_transport::Connection`]. A `.set(...)` call
     /// must dispatch `Storage.setCookies` on that connection — confirming the
-    /// jar shares the browser's CDP channel (not a per-tab session channel).
+    /// jar shares the browser's CDP channel (not a tab's session).
     #[tokio::test]
     async fn browser_cookies_returns_jar_bound_to_browser_connection() {
         use crate::cookies::Cookie;
@@ -10253,124 +10179,6 @@ mod tests {
         assert_eq!(closes, 0, "no close beyond the single extra page");
 
         inner.conn.shutdown();
-    }
-
-    /// A stalled per-tab dial must fall back to the flat session, not lose the tab.
-    #[tokio::test(start_paused = true)]
-    async fn tab_registrar_falls_back_when_the_per_tab_dial_stalls() {
-        use zendriver_transport::testing::MockConnection;
-
-        // Bound but never accepted: TCP connects, the upgrade never gets a reply.
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let host_port = listener.local_addr().unwrap().to_string();
-
-        let registrar = Arc::new(TabRegistrar::new(zendriver_stealth::InputProfile::native()));
-        let (mut mock, conn) =
-            MockConnection::pair_with_observers(vec![registrar.clone() as Arc<dyn TargetObserver>]);
-        let inner = test_only_inner_with(conn.clone(), |inner| {
-            inner.debug_host_port = Some(host_port);
-        });
-        registrar.set_browser(Arc::downgrade(&inner));
-
-        mock.emit_event(
-            "Target.attachedToTarget",
-            json!({
-                "sessionId": "S2",
-                "targetInfo": {
-                    "targetId": "T2",
-                    "type": "page",
-                    "url": "about:blank",
-                    "attached": true,
-                },
-                "waitingForDebugger": true,
-            }),
-        )
-        .await;
-
-        // Release means the registrar returned, detach means it timed out.
-        let outcome = loop {
-            let (method, id) = mock
-                .recv_cmd_timeout(std::time::Duration::from_secs(60))
-                .await
-                .expect("registrar never finished the attach");
-            if method == "Network.enable" {
-                mock.reply(id, json!({})).await;
-            }
-            if method == "Runtime.runIfWaitingForDebugger" || method == "Target.detachFromTarget" {
-                break (method, id);
-            }
-        };
-        assert_eq!(outcome.0, "Runtime.runIfWaitingForDebugger");
-        mock.reply(outcome.1, json!({})).await;
-
-        let tabs = inner.tabs.read().await;
-        let tab = tabs
-            .get("S2")
-            .expect("tab registered despite the stalled dial");
-        assert_eq!(tab.session().session_id(), Some("S2"));
-
-        drop(tabs);
-        drop(listener);
-        conn.shutdown();
-    }
-
-    /// The registrar skips the initial attach, so `finish_connect` must dial
-    /// the main tab's socket itself.
-    #[tokio::test]
-    #[allow(
-        clippy::result_large_err,
-        reason = "tungstenite's handshake callback signature"
-    )]
-    async fn finish_connect_gives_the_main_tab_its_own_socket() {
-        use tokio_tungstenite::tungstenite::handshake::server::{Request, Response};
-        // Fake DevTools server: accepts one WebSocket and reports its path.
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let host_port = listener.local_addr().unwrap().to_string();
-        let (path_tx, path_rx) = tokio::sync::oneshot::channel();
-        let server = tokio::spawn(async move {
-            let (stream, _) = listener.accept().await.unwrap();
-            let mut ws = tokio_tungstenite::accept_hdr_async(
-                stream,
-                move |req: &Request, resp: Response| {
-                    let _ = path_tx.send(req.uri().path().to_string());
-                    Ok(resp)
-                },
-            )
-            .await
-            .unwrap();
-            // Answer every command on this socket: the main tab's
-            // `Network.enable` goes over it, and `finish_connect` awaits it.
-            use futures::{SinkExt, StreamExt};
-            use tokio_tungstenite::tungstenite::Message;
-            while let Some(Ok(Message::Text(text))) = ws.next().await {
-                let command: serde_json::Value = serde_json::from_str(&text).unwrap();
-                let reply = json!({ "id": command["id"], "result": {} }).to_string();
-                ws.send(Message::text(reply)).await.unwrap();
-            }
-        });
-
-        let (mut mock, mut args) = finish_connect_args(Vec::new());
-        args.debug_host_port = Some(host_port);
-        args.owns_process = true;
-        let fut = tokio::spawn(finish_connect(args));
-
-        answer_targets(&mut mock, one_page()).await;
-        answer_auto_attach(&mut mock, &[("T1", "S1")]).await;
-
-        let inner = fut.await.unwrap().unwrap();
-        let path = tokio::time::timeout(std::time::Duration::from_secs(5), path_rx)
-            .await
-            .expect("finish_connect never dialed a socket for the main tab")
-            .unwrap();
-        assert_eq!(path, "/devtools/page/T1");
-        let main_tab = inner.main_tab.get().unwrap();
-        assert!(main_tab.session().is_root());
-        // Keyed by the flat session id, which is what detach events carry.
-        assert!(inner.tabs.read().await.contains_key("S1"));
-
-        main_tab.session().connection().shutdown();
-        inner.conn.shutdown();
-        drop(server);
     }
 
     /// T3: a lone page target is the normal case — nothing to sweep, and the

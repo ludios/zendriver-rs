@@ -1,10 +1,10 @@
 //! `SessionHandle`: a [`Connection`] bound to a particular CDP session.
 //!
-//! - A *flat* handle ([`SessionHandle::new`]) rides a shared, flattened browser
-//!   socket and tags every frame with its `sessionId`.
-//! - A *root* handle ([`SessionHandle::new_root`]) owns a connection dialed
-//!   straight at one target (e.g. `/devtools/page/<targetId>`), so it is that
-//!   target's session and carries no `sessionId` — the one-socket-per-tab model.
+//! - A *flat* handle ([`SessionHandle::new`]) is one of the sessions that
+//!   share the browser's socket, and tags every frame with its `sessionId`.
+//! - The *root* handle ([`SessionHandle::new_root`]) is the session of the
+//!   target that the connection was dialed at (the browser), and its frames
+//!   carry no `sessionId`.
 
 use std::sync::Arc;
 
@@ -35,7 +35,7 @@ pub struct SessionHandle {
 #[derive(Debug)]
 struct Inner {
     conn: Connection,
-    /// `Some(id)` for a flat session; `None` for a root (per-target) session.
+    /// `Some(id)` for a flat session; `None` for the root session.
     session_id: Option<String>,
     /// The [`Connection::connection_generation`] whose socket attached the
     /// session. A flat session doesn't survive a [`Connection::reconnect`],
@@ -68,9 +68,9 @@ impl SessionHandle {
         }
     }
 
-    /// Construct a root handle around a connection dialed directly at one target
-    /// (e.g. `/devtools/page/<targetId>`): commands carry no `sessionId` and
-    /// event filtering matches frames that likewise carry none.
+    /// Construct a handle to the session of the target that `conn` was dialed
+    /// at (e.g. the browser): commands carry no `sessionId` and event
+    /// filtering matches frames that likewise carry none.
     pub fn new_root(conn: Connection) -> Self {
         let generation = conn.connection_generation();
         Self {
@@ -82,15 +82,10 @@ impl SessionHandle {
         }
     }
 
-    /// The CDP `sessionId` this handle is scoped to, or `None` for a root
-    /// (per-target) session whose frames carry no `sessionId` on the wire.
+    /// The CDP `sessionId` this handle is scoped to, or `None` for the root
+    /// session, whose frames carry no `sessionId` on the wire.
     pub fn session_id(&self) -> Option<&str> {
         self.inner.session_id.as_deref()
-    }
-
-    /// Whether this is a root (per-target connection) handle.
-    pub fn is_root(&self) -> bool {
-        self.inner.session_id.is_none()
     }
 
     /// Borrow the underlying [`Connection`].
@@ -336,7 +331,6 @@ mod tests {
         let (ws, _test_tx, mut test_rx) = duplex_pair();
         let conn = spawn_actor(ws);
         let sess = SessionHandle::new_root(conn.clone());
-        assert!(sess.is_root());
         assert_eq!(sess.session_id(), None);
 
         let call = tokio::spawn({

@@ -41,9 +41,9 @@ use crate::error::{Result, ZendriverError};
 ///
 /// - The subscription's end, whatever its reason
 ///   ([`SessionEnd`](zendriver_transport::SessionEnd)): the session
-///   detached (as when [`crate::Tab::close`] closes a tab without its own
-///   socket), its socket died or was shut or replaced, or the waiting
-///   expectation fell so far behind its events that their queue overflowed.
+///   detached (as when [`crate::Tab::close`] closes the tab), the socket
+///   died or was shut or replaced, or the waiting expectation fell so far
+///   behind its events that their queue overflowed.
 ///   Either way the caller can no longer prove the awaited condition didn't
 ///   occur just before the end, so a "no show" (`Timeout`) would be a
 ///   possibly-wrong claim.
@@ -91,24 +91,6 @@ mod tests {
         assert!(
             matches!(got, Ok(Some(Ok(_)))),
             "flat session dropped its own event: {got:?}"
-        );
-    }
-
-    // A root (per-tab socket) session carries no `sessionId`, and neither do
-    // the events on its own socket. `session_id()` must therefore be `None`
-    // here so the filter matches sessionless frames — a `""` sentinel would
-    // make `None != Some("")` and drop every event the tab ever sees.
-    #[tokio::test]
-    async fn root_session_watch_receives_sessionless_events() {
-        let (mock, conn) = MockConnection::pair();
-        let sess = SessionHandle::new_root(conn);
-        let mut stream = watch::<Value>(&sess, "Page.javascriptDialogOpening");
-        mock.emit_event("Page.javascriptDialogOpening", json!({ "message": "hi" }))
-            .await;
-        let got = timeout(Duration::from_millis(500), stream.next()).await;
-        assert!(
-            matches!(got, Ok(Some(Ok(_)))),
-            "root session dropped its own event: {got:?}"
         );
     }
 }

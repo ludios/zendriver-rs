@@ -83,8 +83,15 @@ async fn probe_agrees_under_spoofed() {
 }
 
 /// The book's example, and what MCP's `spoof_windows` launches.
+///
+/// The page's `navigator.platform` is the persona's, also after the
+/// cross-process navigation to the probe. Chrome keeps that override in the
+/// page's settings, which each DevTools session on the page rewrites with its
+/// own after such a navigation, so a second session without the override would
+/// bring the host's back.
 #[tokio::test]
 async fn probe_agrees_under_spoofed_win32() {
     let profile = StealthProfile::spoofed().platform(Platform::Win32);
-    check("spoofed win32", spoofed(profile)).await;
+    let probe = check("spoofed win32", spoofed(profile)).await;
+    assert_eq!(probe["main"]["platform"], "Win32");
 }

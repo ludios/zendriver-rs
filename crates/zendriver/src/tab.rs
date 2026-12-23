@@ -26,7 +26,7 @@ use std::time::Duration;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use tracing::{trace, warn};
-use zendriver_transport::{Connection, DialogInfo, SessionHandle};
+use zendriver_transport::{DialogInfo, SessionHandle};
 
 use crate::dialog::unless_dialog;
 use crate::error::{Result, ZendriverError};
@@ -395,12 +395,6 @@ impl Drop for TabInner {
         // posture as `network_cancel` above — the task selects on this
         // token alongside its `Page.frame*` subscription.
         self.frame_lifecycle_cancel.cancel();
-        // A per-tab (root) socket belongs to this tab alone; shut it down so its
-        // reader exits cleanly instead of logging the reset when the target goes
-        // away. Flat sessions share the browser socket — leave them untouched.
-        if self.session.is_root() {
-            self.session.connection().shutdown();
-        }
     }
 }
 
@@ -458,16 +452,15 @@ impl Default for IdleOptions {
 
 /// How long [`Tab::enable_network`] waits for Chrome's acknowledgement.
 /// Bounded so that the registrar's wait for it stays well under the observer
-/// timeout (whose expiry detaches the target), next to the per-tab socket
-/// dial and the interception start, which are bounded alike: `connect` and
-/// `reconnect` attach to existing pages, and a page busy running script
-/// answers only once its script yields.
+/// timeout (whose expiry detaches the target), next to the interception
+/// start, which is bounded alike: `connect` and `reconnect` attach to existing
+/// pages, and a page busy running script answers only once its script yields.
 pub(crate) const NETWORK_ENABLE_BUDGET: Duration = Duration::from_secs(2);
 
 impl Tab {
     /// Wrap a page target and start its background trackers.
     ///
-    /// - `session`: the CDP session (or per-tab socket) the tab talks on.
+    /// - `session`: the CDP session the tab talks on.
     /// - `browser`: the owning Browser, held weakly to break the cycle.
     /// - `input`: the tab's cursor and keyboard state.
     /// - `target_id`: the page target's CDP `targetId`.
@@ -520,9 +513,6 @@ impl Tab {
         // network tracker's subscription above.
         let frame_events = crate::frame::lifecycle::subscribe(&session);
 
-        // Here, because this is the page's only session that callers can
-        // claim a dialog in. The page may also have the session that Chrome
-        // attached it with, beside the tab's own socket.
         session.accept_beforeunload();
 
         let inner = Arc::new_cyclic(|weak: &std::sync::Weak<TabInner>| {
@@ -696,19 +686,6 @@ impl Tab {
     /// ```
     pub fn session(&self) -> &SessionHandle {
         &self.inner.session
-    }
-
-    /// Connection for browser-scope `Target.*` commands. A per-tab (root)
-    /// session's connection is a `/devtools/page/<targetId>` socket, which does
-    /// not expose the browser-level `Target` domain, so route through the owning
-    /// browser's connection (same socket as before for a flat session). Falls
-    /// back to the session's own connection when the browser ref is gone (tests).
-    fn browser_conn(&self) -> Connection {
-        self.inner
-            .browser
-            .upgrade()
-            .map(|b| b.conn.clone())
-            .unwrap_or_else(|| self.inner.session.connection().clone())
     }
 
     /// The browser this tab belongs to; the clean-shutdown
@@ -940,11 +917,6 @@ impl Tab {
     /// that context's cookies, which are separate from the default
     /// context's; otherwise the same store as [`crate::Browser::cookies`].
     ///
-    /// Chrome takes a context id only on the browser target, so after the
-    /// [`crate::Browser`] is gone, the jar of a tab in an isolated context
-    /// that has its own page connection fails every call rather than reach
-    /// another context's cookies.
-    ///
     /// # Examples
     ///
     /// ```no_run
@@ -959,13 +931,7 @@ impl Tab {
     /// ```
     #[must_use]
     pub fn cookies(&self) -> crate::CookieJar {
-        // Without the Browser, the tab's own connection. A per-tab socket
-        // reaches the page, where Chrome reads the default context and
-        // rejects a context id; a flat session's reaches the browser target.
-        let conn = match self.inner.browser.upgrade() {
-            Some(browser) => browser.conn.clone(),
-            None => self.inner.session.connection().clone(),
-        };
+        let conn = self.session().connection().clone();
         match &self.inner.browser_context_id {
             Some(id) => crate::CookieJar::for_context(conn, id),
             None => crate::CookieJar::new(conn),
@@ -1659,13 +1625,8 @@ impl Tab {
     /// ```
     pub async fn close(self) -> Result<()> {
         let target_id = self.target_id().to_string();
-        // A per-tab (root) socket is ours alone: shut it down before Chrome
-        // destroys the target so its reader exits cleanly instead of logging the
-        // reset. A flat session shares the browser socket — leave it alone.
-        if self.inner.session.is_root() {
-            self.inner.session.connection().shutdown();
-        }
-        self.browser_conn()
+        self.session()
+            .connection()
             .call_raw("Target.closeTarget", json!({ "targetId": target_id }), None)
             .await?;
         Ok(())
@@ -1695,7 +1656,8 @@ impl Tab {
     /// ```
     pub async fn activate(&self) -> Result<()> {
         let target_id = self.target_id().to_string();
-        self.browser_conn()
+        self.session()
+            .connection()
             .call_raw(
                 "Target.activateTarget",
                 json!({ "targetId": target_id }),
@@ -3535,6 +3497,7 @@ impl zendriver_stealth::JsProbe for Tab {
 mod tests {
     use super::*;
     use crate::test_support::{expect, expect_tab_query};
+    use zendriver_transport::Connection;
     use zendriver_transport::testing::MockConnection;
 
     #[tokio::test]
@@ -4776,7 +4739,7 @@ mod tests {
     }
 
     /// And so does Chrome's detaching of the tab's session (as `Tab::close`
-    /// makes it do to a tab on the browser's socket).
+    /// makes it do).
     #[tokio::test]
     async fn wait_for_idle_opts_strict_aborts_on_detach() {
         let (tab, mock, _conn) = tab_with_a_request_in_flight(MockConnection::pair()).await;
@@ -5432,17 +5395,15 @@ mod tests {
         conn.shutdown();
     }
 
-    /// A tab with its own socket sends the setting on the browser's
-    /// connection, not its own (where it would set the page session's
-    /// override, which Chrome drops when the tab closes), naming the tab's
+    /// The setting goes to the browser target, not to the tab's session
+    /// (whose settings Chrome drops when the tab closes), and names the tab's
     /// browser context.
     #[tokio::test]
     async fn tab_set_download_path_goes_to_the_browser_naming_the_context() {
-        let (mut browser_mock, browser_conn) = MockConnection::pair();
-        let (_tab_mock, tab_conn) = MockConnection::pair();
-        let inner = crate::browser::test_only_inner_from_conn(browser_conn.clone());
+        let (mut mock, conn) = MockConnection::pair();
+        let inner = crate::browser::test_only_inner_from_conn(conn.clone());
         let tab = Tab::new_for_test_in(
-            SessionHandle::new_root(tab_conn.clone()),
+            SessionHandle::new(conn.clone(), "S2"),
             Arc::downgrade(&inner),
             "T2",
             Some("CTX"),
@@ -5450,15 +5411,15 @@ mod tests {
 
         let fut = tokio::spawn(async move { tab.set_download_path("/tmp/x").await });
 
-        let id = browser_mock.expect_cmd("Browser.setDownloadBehavior").await;
-        let params = &browser_mock.last_sent()["params"];
-        assert_eq!(params["browserContextId"], "CTX");
-        assert_eq!(params["eventsEnabled"], true);
-        browser_mock.reply(id, json!({})).await;
+        let id = mock.expect_cmd("Browser.setDownloadBehavior").await;
+        let sent = mock.last_sent();
+        assert!(sent.get("sessionId").is_none(), "{sent}");
+        assert_eq!(sent["params"]["browserContextId"], "CTX");
+        assert_eq!(sent["params"]["eventsEnabled"], true);
+        mock.reply(id, json!({})).await;
 
         fut.await.unwrap().unwrap();
-        tab_conn.shutdown();
-        browser_conn.shutdown();
+        conn.shutdown();
     }
 
     // --- E1: js_dumps --------------------------------------------------

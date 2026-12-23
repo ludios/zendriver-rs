@@ -790,8 +790,7 @@ mod tests {
         assert!(matches!(res, Err(ZendriverError::Navigation(_))), "{res:?}");
     }
 
-    /// And at once when the connection is shut down (as `Tab::close` does
-    /// to a tab that has its own socket).
+    /// And at once when the connection is shut down.
     #[tokio::test]
     async fn the_wait_ends_when_the_connection_is_shut_down() {
         let (_mock, conn) = MockConnection::pair();
@@ -802,7 +801,7 @@ mod tests {
     }
 
     /// And at once when Chrome detaches the session (as `Tab::close` makes
-    /// it do to a tab on the browser's socket).
+    /// it do).
     #[tokio::test]
     async fn the_wait_ends_when_chrome_detaches_the_session() {
         let (mock, conn) = MockConnection::pair();

@@ -366,10 +366,9 @@ pub(crate) async fn run_actor<S>(
                         break;
                     }
                     Some(Err(e)) => {
-                        // After a requested shutdown this is the expected teardown:
-                        // closing a target resets its socket, and with one socket
-                        // per tab that reset races the shutdown signal. And a
-                        // death declared with `expect_disconnect` is expected.
+                        // Expected after a requested shutdown, which the
+                        // socket's death can race, and after
+                        // `expect_disconnect`.
                         if socket_death_expected(&shutdown, &weak_inner, accounted.generation) {
                             debug!("ws read failed, as expected: {e}");
                         } else {

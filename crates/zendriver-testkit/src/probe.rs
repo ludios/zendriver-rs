@@ -465,9 +465,8 @@ pub fn describe_disagreements(disagreements: &Claims) -> String {
 const WORKER_UNPATCHED: &str = "P1 Stealth: worker GPU name, deviceMemory and hardwareConcurrency \
                                 differ from the page under spoofed (R6)";
 
-/// The TODO item for the identity coming from different sources: the UA,
-/// the UA client hints and the headers say Windows, `navigator.platform` says
-/// Linux.
+/// The TODO item for the identity coming from different sources: the page
+/// says Windows everywhere, a worker's `navigator.platform` says Linux.
 const TWO_IDENTITIES: &str =
     "P1 Stealth: JS-visible and HTTP identity come from different sources (ST #1, R6)";
 
@@ -494,6 +493,7 @@ pub const KNOWN_DISAGREEMENTS: &[(&str, &[&str], &str)] = &[
     ),
     ("webgl", &["spoofed", "spoofed win32"], WORKER_UNPATCHED),
     ("os", &["spoofed win32"], TWO_IDENTITIES),
+    ("platform", &["spoofed win32"], TWO_IDENTITIES),
 ];
 
 /// Check that the fields in `found` (from [`disagreements`]) are exactly

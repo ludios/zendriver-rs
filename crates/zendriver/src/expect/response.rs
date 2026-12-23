@@ -453,8 +453,7 @@ mod tests {
         conn.shutdown();
     }
 
-    /// The same when the connection is shut down instead of dying (as
-    /// `Tab::close` does to a tab that has its own socket).
+    /// The same when the connection is shut down instead of dying.
     #[tokio::test]
     async fn expect_response_returns_event_stream_incomplete_on_shutdown() {
         let (_mock, conn) = MockConnection::pair();
@@ -474,7 +473,7 @@ mod tests {
     }
 
     /// The same when Chrome detaches the session (as `Tab::close` makes it
-    /// do to a tab on the browser's socket).
+    /// do).
     #[tokio::test]
     async fn expect_response_returns_event_stream_incomplete_on_detach() {
         let (mock, conn) = MockConnection::pair();

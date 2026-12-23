@@ -3,12 +3,12 @@
 //!
 //! Chrome keeps one download behavior per browser context, and the last
 //! `Browser.setDownloadBehavior` for a context wins, whichever session sent
-//! it. A setting sent on a tab's own socket belongs to that tab's session,
+//! it. A setting sent on a tab's session belongs to that session,
 //! so Chrome drops it when the tab closes; one sent without
 //! `browserContextId` goes to the default context, whatever context the
 //! sender's tab is in; and one sent without `eventsEnabled: true` turns off
 //! the sending session's download events. So zendriver sends every setting
-//! through [`DownloadBehaviors`]: on the browser's own connection, naming
+//! through [`DownloadBehaviors`]: on the browser's own session, naming
 //! the context, with `eventsEnabled: true`; and it remembers what it set.
 
 use std::collections::HashMap;
@@ -79,7 +79,7 @@ pub(crate) struct DownloadBehaviors {
 impl DownloadBehaviors {
     /// Make the downloads of browser context `context` (`None` for the
     /// default context) go as `mode` says, by sending
-    /// `Browser.setDownloadBehavior` on `conn`, the browser's own
+    /// `Browser.setDownloadBehavior` on `conn`, the browser's
     /// connection.
     pub(crate) async fn set(
         &self,

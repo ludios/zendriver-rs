@@ -39,7 +39,6 @@ async fn main() -> zendriver::Result<()> {
     for _ in 1..tab_count {
         tabs.push(browser.new_tab().await?);
     }
-    let root_sockets = tabs.iter().filter(|t| t.session().is_root()).count();
 
     let started = Instant::now();
     let handles: Vec<_> = tabs
@@ -77,7 +76,6 @@ async fn main() -> zendriver::Result<()> {
         json!({
             "mode": mode,
             "tabs": tab_count,
-            "root_sockets": root_sockets,
             "wall_ms": wall.as_millis(),
             "ops": total.latencies.len(),
             "p50_ms": pct(50),

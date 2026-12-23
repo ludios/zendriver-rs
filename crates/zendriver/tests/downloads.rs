@@ -37,19 +37,15 @@ async fn assert_file_holds(path: &Path, body: &[u8]) {
     .await;
 }
 
-/// A download path set from a tab that has its own socket stays after
-/// that tab closes. Chrome keeps a setting sent on a tab's socket only as
-/// long as that tab's session, so zendriver sends it on the browser's.
+/// A download path set from a tab stays after that tab closes. Chrome keeps
+/// a setting sent on a tab's session only as long as that session, so
+/// zendriver sends it on the browser's.
 #[tokio::test]
 async fn a_download_path_outlives_the_tab_that_set_it() {
     let server = FixtureServer::start().await;
     let browser = launch_for_test(Browser::builder()).await;
     let dir = tempfile::tempdir().unwrap();
     let setter = browser.new_tab().await.unwrap();
-    assert!(
-        setter.session().is_root(),
-        "the tab has no socket of its own"
-    );
     setter.set_download_path(dir.path()).await.unwrap();
     setter.close().await.unwrap();
 
@@ -61,14 +57,12 @@ async fn a_download_path_outlives_the_tab_that_set_it() {
 }
 
 /// A download goes on after its tab closes, and zendriver follows it to its
-/// end: the tab here has its own socket, which closing it shuts down, and
-/// the download is still arriving when it closes.
+/// end: the download here is still arriving when the tab closes.
 #[tokio::test]
 async fn a_download_is_saved_after_its_tab_closes() {
     let server = FixtureServer::start().await;
     let browser = launch_for_test(Browser::builder()).await;
     let tab = browser.new_tab().await.unwrap();
-    assert!(tab.session().is_root(), "the tab has no socket of its own");
     load(&tab, &server.url(SITE_A, "/plain")).await;
     let expectation = tab.expect_download().await.unwrap();
     // About 2 s of download.

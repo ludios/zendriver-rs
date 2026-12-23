@@ -186,16 +186,11 @@ pub enum NetworkDeliveryBoundary {
         /// Generation whose WebSocket died.
         generation: u64,
     },
-    /// The tab's connection was shut down before the monitor saw its
-    /// WebSocket die, or Chrome detached the tab's session. For a tab that
-    /// has its own socket, that is [`crate::Tab::close`], the drop of the
-    /// tab's last handle, or [`crate::Browser::reconnect`] retiring the tab;
-    /// for a tab on the browser's socket, it is the tab's closing (by
-    /// [`crate::Tab::close`] or otherwise), [`crate::Browser::close`], or the
-    /// drop of the browser. Like `Disconnected`, it ends the monitor task,
-    /// and any exchange still in flight is dropped. To keep observing after
-    /// a reconnect, start a new monitor on a tab from
-    /// [`crate::Browser::tabs`].
+    /// The browser's connection was shut down before the monitor saw its
+    /// WebSocket die ([`crate::Browser::close`], or the drop of the
+    /// browser), or Chrome detached the tab's session, because the tab closed
+    /// (by [`crate::Tab::close`] or otherwise). Like `Disconnected`, it ends
+    /// the monitor task, and any exchange still in flight is dropped.
     Shutdown {
         /// Generation that was shut down.
         generation: u64,
@@ -2421,9 +2416,8 @@ mod tests {
         );
     }
 
-    /// A connection shut down while its socket is alive (as `Tab::close`
-    /// does to a tab that has its own socket) ends the monitor with a
-    /// `Shutdown` boundary.
+    /// A connection shut down while its socket is alive (as `Browser::close`
+    /// does) ends the monitor with a `Shutdown` boundary.
     #[tokio::test]
     async fn shutdown_emits_boundary_and_ends_monitor_task() {
         let (mut monitor, _mock, conn) = spawn_monitor(None).await;
@@ -2443,7 +2437,7 @@ mod tests {
     }
 
     /// So does Chrome's detaching of the session (as `Tab::close` makes it
-    /// do to a tab on the browser's socket), while the connection lives on.
+    /// do), while the connection lives on.
     #[tokio::test]
     async fn detach_emits_shutdown_boundary_and_ends_monitor_task() {
         let (mut monitor, mock, _conn) = spawn_monitor(None).await;

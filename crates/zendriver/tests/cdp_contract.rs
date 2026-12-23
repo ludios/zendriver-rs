@@ -29,31 +29,26 @@ use zendriver_testkit::{FixtureServer, SITE_A, TestBrowser, launch_for_test};
 /// Where the library sends a command.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Scope {
-    /// The browser target: no session, on the browser's own connection.
+    /// The browser target: no session.
     Browser,
-    /// A page target: a tab's session, or no session on a tab's own socket.
+    /// A page target: a tab's session.
     Page,
 }
 
 use Scope::{Browser as B, Page as P};
 
 /// Every CDP command the library sends, and where. A command sent at both
-/// scopes has two rows.
-///
-/// A call with no session on `session.connection()` goes to the page when
-/// the tab has its own socket (the usual case), and to the browser when it
-/// fell back to the shared one; such commands are listed at both.
+/// scopes has two rows. A call with no session on `session.connection()`
+/// goes to the browser.
 const COMMANDS: &[(&str, Scope)] = &[
     ("Accessibility.queryAXTree", P),
     ("Browser.close", B),
     ("Browser.getVersion", B),
     ("Browser.getWindowForTarget", B),
-    ("Browser.getWindowForTarget", P),
     ("Browser.grantPermissions", B),
     ("Browser.resetPermissions", B),
     ("Browser.setDownloadBehavior", B),
     ("Browser.setWindowBounds", B),
-    ("Browser.setWindowBounds", P),
     ("DOM.describeNode", P),
     ("DOM.getBoxModel", P),
     ("DOM.getDocument", P),
@@ -122,11 +117,8 @@ const COMMANDS: &[(&str, Scope)] = &[
     ("Runtime.releaseObjectGroup", P),
     ("Runtime.runIfWaitingForDebugger", P),
     ("Storage.clearCookies", B),
-    ("Storage.clearCookies", P),
     ("Storage.getCookies", B),
-    ("Storage.getCookies", P),
     ("Storage.setCookies", B),
-    ("Storage.setCookies", P),
     ("SystemInfo.getInfo", B),
     ("Target.activateTarget", B),
     ("Target.attachToTarget", B),

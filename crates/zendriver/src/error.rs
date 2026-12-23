@@ -47,8 +47,8 @@ pub enum ZendriverError {
     /// instead gives the clean-shutdown [`ZendriverError::Transport`].
     ///
     /// [`Browser::close`](crate::Browser::close) makes Chrome quit, so a call
-    /// on a tab that has its own socket gets this during and after `close()`,
-    /// and then no reconnect can help. Otherwise, recover with
+    /// on a tab may get this while `close()` runs, and then no reconnect can
+    /// help. Otherwise, recover with
     /// [`Browser::reconnect`](crate::Browser::reconnect) (which re-dials the
     /// live Chrome process) — but note that existing `Tab`/`Frame`/`Element`
     /// handles are invalidated by a reconnect and must be re-acquired via

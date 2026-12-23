@@ -30,10 +30,10 @@ async fn close_logs_no_warning_or_error() {
     logs.assert_none_at_least(Level::WARN);
 }
 
-/// When Chrome quits, the socket of a tab that has its own socket dies, and
-/// that ends what was waiting on the tab: an expectation fails with
-/// `EventStreamIncomplete` instead of waiting out its timeout, and a
-/// monitor's last event is the disconnect.
+/// `Browser::close` ends what was waiting on a tab: an expectation fails
+/// with `EventStreamIncomplete` instead of waiting out its timeout, and a
+/// monitor's last event says that the connection ended (Chrome's reset of the
+/// socket and our own shutdown of it race).
 #[tokio::test]
 async fn close_ends_the_waits_on_a_tab() {
     let server = FixtureServer::start().await;
@@ -59,16 +59,16 @@ async fn close_ends_the_waits_on_a_tab() {
             events.last(),
             Some(NetworkEvent::DeliveryBoundary(
                 NetworkDeliveryBoundary::Disconnected { .. }
+                    | NetworkDeliveryBoundary::Shutdown { .. }
             ))
         ),
         "{events:?}"
     );
 }
 
-/// `Tab::close` shuts the socket of a tab that has its own socket down
-/// before Chrome closes the tab, and that ends what was waiting on the tab:
-/// an expectation fails with `EventStreamIncomplete` instead of waiting out
-/// its timeout, and a monitor's last event is the shutdown.
+/// `Tab::close` ends what was waiting on the tab: an expectation fails with
+/// `EventStreamIncomplete` instead of waiting out its timeout, and a
+/// monitor's last event is the shutdown.
 #[tokio::test]
 async fn tab_close_ends_the_waits_on_the_tab() {
     let server = FixtureServer::start().await;
