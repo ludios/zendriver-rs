@@ -39,6 +39,13 @@ pub mod oopif;
 /// navigation share their stall budget.
 const DEFAULT_LOAD_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// How long [`Frame::content`] waits for a document to get a root element.
+const ROOT_ELEMENT_WITHIN: Duration = Duration::from_secs(5);
+
+/// How long [`Frame::content`] waits before it looks for the root element
+/// again.
+const ROOT_ELEMENT_POLL_INTERVAL: Duration = Duration::from_millis(50);
+
 /// Cheap-to-clone handle to a single document frame.
 ///
 /// Construct via [`crate::tab::Tab::main_frame`] (top-level frame for a
@@ -453,12 +460,16 @@ impl Frame {
     /// The frame's current document HTML.
     ///
     /// Returns the serialized `document.documentElement.outerHTML`. Backed
-    /// by [`Frame::evaluate_main`], so for an iframe this is the iframe's
-    /// *own* HTML, not the parent page's.
+    /// by [`Frame::evaluate`], so the page can't see the read, and for an
+    /// iframe this is the iframe's *own* HTML, not the parent page's.
+    ///
+    /// A navigation replaces the document with one that is empty until the
+    /// new page's HTML begins to arrive. This waits up to 5 s for that.
     ///
     /// # Errors
     ///
-    /// Those of [`Frame::evaluate_main`].
+    /// Those of [`Frame::evaluate`], and [`ZendriverError::Navigation`] when
+    /// the document still has no root element after the wait.
     ///
     /// # Examples
     ///
@@ -472,8 +483,22 @@ impl Frame {
     /// # Ok(()) }
     /// ```
     pub async fn content(&self) -> Result<String> {
-        self.evaluate_main("document.documentElement.outerHTML")
-            .await
+        let deadline = tokio::time::Instant::now() + ROOT_ELEMENT_WITHIN;
+        loop {
+            let html: Option<String> = self
+                .evaluate("document.documentElement?.outerHTML ?? null")
+                .await?;
+            if let Some(html) = html {
+                return Ok(html);
+            }
+            if tokio::time::Instant::now() >= deadline {
+                return Err(ZendriverError::Navigation(format!(
+                    "the document of frame {} still has no root element after {ROOT_ELEMENT_WITHIN:?}",
+                    self.id()
+                )));
+            }
+            tokio::time::sleep(ROOT_ELEMENT_POLL_INTERVAL).await;
+        }
     }
 
     /// The tab this frame belongs to.

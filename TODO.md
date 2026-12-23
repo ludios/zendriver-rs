@@ -163,7 +163,6 @@ Also for this round:
 These are mostly covered by `probe` (`stealth_probe.rs`) / the conformance test (`stealth_conformance.rs`), plus `unit` where noted. A fix deletes the bug's row from `KNOWN_DISAGREEMENTS` in `zendriver-testkit`'s `probe.rs` (shared by `stealth_probe.rs` and MCP's `real_chrome.rs`) or `KNOWN_BUGS` in `stealth_conformance.rs`.
 - [ ] **A page can see some of our reads** *(found 2026-12-23)*, because they run in its main world, where it can replace a getter and count the calls. A read in an isolated world isn't seen: `cdp-main-world-reads.mjs` and `cdp-dialogs-worlds-frames-ax.mjs` in `../zd-agent-eval/` (outside git) show both for `document.readyState`, `window.scrollX` and `outerHTML`.
   - `document.readyState`: `probe_complete` (`load_tracker.rs`) and `ask_page` (`navigation.rs`), which the waits for a load or a navigation use, and `Tab::wait_for_ready_state`. The first two send `Runtime.evaluate` without a context, which costs one round trip; an isolated world has to be created first in each new document.
-  - `outerHTML`: `Frame::content`. `Tab::content` uses `DOM.getOuterHTML`, which the page doesn't see.
   - `href` and `src`: `Tab::get_all_urls(true)`.
 
   Test `chrome`: on a page that replaces these getters, each call adds nothing to its counts.

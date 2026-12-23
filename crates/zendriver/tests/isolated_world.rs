@@ -7,11 +7,13 @@
 #![cfg(feature = "integration-tests")]
 #![allow(clippy::panic, clippy::unwrap_used)]
 
+use std::convert::Infallible;
 use std::time::Duration;
 
 use serde_json::{Value, json};
 use zendriver::{Browser, Frame, Tab, ZendriverError};
 use zendriver_testkit::axum::Router;
+use zendriver_testkit::axum::body::Body;
 use zendriver_testkit::axum::response::Html;
 use zendriver_testkit::axum::routing::get;
 use zendriver_testkit::{
@@ -24,6 +26,9 @@ use zendriver_testkit::{
 /// likely to get the id that the previous page's isolated world had. The
 /// test that uses this checks that one did.
 const IFRAMES: usize = 12;
+
+/// How long `/late-body` sends nothing after the headers.
+const LATE_BODY_AFTER: Duration = Duration::from_millis(500);
 
 /// A page script that wraps the DOM methods and getters that element
 /// queries and actions use, so that each call of one from this page's main
@@ -70,6 +75,14 @@ const HOOKS_JS: &str = r#"<script>
   }
 </script>"#;
 
+/// The response of `/late-body`.
+fn late_body() -> Html<Body> {
+    Html(Body::from_stream(futures::stream::once(async {
+        tokio::time::sleep(LATE_BODY_AFTER).await;
+        Ok::<_, Infallible>("<h1>Late</h1>")
+    })))
+}
+
 /// A fixture server that also serves:
 ///
 /// - `/many-frames`: a page titled `Many frames`, with an `#heading`, and
@@ -85,6 +98,9 @@ const HOOKS_JS: &str = r#"<script>
 ///   shadow root, and whose page-defined `focus()` and `value` forward to
 ///   that input. Its shadow root doesn't delegate focus, so the native
 ///   `focus()` leaves the element unfocused.
+/// - `/late-body`: a page whose HTML, a `<h1>Late</h1>`, comes
+///   [`LATE_BODY_AFTER`] after its headers. Chrome shows the new document
+///   once it has the headers, so until then the document is empty.
 async fn server() -> FixtureServer {
     let iframes = r#"<iframe src="/frame-child"></iframe>"#.repeat(IFRAMES);
     let many_frames = format!(
@@ -119,6 +135,7 @@ async fn server() -> FixtureServer {
 </script>"#
         .to_string();
     let routes = Router::new()
+        .route("/late-body", get(|| async { late_body() }))
         .route("/many-frames", get(|| async { Html(many_frames) }))
         .route("/js-field", get(|| async { Html(js_field) }))
         .route("/two-frames", get(|| async { Html(two_frames) }))
@@ -251,9 +268,9 @@ async fn frame_find_reads_the_new_document_after_the_frame_navigates() {
     browser.close().await;
 }
 
-/// `Frame::evaluate_main` and `Frame::content` on an iframe in the page's
-/// process run in the iframe's main world, not in the top-level page's, and
-/// `evaluate_main` runs a whole script there.
+/// `Frame::evaluate_main` on an iframe in the page's process runs a whole
+/// script in the iframe's main world, not in the top-level page's, and
+/// `Frame::content` returns the iframe's HTML.
 #[tokio::test]
 async fn evaluate_main_runs_in_the_main_world_of_a_same_process_iframe() {
     let server = FixtureServer::start().await;
@@ -275,6 +292,27 @@ async fn evaluate_main_runs_in_the_main_world_of_a_same_process_iframe() {
     assert_eq!(read, "the iframe!");
     let html = frame.content().await.unwrap();
     assert!(html.contains("child-button"), "{html}");
+    browser.close().await;
+}
+
+/// `Frame::content` right after a navigation waits until the new document has
+/// a root element. For a document that never gets one, it fails and says so.
+#[tokio::test]
+async fn content_waits_for_the_root_element() {
+    let server = server().await;
+    let browser = launch_for_test(Browser::builder()).await;
+    let tab = browser.main_tab();
+    tab.goto(server.url(SITE_A, "/late-body")).await.unwrap();
+    let frame = tab.main_frame().await.unwrap();
+    // The document must be empty now, or this test guards nothing.
+    let empty: bool = tab.evaluate("!document.documentElement").await.unwrap();
+    assert!(empty, "the new document already has a root element");
+    let html = frame.content().await.unwrap();
+    assert!(html.contains("<html"), "{html}");
+
+    eval(&tab, "document.documentElement.remove()").await;
+    let error = frame.content().await.unwrap_err();
+    assert!(error.to_string().contains("no root element"), "{error}");
     browser.close().await;
 }
 
@@ -318,6 +356,8 @@ async fn element_queries_and_actions_are_invisible_to_page_hooks() {
     );
     let value: String = field.evaluate("el.value").await.unwrap();
     assert_eq!(value, "hi");
+    let html = tab.main_frame().await.unwrap().content().await.unwrap();
+    assert!(html.contains("Press me"), "{html}");
 
     assert_eq!(take_calls(&tab).await, Vec::<String>::new());
     let clicked: bool = tab.evaluate_main("window.clicked === true").await.unwrap();
