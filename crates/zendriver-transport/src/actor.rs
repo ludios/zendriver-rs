@@ -775,8 +775,12 @@ async fn handle_target_attached(
     .await;
     let observed = setup.is_ok();
     if observed && !late {
-        let released = conn.call_raw(RELEASE, json!({}), on_session()).await;
-        setup = check_answer(RELEASE.into(), released, |_| false).map_err(failed_release);
+        setup = match conn.call_raw(RELEASE, json!({}), on_session()).await {
+            // A page that was running when it was attached may show a dialog
+            // by now, or be busy. The release has nothing to do for it.
+            Err(CallError::DialogOpen(_) | CallError::Timeout { .. }) => Ok(()),
+            answer => check_answer(RELEASE.into(), answer, |_| false).map_err(failed_release),
+        };
     } else if observed {
         let released = conn.enqueue(RELEASE.into(), json!({}), on_session()).await;
         // The site may take forever to respond, which mustn't keep the

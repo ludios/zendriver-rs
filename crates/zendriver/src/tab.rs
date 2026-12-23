@@ -415,7 +415,7 @@ pub(crate) const CLOSED_DURING_SETUP: &str = "the tab closed before its setup ha
 /// The reason, in the same places, of a target whose setup failed with
 /// `error`.
 pub(crate) fn setup_failure_reason(error: &ObserverError) -> String {
-    format!("an observer failed on it (see the log): {error}")
+    format!("its setup failed (see the log): {error}")
 }
 
 impl Drop for TabInner {

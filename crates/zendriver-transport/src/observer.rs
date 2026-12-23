@@ -594,6 +594,49 @@ mod tests {
         conn.shutdown();
     }
 
+    /// If Chrome refuses the release itself, the setup has failed too.
+    #[tokio::test]
+    async fn a_page_whose_release_is_refused_is_closed() {
+        for can_access_opener in [false, true] {
+            let (mut mock, conn, observer) = attached(can_access_opener).await;
+            for method in ["First", "Second"] {
+                let id = expect(&mut mock, method).await;
+                mock.reply(id, json!({})).await;
+            }
+            let release = expect(&mut mock, RELEASE).await;
+            mock.reply_err(release, -32000, "not now").await;
+            expect(&mut mock, "Target.closeTarget").await;
+            let error = observer.ended()[0].1.clone().expect("a failure");
+            assert!(error.contains(RELEASE), "{can_access_opener}: {error}");
+            conn.shutdown();
+        }
+    }
+
+    /// A page that was running when Chrome attached it can open a dialog
+    /// before it answers the release. The page is set up nevertheless, and
+    /// stays attached.
+    #[tokio::test]
+    async fn a_dialog_during_the_release_doesnt_fail_the_setup() {
+        let observer = Arc::new(Applies::default());
+        let (mut mock, conn) = MockConnection::pair_with_observers(vec![observer.clone()]);
+        let target = json!({
+            "targetId": "T", "type": "page", "url": "https://a.test/", "attached": true,
+        });
+        let params = json!({ "sessionId": "S", "targetInfo": target, "waitingForDebugger": false });
+        mock.emit_event("Target.attachedToTarget", params).await;
+        for method in ["First", "Second"] {
+            let id = expect(&mut mock, method).await;
+            mock.reply(id, json!({})).await;
+        }
+        expect(&mut mock, RELEASE).await;
+        let dialog = json!({ "url": "https://a.test/", "message": "Hi", "type": "alert" });
+        mock.emit_event_for_session("Page.javascriptDialogOpening", dialog, "S")
+            .await;
+        assert_eq!(next(&mut mock).await, None);
+        assert_eq!(observer.ended(), [("S".to_owned(), None)]);
+        conn.shutdown();
+    }
+
     /// A page that closes before it has answered everything is nothing to
     /// report, or to close.
     #[tokio::test]

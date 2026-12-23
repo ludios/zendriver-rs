@@ -8398,7 +8398,7 @@ mod tests {
             .unwrap_err();
         assert!(
             matches!(err, ZendriverError::TabSetup { ref target_id, ref reason }
-                if target_id == "T1" && reason.ends_with("failed on it (see the log): no")),
+                if target_id == "T1" && reason == "its setup failed (see the log): no"),
             "{err:?}"
         );
     }
