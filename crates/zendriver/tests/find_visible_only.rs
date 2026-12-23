@@ -62,7 +62,7 @@ async fn wait_for_child_frame(tab: &Tab) {
 /// `display:none`, the second is plainly visible.
 #[tokio::test]
 #[serial]
-#[ignore] // headful; run on the integration job or locally with Chrome
+#[ignore]
 async fn visible_only_filters_out_display_none_candidates() {
     let mock = fixture_with_html(
         r#"<!doctype html><html><body>
@@ -110,7 +110,7 @@ async fn visible_only_filters_out_display_none_candidates() {
 /// candidates, not raw DOM position.
 #[tokio::test]
 #[serial]
-#[ignore] // headful; run on the integration job or locally with Chrome
+#[ignore]
 async fn visible_only_nth_counts_only_visible_candidates() {
     let mock = fixture_with_html(
         r#"<!doctype html><html><body>
@@ -156,7 +156,7 @@ async fn visible_only_nth_counts_only_visible_candidates() {
 /// iframe (`/frame`) has `#frame-visible.cross` (plainly visible).
 #[tokio::test]
 #[serial]
-#[ignore] // headful; run on the integration job or locally with Chrome
+#[ignore]
 async fn include_frames_visible_only_one_skips_hidden_main_for_visible_frame_match() {
     let mock = MockServer::start().await;
     Mock::given(method("GET"))
@@ -219,7 +219,7 @@ async fn include_frames_visible_only_one_skips_hidden_main_for_visible_frame_mat
 /// (`/frame`) also has one hidden + one visible `.cross`.
 #[tokio::test]
 #[serial]
-#[ignore] // headful; run on the integration job or locally with Chrome
+#[ignore]
 async fn include_frames_visible_only_many_returns_visible_set_main_first() {
     let mock = MockServer::start().await;
     Mock::given(method("GET"))
@@ -309,7 +309,7 @@ async fn include_frames_visible_only_many_returns_visible_set_main_first() {
 /// is returned.
 #[tokio::test]
 #[serial]
-#[ignore] // headful; run on the integration job or locally with Chrome
+#[ignore]
 async fn include_frames_best_match_visible_only_prefers_visible_over_closer_length() {
     let mock = MockServer::start().await;
     Mock::given(method("GET"))

@@ -24,10 +24,10 @@ workspace = true
 default = []
 # Enables real-Chrome integration tests (requires Chrome installed on $PATH).
 integration-tests = ["dep:wiremock", "dep:serial_test", "interception", "expect", "cloudflare", "imperva", "datadome", "monitor", "tracker-blocking"]
-# Nightly stealth tests against external sites (sannysoft, areyouheadless).
+# Stealth tests against external sites (sannysoft, areyouheadless).
 # Separate from integration-tests because external sites flake.
 stealth-tests = ["integration-tests"]
-# Nightly cloudflare bypass tests against external demos (nopecha).
+# Cloudflare bypass tests against external demos (nopecha).
 # Separate from integration-tests because external sites flake.
 cloudflare-tests = ["cloudflare", "integration-tests"]
 # Re-exports the MockConnection testing helper for downstream users.
@@ -40,11 +40,11 @@ expect = []
 cloudflare = ["interception", "dep:zendriver-cloudflare"]
 # Imperva WAF / Incapsula bypass; pulls in interception.
 imperva = ["interception", "dep:zendriver-imperva"]
-# Network-touching Imperva nightly tests (real protected sites).
+# Network-touching Imperva tests (real protected sites).
 imperva-tests = ["imperva", "integration-tests"]
 # DataDome anti-bot bypass; pulls in interception.
 datadome = ["interception", "dep:zendriver-datadome"]
-# Network-touching DataDome nightly tests (real protected sites).
+# Network-touching DataDome tests (real protected sites).
 datadome-tests = ["datadome", "integration-tests"]
 # Country -> coherent locale/languages (BrowserBuilder::geo_locale).
 geo = ["zendriver-stealth/geo", "dep:reqwest", "dep:rustls"]

@@ -47,7 +47,7 @@ async fn fixture_with_html(html: &str) -> MockServer {
 /// them same-origin (single CDP session, no OOPIF).
 #[tokio::test]
 #[serial]
-#[ignore] // headful; run on the integration job or locally with Chrome
+#[ignore]
 async fn include_frames_finds_element_two_iframes_deep() {
     let mock = MockServer::start().await;
 
@@ -205,7 +205,7 @@ async fn select_all_returns_all_matches() {
 /// just presence) to confirm it's the leaf.
 #[tokio::test]
 #[serial]
-#[ignore] // headful; run on the integration job or locally with Chrome
+#[ignore]
 async fn text_regex_resolves_to_innermost_leaf_not_ancestor() {
     let mock = fixture_with_html(
         r#"<!doctype html><html><body><div><span>match-me</span></div></body></html>"#,

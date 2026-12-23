@@ -83,7 +83,7 @@ async fn child_frame(tab: &zendriver::Tab) -> zendriver::Frame {
 
 #[tokio::test]
 #[serial]
-#[ignore] // headful; run on the integration job or locally with Chrome
+#[ignore]
 async fn frame_text_finds_frame_element_not_main_doc() {
     let mock = fixture().await;
     let browser = Browser::builder().headless(true).launch().await.unwrap();

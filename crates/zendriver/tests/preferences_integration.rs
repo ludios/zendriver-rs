@@ -1,4 +1,4 @@
-//! Preferences writer integration tests — gated headful.
+//! Preferences writer integration tests.
 //!
 //! Verifies: (a) Chrome launches cleanly when the port writes default
 //! suppression prefs to an owned temp profile; (b) a user-supplied profile

@@ -95,7 +95,7 @@ async fn datadome_already_clear_on_plain_page() {
 }
 
 /// Drift probe against a known DataDome-protected surface. Best-effort: skips
-/// (does not fail) on network errors. Run only in the nightly job.
+/// (does not fail) on network errors.
 #[tokio::test]
 #[serial]
 #[ignore]

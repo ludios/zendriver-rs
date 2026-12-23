@@ -7,8 +7,8 @@
 //!
 //! Gated behind the `integration-tests` feature, because these launch a real
 //! Chrome. The `fetcher` happy-path is *not* covered here — downloading a
-//! full CfT zip is too heavy for every run; that lives behind the separate
-//! `fetcher-network-tests` feature.
+//! full CfT zip is too heavy for every run; `integration_fetcher.rs` in
+//! `zendriver-mcp` does that, and is `#[ignore]`d.
 
 #![cfg(feature = "integration-tests")]
 #![allow(clippy::panic, clippy::unwrap_used)]

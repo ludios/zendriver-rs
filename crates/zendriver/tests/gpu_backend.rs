@@ -49,7 +49,7 @@ const CAPS_JS: &str = r#"
 
 /// Pins ANGLE's SwiftShader constants so a future Chrome update that moves
 /// them gets caught here instead of silently invalidating the tier tables
-/// derived from these numbers. Runs on any host, including GPU-less CI,
+/// derived from these numbers. Runs on any host, even one without a GPU,
 /// because SwiftShader is a software rasterizer.
 #[tokio::test]
 #[ignore = "launches real Chrome"]
