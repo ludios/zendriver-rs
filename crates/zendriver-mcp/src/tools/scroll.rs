@@ -83,9 +83,7 @@ pub async fn scroll(
         at,
     })
     .await?;
-    let (scroll_x, scroll_y): (f64, f64) = tab
-        .evaluate_main("[window.scrollX, window.scrollY]")
-        .await?;
+    let (scroll_x, scroll_y): (f64, f64) = tab.evaluate("[window.scrollX, window.scrollY]").await?;
     Ok(PageScrollOutput { scroll_x, scroll_y })
 }
 

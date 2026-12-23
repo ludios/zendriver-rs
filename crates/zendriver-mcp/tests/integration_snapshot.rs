@@ -67,3 +67,43 @@ async fn snapshot_and_evaluate_tools_read_a_page() {
 
     server.call("browser_close", json!({})).await;
 }
+
+/// `browser_html` and `browser_scroll` read the page where the page's own
+/// scripts can't see it: a page that counts the calls of its getters counts
+/// none.
+#[tokio::test]
+async fn a_page_does_not_see_html_and_scroll_reads() {
+    let fixtures = FixtureServer::start().await;
+    let mut server = McpServer::start(Transport::Stdio).await;
+    server
+        .open_at(json!({}), &fixtures.url("127.0.0.1", "/below-fold"))
+        .await;
+    let count_reads = "window.reads = [];
+        for (const [holder, name] of [[Element.prototype, 'outerHTML'], [window, 'scrollX'],
+                                      [window, 'scrollY']]) {
+          const own = Object.getOwnPropertyDescriptor(holder, name);
+          const get = function () { reads.push(name); return own.get.call(this); };
+          Object.defineProperty(holder, name, { ...own, get });
+        }
+        [document.body.outerHTML, scrollX, scrollY];
+        reads.splice(0)";
+    let own_reads = server
+        .call(
+            "browser_evaluate_main",
+            json!({ "expression": count_reads }),
+        )
+        .await;
+    assert_eq!(
+        own_reads["value"],
+        json!(["outerHTML", "scrollX", "scrollY"]),
+        "the page's getters don't count"
+    );
+
+    server.call("browser_html", json!({})).await;
+    let scrolled = server.call("browser_scroll", json!({ "dy": 200 })).await;
+    assert!(scrolled["scroll_y"].as_f64() > Some(0.0), "{scrolled}");
+    let reads = server
+        .call("browser_evaluate_main", json!({ "expression": "reads" }))
+        .await;
+    assert_eq!(reads["value"], json!([]));
+}
