@@ -210,3 +210,12 @@ pub(crate) async fn serve_hit_test(mock: &mut MockConnection) {
     mock.reply(id, json!({ "backendNodeId": element, "frameId": "F" }))
         .await;
 }
+
+/// Serve an [`Element::focus`](crate::Element::focus): the scroll, the
+/// actionability gate, and the call of `focus()` itself.
+pub(crate) async fn serve_focus(mock: &mut MockConnection) {
+    serve_scroll_into_view(mock).await;
+    serve_gate_probes(mock, ActionabilityCheck::TEXT_INPUT).await;
+    let js = serve_call_js(mock, json!({ "type": "undefined" })).await;
+    assert!(js.contains("this.focus()"), "{js}");
+}

@@ -329,6 +329,27 @@ A character that a US keyboard has is typed as a press and a release of its
 key. Any other one (é, あ, 👩‍💻) is inserted whole, the way an input method
 does it: the page gets `beforeinput` and `input`, but no key events.
 
+## Setting a value, choosing an option
+
+[`Element::set_value()`] sets the value of an `<input>`, `<textarea>` or
+`<select>` at once, and fires `input` and `change`. It fails with
+`NotFillable`, and changes nothing, where the value wouldn't stay: `"abc"` in
+an `<input type="number">`, or a value that no option of the `<select>` has.
+[`Element::select_options()`] chooses options by their value or by the label
+that a person sees:
+
+```rust,no_run
+# async fn ex() -> zendriver::Result<()> {
+# let browser = zendriver::Browser::builder().launch().await?;
+# let tab = browser.main_tab();
+let country = tab.find().css("select[name=country]").one().await?;
+country.select_options(&["Japan"]).await?;
+# Ok(()) }
+```
+
+[`Element::set_value()`]: https://docs.rs/zendriver/latest/zendriver/struct.Element.html#method.set_value
+[`Element::select_options()`]: https://docs.rs/zendriver/latest/zendriver/struct.Element.html#method.select_options
+
 ## End-to-end form fill
 
 ```rust,no_run

@@ -146,6 +146,7 @@ schema_snap!(actions_type_in, tools::actions::TypeInput);
 schema_snap!(actions_press_in, tools::actions::PressInput);
 schema_snap!(actions_set_value_in, tools::actions::SetValueInput);
 schema_snap!(actions_set_value_mode, tools::actions::SetValueMode);
+schema_snap!(actions_select_option_in, tools::actions::SelectOptionInput);
 schema_snap!(actions_clear_in, tools::actions::ClearInput);
 schema_snap!(actions_clear_mode, tools::actions::ClearMode);
 schema_snap!(actions_focus_in, tools::actions::FocusInput);

@@ -568,6 +568,29 @@ async fn the_typing_tools_type_the_whole_text() {
     }
 }
 
+/// `browser_select_option` chooses by value or by label, and one that doesn't
+/// exist is an error that names the others.
+#[tokio::test]
+async fn select_option_chooses_by_value_or_label() {
+    let fixtures = FixtureServer::start().await;
+    let mut server = McpServer::start(Transport::Stdio).await;
+    server
+        .open_at(json!({}), &fixtures.url("127.0.0.1", "/controls"))
+        .await;
+    for (wanted, value) in [("cherry", "cherry"), ("Apple", "apple")] {
+        let arguments = json!({ "css": "#fruit", "values": [wanted] });
+        server.call("browser_select_option", arguments).await;
+        assert_eq!(evaluate(&server, "fruit.value").await, value);
+    }
+    let arguments = json!({ "css": "#fruit", "values": ["Durian"] });
+    let text = failure_text(&server, "browser_select_option", arguments).await;
+    assert!(
+        text.contains("Durian") && text.contains("Banana"),
+        "the text must name the options: {text}"
+    );
+    assert_eq!(evaluate(&server, "fruit.value").await, "apple");
+}
+
 /// `browser_expect_await` says how long it waited for an expectation that
 /// nothing met.
 #[cfg(feature = "expect")]

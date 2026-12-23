@@ -31,6 +31,7 @@ What the fork does better than upstream (compared with upstream's `main` of 2026
   - `visible_only` keeps elements below the fold, which upstream's (and so its MCP `browser_click`) can't find.
   - An invalid selector or regex fails at once with `JsException`. Upstream polls until the timeout and reports `ElementNotFound`.
   - For an iframe in the page's process, `Frame::evaluate_main` runs in the iframe's own main world. Upstream's runs in the top page.
+- **Filling tells the truth.** `set_value` works on a `<select>`, and an option or a value that the field wouldn't take is an error; upstream's empties a number field that is given a word, and reports success. New: `Element::select_options`, and `browser_select_option` in the MCP server.
 - **Calls that always failed now work.** Typing an emoji of several code points (👩‍💻, 🇯🇵), at which upstream's typing stops with an error. `Browser::connect("http://…")`, and the browser-level cookie jar's `for_url` and `delete`. A tab in an isolated `BrowserContext` now reads that context's cookies, not the default context's.
 - **A JavaScript dialog doesn't hang the tab.** In upstream, a click that opens an `alert` waits 180 s and then fails, and so does each call after it; only a dialog that `expect_dialog` was told to expect can be answered. Here the click returns, `Tab::dialog` returns the open dialog to accept or dismiss, and a call that needs the page fails at once with `DialogOpen`, which quotes the dialog. A `beforeunload` that nobody expects is accepted, so that the navigation goes on. The MCP server's results name an open dialog, and `browser_handle_dialog` answers it.
 - **Downloads outlive their tab.** A download is followed on the browser's connection, so closing its tab doesn't lose it, and closing a tab no longer resets where the other tabs' downloads go.
@@ -106,7 +107,7 @@ Separate binary crate (not a feature on `zendriver`):
 
 | Crate           | Use case                                                                                                                         | Install                                                                                     |
 | --------------- | -------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
-| `zendriver-mcp` | Drive a stealth Chrome from any LLM agent — [Model Context Protocol](https://modelcontextprotocol.io/) server, 75 tools, stdio + streamable HTTP | `cargo install zendriver-mcp` ([docs](https://turtiesocks.github.io/zendriver-rs/mcp.html)) |
+| `zendriver-mcp` | Drive a stealth Chrome from any LLM agent — [Model Context Protocol](https://modelcontextprotocol.io/) server, 76 tools, stdio + streamable HTTP | `cargo install zendriver-mcp` ([docs](https://turtiesocks.github.io/zendriver-rs/mcp.html)) |
 
 ## Install
 
@@ -138,7 +139,7 @@ Adds request interception, `expect()` matchers, Cloudflare Turnstile bypass, Imp
 
 ## Drive a stealth browser from your AI agent
 
-`zendriver-mcp` is a **first-class [Model Context Protocol](https://modelcontextprotocol.io/) server** that hands the entire zendriver-rs surface to any LLM client — Claude Desktop, Claude Code, Cursor, or your own agent loop. **75 tools**, two transports (stdio + streamable HTTP), and the same stealth-by-default fingerprinting baked into the lib. Unlike generic browser MCP servers, this one bypasses Cloudflare Turnstile, ships an isolated-world JS eval that survives anti-bot detection, and lets agents persist auth state across sessions.
+`zendriver-mcp` is a **first-class [Model Context Protocol](https://modelcontextprotocol.io/) server** that hands the entire zendriver-rs surface to any LLM client — Claude Desktop, Claude Code, Cursor, or your own agent loop. **76 tools**, two transports (stdio + streamable HTTP), and the same stealth-by-default fingerprinting baked into the lib. Unlike generic browser MCP servers, this one bypasses Cloudflare Turnstile, ships an isolated-world JS eval that survives anti-bot detection, and lets agents persist auth state across sessions.
 
 ```bash
 cargo install zendriver-mcp
@@ -206,7 +207,7 @@ Six development phases shipped into the v0.1.0 release. The [mdBook](https://tur
 | Multi-tab                | yes (first-class)       | yes               | yes             | yes             | yes             |
 | Interception             | yes (`Fetch.*` wrapper) | yes (raw)         | no (proxy-only) | partial         | no (proxy-only) |
 | Cloudflare bypass        | yes (`zendriver-cloudflare`) | no           | no              | no              | no              |
-| MCP server for AI agents | yes (`zendriver-mcp`, 75 tools) | no        | no              | no              | no              |
+| MCP server for AI agents | yes (`zendriver-mcp`, 76 tools) | no        | no              | no              | no              |
 | License                  | MIT OR Apache-2.0       | MIT OR Apache-2.0 | Apache-2.0      | MIT             | MIT             |
 | Async runtime            | tokio                   | tokio / async-std | tokio           | sync            | tokio           |
 

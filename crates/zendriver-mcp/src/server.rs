@@ -453,13 +453,27 @@ impl ZendriverServer {
     /// Set an element's `value` directly + fire `input`/`change` events.
     #[tool(
         name = "browser_set_value",
-        description = "Set an element's `value` directly + fire bubbled `input` and `change` events. Faster than `browser_type` when keystroke realism doesn't matter, but still routes through the event handlers React-style controlled inputs listen on. Set `mode: text` to write `textContent` instead of `.value` (for non-form elements)."
+        description = "Set an element's `value` directly + fire bubbled `input` and `change` events. Faster than `browser_type` when keystroke realism doesn't matter, but still routes through the event handlers React-style controlled inputs listen on. Set `mode: text` to write `textContent` instead of `.value` (for non-form elements). For a `<select>`, use `browser_select_option`."
     )]
     pub async fn browser_set_value(
         &self,
         Parameters(input): Parameters<actions::SetValueInput>,
     ) -> Result<Json<actions::AckOutput>, McpServerError> {
         actions::set_value(self.state.clone(), input)
+            .await
+            .map(Json)
+    }
+
+    /// Choose options in a `<select>`.
+    #[tool(
+        name = "browser_select_option",
+        description = "Choose the options `values` in a `<select>`, each by its `value` or by its label (the text that a person sees), and fire `input` and `change`. If an option doesn't exist, this fails, names the options that do, and leaves the selection alone. A page may hide its `<select>` behind a styled control: for that one, set `visible_only: false`."
+    )]
+    pub async fn browser_select_option(
+        &self,
+        Parameters(input): Parameters<actions::SelectOptionInput>,
+    ) -> Result<Json<actions::AckOutput>, McpServerError> {
+        actions::select_option(self.state.clone(), input)
             .await
             .map(Json)
     }

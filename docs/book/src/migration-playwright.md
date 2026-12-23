@@ -34,6 +34,7 @@ same shape).
 | Click | `await locator.click()` | `el.click().await?` |
 | Type text | `await locator.fill("hello")` | `el.set_value("hello").await?` (instant) |
 | Type with key events | `await locator.pressSequentially("hi")` | `el.type_text("hi").await?` |
+| Choose an option | `await locator.selectOption("Japan")` | `el.select_options(&["Japan"]).await?` |
 | Press key | `await locator.press("Enter")` | `el.press(Key::Special(SpecialKey::Enter)).await?` |
 | Read text | `await locator.innerText()` | `el.inner_text().await?` |
 | Read attribute | `await locator.getAttribute("href")` | `el.attr("href").await?` |

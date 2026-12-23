@@ -1,7 +1,7 @@
 # MCP server (`zendriver-mcp`)
 
 `zendriver-mcp` is a [Model Context Protocol](https://modelcontextprotocol.io/)
-server that exposes zendriver-rs through 75 MCP tools (76 with the
+server that exposes zendriver-rs through 76 MCP tools (77 with the
 optional `fingerprints` feature), so any
 MCP-compatible client (Claude Desktop, Claude Code, custom agents) can
 drive a real, stealth-by-default Chrome browser.
@@ -66,7 +66,7 @@ OPTIONS:
 
 ## Tool surface
 
-75 tools across these categories (76 with the optional `fingerprints`
+76 tools across these categories (77 with the optional `fingerprints`
 feature):
 
 | Category               | Tools                                                                                                                       | Count |
@@ -76,7 +76,7 @@ feature):
 | Scroll / Window        | `browser_scroll / _get_window / _set_window`                                                                                |     3 |
 | Tabs                   | `browser_tab_list / _new / _switch / _close / _activate`                                                                    |     5 |
 | Find                   | `browser_find / _find_all`                                                                                                  |     2 |
-| Actions                | `browser_click / _hover / _tap / _type / _press / _key_sequence / _mouse / _set_value / _clear / _focus / _scroll_into_view / _upload` |    12 |
+| Actions                | `browser_click / _hover / _tap / _type / _press / _key_sequence / _mouse / _set_value / _select_option / _clear / _focus / _scroll_into_view / _upload` |    13 |
 | Reads                  | `browser_element_state / _get_links / _search_resources`                                                                    |     3 |
 | Snapshots / Export     | `browser_html / _screenshot / _pdf / _save_mhtml`                                                                           |     4 |
 | Dialogs                | `browser_handle_dialog`                                                                                                     |     1 |

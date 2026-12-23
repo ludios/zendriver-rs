@@ -187,6 +187,14 @@ pub enum ZendriverError {
     #[error("element not actionable within {0:?}: {1}")]
     NotActionable(std::time::Duration, String),
 
+    /// An element can't be filled as asked: it doesn't take text
+    /// ([`Element::type_text`](crate::Element::type_text)), a value
+    /// ([`Element::set_value`](crate::Element::set_value)) or a choice of
+    /// options ([`Element::select_options`](crate::Element::select_options)),
+    /// or not the given one. The text says why. Nothing was typed or changed.
+    #[error("can't fill the element: {0}")]
+    NotFillable(String),
+
     /// Frame lookup by id / url / name failed.
     #[error("frame not found: {0}")]
     FrameNotFound(String),

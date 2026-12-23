@@ -1,6 +1,6 @@
 //! [`Element`] actions: `click` / `hover` / `focus` / `scroll_into_view` /
-//! `set_value` / `set_text` / `clear` / `upload_files` / `mouse_drag` /
-//! `flash` / `highlight_overlay`.
+//! `set_value` / `select_options` / `set_text` / `clear` / `upload_files` /
+//! `mouse_drag` / `flash` / `highlight_overlay`.
 //!
 //! Each action wraps its CDP dispatch sequence in an internal "refresh on
 //! stale" wrapper so a stale handle (post-navigation, post-React-rerender)
@@ -50,31 +50,70 @@ use crate::query::actionability::{self, ActionabilityCheck};
 /// the per-action options structs grow.
 const DEFAULT_ACTIONABILITY_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// JS body that assigns `arguments[1].value` through the *native* prototype
-/// value-setter and fires bubbled `input` + `change` events.
+/// Fills a form control, and fires bubbled `input` and `change` events.
 ///
-/// React installs a per-instance `_valueTracker` whose own `value` setter
-/// shadows the prototype's. A direct `this.value = v` from the page's main
-/// world goes through that tracker, which updates its cached value and the
-/// DOM together — so the `input` event it then sees reports "no change" and
-/// React skips `onChange`, reverting the field on the next render. Calling
-/// the *prototype's* `value` setter (resolved via
-/// `Object.getOwnPropertyDescriptor`) bypasses the tracker, leaving its
-/// cached value stale so React fires `onChange` correctly. (This runs in
-/// zendriver's isolated world, whose own wrapper of the element never has
-/// the tracker's setter; the prototype's setter is what it reaches either
-/// way.) Falls back to a plain assignment when the descriptor has no
-/// setter (non-input elements). Resolves the `<textarea>` prototype for
-/// textareas and the `<input>` prototype otherwise.
-const NATIVE_VALUE_SETTER_JS: &str = "function(el, v){ \
-        const proto = this instanceof HTMLTextAreaElement \
-            ? HTMLTextAreaElement.prototype \
-            : HTMLInputElement.prototype; \
-        const d = Object.getOwnPropertyDescriptor(proto, 'value'); \
-        if (d && d.set) { d.set.call(this, v); } else { this.value = v; } \
-        this.dispatchEvent(new Event('input', {bubbles: true})); \
-        this.dispatchEvent(new Event('change', {bubbles: true})); \
-    }";
+/// `wanted` is an array: the one value to set, or, when `asOptions`, the
+/// options to choose, each named by its value or else by its label. Returns
+/// null, or, having changed nothing, the reason why the element can't be
+/// filled so.
+///
+/// An `<input>` or a `<textarea>` is assigned through its prototype's own
+/// `value` setter, because React shadows it, on each such element, with a
+/// setter that keeps a copy of the value (`_valueTracker`). An assignment
+/// through that one updates the copy too, so React finds nothing new when it
+/// gets the `input` event, skips `onChange`, and reverts the field on the next
+/// render. (This runs in zendriver's isolated world, whose own wrapper of the
+/// element never has React's setter; the prototype's setter is what it reaches
+/// either way.)
+const FILL_JS: &str = r#"function(el, wanted, asOptions) {
+    const tag = `<${this.localName}>`;
+    if (this instanceof HTMLSelectElement) {
+        const options = [...this.options];
+        const tidy = text => text.trim().replace(/\s+/g, ' ');
+        const chosen = [];
+        for (const name of wanted) {
+            const option = options.find(o => o.value === name)
+                ?? (asOptions ? options.find(o => tidy(o.label) === tidy(name)) : undefined);
+            if (!option) {
+                const listed = options.slice(0, 20)
+                    .map(o => JSON.stringify(asOptions ? tidy(o.label) : o.value)).join(', ');
+                const more = options.length > 20 ? `, and ${options.length - 20} more` : '';
+                return `none of its options has the value${asOptions ? ' or the label' : ''} `
+                    + `${JSON.stringify(name)}; it has ${listed || 'no options'}${more}`;
+            }
+            if (asOptions && option.matches(':disabled')) {
+                return `its option ${JSON.stringify(name)} is disabled`;
+            }
+            chosen.push(option);
+        }
+        if (asOptions && this.matches(':disabled')) return `the ${tag} is disabled`;
+        if (!this.multiple && chosen.length !== 1) {
+            return `the ${tag} takes exactly one option, not ${chosen.length}`;
+        }
+        for (const option of options) option.selected = chosen.includes(option);
+    } else if (asOptions) {
+        return `a ${tag} has no options to choose, only a <select> does`;
+    } else {
+        const kind = [HTMLInputElement, HTMLTextAreaElement].find(k => this instanceof k);
+        if (!kind) return `a ${tag} has no value to set`;
+        const setter = Object.getOwnPropertyDescriptor(kind.prototype, 'value').set;
+        const [value] = wanted;
+        if (kind === HTMLInputElement && value) {
+            // An input drops a value that its type doesn't allow, such as a
+            // number that isn't one, and is empty then.
+            const probe = document.createElement('input');
+            probe.type = this.type;
+            setter.call(probe, value);
+            if (!probe.value) {
+                return `an <input type="${this.type}"> doesn't take the value ${JSON.stringify(value)}`;
+            }
+        }
+        setter.call(this, value);
+    }
+    this.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+    this.dispatchEvent(new Event('change', { bubbles: true }));
+    return null;
+}"#;
 
 /// Focuses the element with the native `focus()` of the world it runs in,
 /// and returns whether the element should get its own `focus()` instead:
@@ -174,6 +213,15 @@ impl Default for ClickOptions {
             realistic: true,
             position: None,
         }
+    }
+}
+
+/// An error if `refusal`, the result of a page function that returns null or
+/// the reason why the element can't be filled, is a reason.
+fn not_fillable(refusal: &Value) -> Result<()> {
+    match refusal["value"].as_str() {
+        Some(reason) => Err(ZendriverError::NotFillable(reason.to_string())),
+        None => Ok(()),
     }
 }
 
@@ -531,12 +579,16 @@ impl Element {
         self.scroll_rect_into_view(Some(rect)).await
     }
 
-    /// Set this element's `value` + fire bubbled `input` and `change` events.
+    /// Set the `value` of this `<input>`, `<textarea>` or `<select>`, and fire
+    /// bubbled `input` and `change` events.
+    ///
+    /// On a `<select>`, `value` is the value of the option to choose. To
+    /// choose by the label that a person sees, or several options, use
+    /// [`Element::select_options`].
     ///
     /// Assigns through the element's *native* prototype value-setter rather
     /// than a direct `this.value =` so React's per-instance `_valueTracker`
-    /// can't silently revert the change on the next render. See
-    /// [`NATIVE_VALUE_SETTER_JS`] for the full rationale. Bypasses
+    /// can't silently revert the change on the next render. Bypasses
     /// keydown/keyup (use [`Element::type_text`] for a real keystroke
     /// sequence) but the bubbled `input` + `change` events let React-style
     /// controlled inputs see the update through their onChange handlers.
@@ -544,6 +596,13 @@ impl Element {
     /// No actionability gate — `set_value` is the fast-path for tests +
     /// automation flows that don't care about visibility/enabledness. If
     /// you need the gate, focus the element first then call this.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ZendriverError::NotFillable`], and leaves the element as it
+    /// was, when the element has no value to set, when no option of a
+    /// `<select>` has this value, or when an `<input>` of this type doesn't
+    /// take it (`"abc"` in a `type="number"`).
     ///
     /// # Examples
     ///
@@ -556,28 +615,54 @@ impl Element {
     /// # Ok(()) }
     /// ```
     pub async fn set_value(&self, value: impl AsRef<str>) -> Result<()> {
-        let value = value.as_ref().to_string();
-        self.with_refresh(|| {
-            let value = value.clone();
-            async move {
-                let _ = self
-                    .call_on_main(NATIVE_VALUE_SETTER_JS, json!([{ "value": value }]))
-                    .await?;
-                Ok(())
-            }
-        })
-        .await
+        self.fill(&[value.as_ref()], false).await
+    }
+
+    /// Choose `options` in this `<select>`, and fire bubbled `input` and
+    /// `change` events.
+    ///
+    /// Each string names one option, by its `value`, or, if no option has that
+    /// value, by its label: the text that a person sees (runs of whitespace
+    /// count as one space). The first such option in the document is chosen.
+    ///
+    /// A `<select multiple>` takes any number of options, and none of its
+    /// other options stay selected, so an empty slice deselects all. Any other
+    /// `<select>` takes exactly one.
+    ///
+    /// The element doesn't need to be visible, because pages hide the
+    /// `<select>` behind a styled control of their own.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ZendriverError::NotFillable`], and leaves the selection as it
+    /// was, when a string names none of the options, when the `<select>` or
+    /// the option is disabled, when the number of options is wrong, or when
+    /// the element isn't a `<select>`.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// # async fn ex() -> zendriver::Result<()> {
+    /// # let browser = zendriver::Browser::builder().launch().await?;
+    /// # let tab = browser.main_tab();
+    /// let country = tab.find().css("select[name=country]").one().await?;
+    /// country.select_options(&["Japan"]).await?;
+    /// # Ok(()) }
+    /// ```
+    pub async fn select_options<S: AsRef<str>>(&self, options: &[S]) -> Result<()> {
+        let options: Vec<&str> = options.iter().map(AsRef::as_ref).collect();
+        self.fill(&options, true).await
     }
 
     /// Clear this element's `value` by setting it to the empty string + firing
     /// bubbled `input` and `change` events.
     ///
-    /// Routes through the same native prototype value-setter as
-    /// [`Element::set_value`] (see [`NATIVE_VALUE_SETTER_JS`]) so React
-    /// controlled inputs don't revert the clear on the next render. For inputs
-    /// that ignore a programmatic value-set entirely (custom keystroke
-    /// handling), use [`Element::clear_by_deleting`]; for contenteditable /
-    /// non-`<input>` clearing, use [`Element::type_text`].
+    /// The same as [`Element::set_value`] with an empty string: React
+    /// controlled inputs don't revert the clear on the next render, and an
+    /// element without a value, or a `<select>` without an empty option, is
+    /// an error. For a contenteditable, and for inputs that ignore a
+    /// programmatic value-set entirely (custom keystroke handling), use
+    /// [`Element::clear_by_deleting`].
     ///
     /// No actionability gate — same rationale as [`Element::set_value`].
     ///
@@ -592,11 +677,16 @@ impl Element {
     /// # Ok(()) }
     /// ```
     pub async fn clear(&self) -> Result<()> {
+        self.set_value("").await
+    }
+
+    /// Run [`FILL_JS`] on this element with `wanted` and `as_options`, and
+    /// turn the reason that it gives into an error.
+    async fn fill(&self, wanted: &[&str], as_options: bool) -> Result<()> {
         self.with_refresh(|| async move {
-            let _ = self
-                .call_on_main(NATIVE_VALUE_SETTER_JS, json!([{ "value": "" }]))
-                .await?;
-            Ok(())
+            let args = json!([{ "value": wanted }, { "value": as_options }]);
+            let refusal = self.call_on_main(FILL_JS, args).await?;
+            not_fillable(&refusal)
         })
         .await
     }
@@ -635,9 +725,9 @@ impl Element {
             let value = value.clone();
             async move {
                 // Leading `el` absorbs the element handle `call_on_main`
-                // prepends, so `v` binds to the caller's text (same shape as
-                // `NATIVE_VALUE_SETTER_JS`); the body reads the element off
-                // `this`, which `Runtime.callFunctionOn` binds to it.
+                // prepends, so `v` binds to the caller's text; the body reads
+                // the element off `this`, which `Runtime.callFunctionOn` binds
+                // to it.
                 let _ = self
                     .call_on_main(
                         "function(el, v){ this.textContent = v; }",
@@ -974,7 +1064,7 @@ mod tests {
     use super::*;
     use crate::tab::Tab;
     use crate::test_support::{
-        expect, js_params, serve_gate_probes, serve_scroll_into_view, serve_scroll_point_into_view,
+        expect, js_params, serve_call, serve_focus, serve_gate_probes, serve_scroll_point_into_view,
     };
     use zendriver_transport::SessionHandle;
     use zendriver_transport::testing::MockConnection;
@@ -1234,88 +1324,45 @@ mod tests {
         conn.shutdown();
     }
 
+    /// `set_value`, `clear` and `select_options` pass what they want after the
+    /// element, where [`FILL_JS`] reads it, and report the reason that it
+    /// returns.
     #[tokio::test]
-    async fn set_value_uses_native_prototype_setter() {
+    async fn filling_passes_its_wishes_and_reports_a_refusal() {
         let (mut mock, conn) = MockConnection::pair();
         let sess = SessionHandle::new(conn.clone(), "S1");
         let tab = Tab::new_for_test(sess);
         let el = Element::from_jsret(tab, 7, "R1".to_string());
+        assert_eq!(js_params(FILL_JS), ["el", "wanted", "asOptions"]);
 
         let fut = tokio::spawn({
             let e = el.clone();
-            async move { e.set_value("hello world").await }
+            async move {
+                e.set_value("hello").await?;
+                e.clear().await?;
+                e.select_options(&["a", "b"]).await
+            }
         });
 
-        let id = expect(&mut mock, "Runtime.callFunctionOn").await;
-        let sent = mock.last_sent();
-        let decl = sent["params"]["functionDeclaration"].as_str().unwrap();
-        // Assign through the native prototype value-setter so React's
-        // instance-level `_valueTracker` doesn't revert the change on the
-        // next render (a direct `this.value = v` would).
-        assert!(decl.contains("getOwnPropertyDescriptor"));
-        assert!(decl.contains(".set.call"));
-        // Resolves the right prototype for <textarea> vs <input>.
-        assert!(decl.contains("HTMLTextAreaElement"));
-        assert!(decl.contains("HTMLInputElement"));
-        // Fires both input + change events for React-style listeners.
-        assert!(decl.contains("'input'"));
-        assert!(decl.contains("'change'"));
-        // call_on_main prepends the element {objectId:...}; the user-supplied
-        // value lands at arguments[1].
-        let args = sent["params"]["arguments"].as_array().unwrap();
-        assert_eq!(args.len(), 2);
-        assert_eq!(args[0]["objectId"], "R1");
-        assert_eq!(args[1]["value"], "hello world");
-        // ...and the JS reads it there: the leading parameter absorbs the
-        // prepended element handle so `v` binds to arguments[1]. `clear`
-        // shares this declaration, so this pins the shape for both.
-        assert_eq!(
-            js_params(decl),
-            vec!["el", "v"],
-            "value must land on the parameter the body assigns"
-        );
-        mock.reply(id, json!({ "result": { "type": "undefined" } }))
-            .await;
+        let ok = json!({ "type": "object", "value": null });
+        let refusal = json!({ "type": "string", "value": "it is a teapot" });
+        for (wanted, as_options, reply) in [
+            (json!(["hello"]), false, ok.clone()),
+            (json!([""]), false, ok),
+            (json!(["a", "b"]), true, refusal),
+        ] {
+            let params = serve_call(&mut mock, reply).await;
+            assert_eq!(params["functionDeclaration"], FILL_JS);
+            assert_eq!(
+                params["arguments"],
+                json!([{ "objectId": "R1" }, { "value": wanted }, { "value": as_options }])
+            );
+        }
 
-        fut.await.unwrap().unwrap();
-        conn.shutdown();
-    }
-
-    #[tokio::test]
-    async fn clear_uses_native_setter_with_empty() {
-        let (mut mock, conn) = MockConnection::pair();
-        let sess = SessionHandle::new(conn.clone(), "S1");
-        let tab = Tab::new_for_test(sess);
-        let el = Element::from_jsret(tab, 7, "R1".to_string());
-
-        let fut = tokio::spawn({
-            let e = el.clone();
-            async move { e.clear().await }
-        });
-
-        let id = expect(&mut mock, "Runtime.callFunctionOn").await;
-        let sent = mock.last_sent();
-        let decl = sent["params"]["functionDeclaration"].as_str().unwrap();
-        // `clear` routes through the same native-setter JS as `set_value`,
-        // assigning an empty string.
-        assert!(decl.contains("getOwnPropertyDescriptor"));
-        assert!(decl.contains(".set.call"));
-        assert!(decl.contains("HTMLTextAreaElement"));
-        assert!(decl.contains("HTMLInputElement"));
-        assert!(decl.contains("'input'"));
-        assert!(decl.contains("'change'"));
-        // The cleared value is the empty string, passed at arguments[1] — and
-        // read there, since the leading parameter absorbs the prepended
-        // element handle.
-        let args = sent["params"]["arguments"].as_array().unwrap();
-        assert_eq!(args.len(), 2);
-        assert_eq!(args[0]["objectId"], "R1");
-        assert_eq!(args[1]["value"], "");
-        assert_eq!(js_params(decl), vec!["el", "v"]);
-        mock.reply(id, json!({ "result": { "type": "undefined" } }))
-            .await;
-
-        fut.await.unwrap().unwrap();
+        match fut.await.unwrap() {
+            Err(ZendriverError::NotFillable(reason)) => assert_eq!(reason, "it is a teapot"),
+            other => panic!("expected NotFillable, got {other:?}"),
+        }
         conn.shutdown();
     }
 
@@ -1370,34 +1417,15 @@ mod tests {
             async move { e.clear_by_deleting().await }
         });
 
-        // Step 1: explicit focus() — scroll_into_view, actionability gate
-        // (visible → enabled), then this.focus(). The scroll leads because
-        // the visibility gate is a viewport check: a field under the fold
-        // fails it outright without one.
-        serve_scroll_into_view(&mut mock).await;
-        serve_gate_probes(&mut mock, ActionabilityCheck::TEXT_INPUT).await;
-        let id = expect(&mut mock, "Runtime.callFunctionOn").await;
-        let sent = mock.last_sent();
-        assert!(
-            sent["params"]["functionDeclaration"]
-                .as_str()
-                .unwrap()
-                .contains("this.focus()")
-        );
-        mock.reply(id, json!({ "result": { "type": "undefined" } }))
-            .await;
+        // Step 1: the focus.
+        serve_focus(&mut mock).await;
 
         // Step 2: select-all chord via press_with(Key::Char('a'), Ctrl|Meta).
-        // press_with focuses first (scroll, gate visible → enabled, then
-        // this.focus()), then emits the chord. Since A2 (full keyboard parity) press_with
-        // dispatches the modifier as REAL wrapper key events, so the chord is
-        // four dispatches: modifier keyDown → 'a' keyDown → 'a' keyUp →
-        // modifier keyUp. Ctrl on Windows/Linux, Meta on macOS.
-        serve_scroll_into_view(&mut mock).await;
-        serve_gate_probes(&mut mock, ActionabilityCheck::TEXT_INPUT).await;
-        let id = expect(&mut mock, "Runtime.callFunctionOn").await;
-        mock.reply(id, json!({ "result": { "type": "undefined" } }))
-            .await;
+        // press_with focuses first, then emits the chord, with the modifier as
+        // real key events of its own, so in four dispatches: modifier keyDown →
+        // 'a' keyDown → 'a' keyUp → modifier keyUp. Ctrl on Windows/Linux, Meta
+        // on macOS.
+        serve_focus(&mut mock).await;
         let ctrl = i64::from(KeyModifiers::CTRL.cdp_bits());
         let meta = i64::from(KeyModifiers::META.cdp_bits());
         // 1: modifier keyDown (Meta or Control).
@@ -1447,18 +1475,12 @@ mod tests {
 
         // Step 4: with reported length 0 the impl still presses Backspace a
         // small fixed slack number of times so a near-empty field still gets
-        // a couple of deletes. Each press(Backspace) re-focuses (scroll,
-        // gate: visible → enabled, then this.focus()) then dispatches
-        // rawKeyDown + keyUp for the Backspace virtual key. The whole
-        // sequence is deterministic; drive every frame explicitly.
+        // a couple of deletes. Each press(Backspace) re-focuses, then
+        // dispatches rawKeyDown + keyUp for the Backspace virtual key. The
+        // whole sequence is deterministic; drive every frame explicitly.
         let mut saw_backspace = false;
         for _ in 0..CLEAR_BY_DELETING_SLACK {
-            // press(Backspace) focus: scroll + 2 gate probes + this.focus().
-            serve_scroll_into_view(&mut mock).await;
-            serve_gate_probes(&mut mock, ActionabilityCheck::TEXT_INPUT).await;
-            let id = expect(&mut mock, "Runtime.callFunctionOn").await;
-            mock.reply(id, json!({ "result": { "type": "undefined" } }))
-                .await;
+            serve_focus(&mut mock).await;
             // rawKeyDown for Backspace (never forward Delete).
             let id = expect(&mut mock, "Input.dispatchKeyEvent").await;
             let sent = mock.last_sent();

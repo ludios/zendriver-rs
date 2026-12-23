@@ -516,6 +516,7 @@ pub async fn zendriver::element::Element::hover(&self) -> zendriver::error::Resu
 pub async fn zendriver::element::Element::hover_fast(&self) -> zendriver::error::Result<()>
 pub async fn zendriver::element::Element::mouse_drag(&self, (f64, f64), usize) -> zendriver::error::Result<()>
 pub async fn zendriver::element::Element::scroll_into_view(&self) -> zendriver::error::Result<()>
+pub async fn zendriver::element::Element::select_options<S: core::convert::AsRef<str>>(&self, &[S]) -> zendriver::error::Result<()>
 pub async fn zendriver::element::Element::set_text(&self, impl core::convert::AsRef<str>) -> zendriver::error::Result<()>
 pub async fn zendriver::element::Element::set_value(&self, impl core::convert::AsRef<str>) -> zendriver::error::Result<()>
 pub async fn zendriver::element::Element::tap(&self) -> zendriver::error::Result<()>
@@ -616,6 +617,7 @@ pub zendriver::error::ZendriverError::JsException(alloc::string::String)
 pub zendriver::error::ZendriverError::Navigation(alloc::string::String)
 pub zendriver::error::ZendriverError::NetworkMonitor(alloc::string::String)
 pub zendriver::error::ZendriverError::NotActionable(core::time::Duration, alloc::string::String)
+pub zendriver::error::ZendriverError::NotFillable(alloc::string::String)
 pub zendriver::error::ZendriverError::NotRefreshable
 pub zendriver::error::ZendriverError::PersonaSeed
 pub zendriver::error::ZendriverError::PersonaSeed::path: std::path::PathBuf
@@ -3012,6 +3014,7 @@ pub zendriver::ZendriverError::JsException(alloc::string::String)
 pub zendriver::ZendriverError::Navigation(alloc::string::String)
 pub zendriver::ZendriverError::NetworkMonitor(alloc::string::String)
 pub zendriver::ZendriverError::NotActionable(core::time::Duration, alloc::string::String)
+pub zendriver::ZendriverError::NotFillable(alloc::string::String)
 pub zendriver::ZendriverError::NotRefreshable
 pub zendriver::ZendriverError::PersonaSeed
 pub zendriver::ZendriverError::PersonaSeed::path: std::path::PathBuf
@@ -3431,6 +3434,7 @@ pub async fn zendriver::element::Element::hover(&self) -> zendriver::error::Resu
 pub async fn zendriver::element::Element::hover_fast(&self) -> zendriver::error::Result<()>
 pub async fn zendriver::element::Element::mouse_drag(&self, (f64, f64), usize) -> zendriver::error::Result<()>
 pub async fn zendriver::element::Element::scroll_into_view(&self) -> zendriver::error::Result<()>
+pub async fn zendriver::element::Element::select_options<S: core::convert::AsRef<str>>(&self, &[S]) -> zendriver::error::Result<()>
 pub async fn zendriver::element::Element::set_text(&self, impl core::convert::AsRef<str>) -> zendriver::error::Result<()>
 pub async fn zendriver::element::Element::set_value(&self, impl core::convert::AsRef<str>) -> zendriver::error::Result<()>
 pub async fn zendriver::element::Element::tap(&self) -> zendriver::error::Result<()>

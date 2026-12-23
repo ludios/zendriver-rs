@@ -1372,3 +1372,16 @@ excluded = "Transport type behind Dialog, for callers of SessionHandle; the tool
 [[entry]]
 api = "zendriver::DialogClaim"
 excluded = "Transport type behind Tab::expect_dialog, for callers of SessionHandle"
+
+# ── Filling a field ────────────────────────────────────────────────────────
+[[entry]]
+api = "zendriver::element::Element::select_options"
+covered = "browser_select_option"
+
+[[entry]]
+api = "zendriver::error::ZendriverError::NotFillable"
+excluded = "error variant, not an operation; an element that can't take the text or the value, surfaced as a failure of browser_type / browser_key_sequence / browser_set_value / browser_select_option / browser_clear"
+
+[[entry]]
+api = "zendriver::ZendriverError::NotFillable"
+excluded = "crate-root re-export of the above variant; same failure surface"

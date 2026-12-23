@@ -1,5 +1,5 @@
 //! Element action handlers — `browser_click`, `_hover`, `_type`, `_press`,
-//! `_set_value`, `_clear`, `_focus`, `_scroll_into_view`, `_upload`.
+//! `_set_value`, `_select_option`, `_clear`, `_focus`, `_scroll_into_view`, `_upload`.
 //!
 //! Every handler shares the same skeleton:
 //!
@@ -778,6 +778,33 @@ pub async fn set_value(
     Ok(AckOutput::on(&tab))
 }
 
+// ---------- browser_select_option ----------------------------------------
+
+/// Input for `browser_select_option`.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SelectOptionInput {
+    #[serde(flatten)]
+    pub selector: Selector,
+    /// The options to choose, each by its `value` attribute or, if no option
+    /// has that value, by its label, the text that a person sees. Exactly
+    /// one, except for a `<select multiple>`, where the options that you
+    /// don't name are deselected.
+    pub values: Vec<String>,
+}
+
+/// Choose options in a `<select>`.
+pub async fn select_option(
+    state: Arc<Mutex<SessionState>>,
+    input: SelectOptionInput,
+) -> Result<AckOutput, McpServerError> {
+    let s = state.lock().await;
+    let tab = current_tab(&s).await?;
+    let el = resolve(&tab, &input.selector).await?;
+    el.select_options(&input.values).await?;
+    Ok(AckOutput::on(&tab))
+}
+
 // ---------- browser_clear ------------------------------------------------
 
 /// How `browser_clear` empties an element.
@@ -1016,6 +1043,20 @@ mod tests {
                 selector: css("input"),
                 value: "rust async".into(),
                 mode: SetValueMode::Value,
+            },
+        )
+        .await
+        .expect_err("must error without an open browser");
+        assert_suggests_browser_open(&err);
+    }
+
+    #[tokio::test]
+    async fn select_option_with_no_browser_suggests_browser_open() {
+        let err = select_option(
+            fresh(),
+            SelectOptionInput {
+                selector: css("select"),
+                values: vec!["Japan".into()],
             },
         )
         .await
