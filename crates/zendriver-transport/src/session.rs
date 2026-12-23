@@ -15,7 +15,7 @@ use serde_json::Value;
 use crate::connection::Connection;
 use crate::dialogs::{self, Answer, DialogClaim, DialogInfo};
 use crate::error::CallError;
-use crate::routes::{self, SessionEvents};
+use crate::routes::{self, SessionEnd, SessionEvents};
 
 /// The JSON-RPC code with which Chrome, too, refuses to answer a dialog that
 /// isn't open.
@@ -86,6 +86,13 @@ impl SessionHandle {
     /// session, whose frames carry no `sessionId` on the wire.
     pub fn session_id(&self) -> Option<&str> {
         self.inner.session_id.as_deref()
+    }
+
+    /// Why this session has ended, or `None` if it goes on: the reason that a
+    /// stream of [`Self::events`] would end with.
+    #[must_use]
+    pub fn end(&self) -> Option<SessionEnd> {
+        routes::lock(&self.inner.conn.inner.routes).end(self.session_id(), self.inner.generation)
     }
 
     /// Borrow the underlying [`Connection`].
@@ -415,6 +422,7 @@ mod tests {
             SessionEnd::Detached,
             "a later subscription ends at once"
         );
+        assert_eq!(sess.end(), Some(SessionEnd::Detached));
     }
 
     /// Through the actor: a reconnect ends a flat session's stream, and a

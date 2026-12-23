@@ -202,31 +202,40 @@ impl Routes {
         self.capacity = capacity;
     }
 
-    /// Add a subscriber to the events of the session `session_id` whose
-    /// method is one of `methods`.
+    /// Why the session `session_id` has ended, or `None` if it goes on: the
+    /// first reason that applies of `Reconnected` if the session belongs to an
+    /// earlier generation, `Detached` if Chrome detached it, and otherwise the
+    /// end of the current generation.
     ///
     /// `handle_generation` is the generation in which the session was
     /// attached: a flat session of an earlier generation is gone.
+    pub(crate) fn end(
+        &self,
+        session_id: Option<&str>,
+        handle_generation: u64,
+    ) -> Option<SessionEnd> {
+        if session_id.is_some() && handle_generation != self.generation {
+            Some(SessionEnd::Reconnected)
+        } else if session_id.is_some_and(|id| self.detached.contains(id)) {
+            Some(SessionEnd::Detached)
+        } else {
+            self.ended
+        }
+    }
+
+    /// Add a subscriber to the events of the session `session_id` whose
+    /// method is one of `methods`. A subscription to a session that has ended
+    /// ends at once, with the reason that [`Self::end`] gives.
     ///
-    /// A subscription to a session that has ended ends at once, with the
-    /// first reason that applies: `Reconnected` if the session belongs to an
-    /// earlier generation, `Detached` if Chrome detached it, and otherwise
-    /// the end of the current generation.
+    /// `handle_generation` is the generation in which the session was
+    /// attached.
     pub(crate) fn subscribe(
         &mut self,
         session_id: Option<&str>,
         handle_generation: u64,
         methods: &[&'static str],
     ) -> SessionEvents {
-        let mut end = None;
-        if session_id.is_some() && handle_generation != self.generation {
-            end = Some(SessionEnd::Reconnected);
-        } else if session_id.is_some_and(|id| self.detached.contains(id)) {
-            end = Some(SessionEnd::Detached);
-        } else if let Some(ended) = self.ended {
-            end = Some(ended);
-        }
-        if let Some(end) = end {
+        if let Some(end) = self.end(session_id, handle_generation) {
             return SessionEvents::ended(end);
         }
 

@@ -619,6 +619,10 @@ api = "zendriver::SessionEnd"
 excluded = "Stream-returning subscription; not a request/response tool"
 
 [[entry]]
+api = "zendriver::SessionHandle::end"
+excluded = "how a CDP session ended, for callers of SessionHandle; a tool on a closed tab gives an error that says so"
+
+[[entry]]
 api = "zendriver::PausedSession::session_handle"
 excluded = "constructor on the TargetObserver argument; advanced transport surface, no distinct MCP tool"
 

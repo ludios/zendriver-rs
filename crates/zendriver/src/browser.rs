@@ -2338,7 +2338,8 @@ pub(crate) struct BrowserInner {
     /// session and must leave the process alone — `close()` only shuts down
     /// the transport, and no `Child` is held so `kill_on_drop` never fires).
     pub(crate) owns_process: bool,
-    /// Browser-wide tab registry keyed by `sessionId`. Populated by the
+    /// Browser-wide tab registry keyed by each tab's own `sessionId`, with one
+    /// tab for a target. Populated by the
     /// [`TabRegistrar`] observer on `Target.attachedToTarget` (the main tab
     /// included); pruned on `Target.detachedFromTarget`. Used by `Browser::new_tab` to discover
     /// the [`Tab`] handle for a freshly-created page target and by
@@ -2801,6 +2802,13 @@ fn is_chrome_page(url: &str) -> bool {
         || url.starts_with("chrome-untrusted://")
 }
 
+/// Whether one of `tabs`, a registry like [`BrowserInner::tabs`], is a tab of
+/// the target `target_id` whose session goes on.
+fn has_live_tab(tabs: &HashMap<String, Tab>, target_id: &str) -> bool {
+    tabs.values()
+        .any(|tab| tab.target_id() == target_id && tab.session().end().is_none())
+}
+
 /// [`TargetObserver`] that maintains [`BrowserInner::tabs`] in step with
 /// CDP target lifecycle events.
 ///
@@ -2822,13 +2830,13 @@ fn is_chrome_page(url: &str) -> bool {
 /// `Tab` is inserted into [`BrowserInner::tabs`] (and therefore becomes
 /// visible to [`Browser::tabs`] / is handed back from
 /// [`Browser::new_tab`]) only after every other observer has finished
-/// running against that target. Callers never see a page before its
-/// stealth/user/shadow-root setup has applied — the transport actor runs
-/// observers serially in registration order, so by the time this observer
-/// runs, the rest of the chain has already completed.
+/// running against that target. The transport actor runs observers serially in
+/// registration order, so by the time this observer runs, the rest of the
+/// chain has already completed, and callers never see a page before its
+/// stealth/user/shadow-root setup has applied.
 ///
-/// For a tab that can't reach its opener, as a `target="_blank"` link opens
-/// it, the rest of the chain has sent its setup, and Chrome answers only once
+/// Except a tab that can't reach its opener, as a `target="_blank"` link opens
+/// it: the rest of the chain has only sent its setup, and Chrome answers once
 /// the tab's site has responded ([`PausedSession::apply`]). That may take
 /// forever, so the tab is registered before that, for a caller to see it and
 /// close it. [`crate::tab::Setup`] says whether the answers have come;
@@ -2836,13 +2844,14 @@ fn is_chrome_page(url: &str) -> bool {
 ///
 /// This barrier only holds when every earlier observer actually reaches
 /// completion. An earlier observer's `Err`/panic/`Required`-policy timeout
-/// detaches the target (`Target.detachFromTarget`) and stops the chain —
-/// this observer correctly never runs, and there is no live target to leak.
+/// fails the target's setup (the transport detaches the target, or closes it)
+/// and stops the chain — this observer correctly never runs, and there is no
+/// live target to leak.
 /// But an earlier observer with [`zendriver_transport::ObserverFailurePolicy::BestEffort`]
 /// that *times out* does **not** stop the chain: the transport actor skips
 /// only that one observer and continues on to the rest, including this
 /// registrar — see `handle_target_attached` in `zendriver_transport::actor`.
-/// So "skip the registrar" happens only on detach, never on a bare
+/// So "skip the registrar" happens only when the setup fails, never on a bare
 /// `BestEffort` timeout.
 pub(crate) struct TabRegistrar {
     browser: OnceLock<Weak<BrowserInner>>,
@@ -2932,24 +2941,12 @@ impl TargetObserver for TabRegistrar {
                     return Ok(());
                 }
 
-                // A target that already has a tab keeps it, should Chrome
-                // attach it again under another sessionId: a second `Tab`
-                // would be a second owner of the target's `Fetch` and
-                // trackers. Only the registry's key moves to the new
-                // sessionId.
-                {
-                    let target_id = &session.target_info.target_id;
-                    let mut tabs = browser.tabs.write().await;
-                    let old_key = tabs
-                        .iter()
-                        .find(|(_, t)| t.target_id() == target_id)
-                        .map(|(key, _)| key.clone());
-                    if let Some(old_key) = old_key {
-                        if let Some(tab) = tabs.remove(&old_key) {
-                            tabs.insert(session.session_id.to_string(), tab);
-                        }
-                        return Ok(());
-                    }
+                // A target that already has a tab keeps it, should another
+                // session be attached to it: a second `Tab` would be a second
+                // owner of the target's `Fetch` and trackers.
+                let target_id = &session.target_info.target_id;
+                if has_live_tab(&*browser.tabs.read().await, target_id) {
+                    return Ok(());
                 }
 
                 let input = InputController::new(self.input_profile.clone());
@@ -2973,11 +2970,11 @@ impl TargetObserver for TabRegistrar {
                     tab.arm_first_load().await;
                     session.apply("Page.enable", json!({})).await?;
                 }
-                // Network on, acknowledged (within a budget), before the tab
-                // is registered — and so before `new_tab` returns it: see
-                // `Tab::enable_network`. A target that is gone already (a
-                // popup that closed itself, say) is nothing to register, and
-                // nothing to detach.
+                // Network on, acknowledged (within a budget) if Chrome answers
+                // yet, before the tab is registered — and so before `new_tab`
+                // returns it: see `Tab::enable_network`. A target that is gone
+                // already (a popup that closed itself, say) is nothing to
+                // register, and nothing to detach.
                 let enabled = if session.answers_while_paused() {
                     tab.enable_network().await.map_err(ObserverError::from)
                 } else {
@@ -2999,9 +2996,8 @@ impl TargetObserver for TabRegistrar {
 
                 // Before the target runs (the observer chain resumes it
                 // after this), so the page's first request is intercepted.
-                // Bounded, like the wait for `Network.enable`, to stay well
-                // under the observer timeout, whose expiry detaches the
-                // target.
+                // Bounded, to stay well under the observer timeout, whose
+                // expiry fails the target's setup.
                 #[cfg(feature = "interception")]
                 {
                     const INTERCEPT_BUDGET: std::time::Duration = std::time::Duration::from_secs(2);
@@ -3024,12 +3020,16 @@ impl TargetObserver for TabRegistrar {
                     }
                 }
 
-                // Dedupe by `target_id` once more: another attach of the same
-                // target may have registered a tab while this one was being
-                // built.
-                let target_id_str = session.target_info.target_id.clone();
+                // While the tab was being built, its session may have ended
+                // (and then nothing would remove it from the registry any
+                // more: the transport notes the end before it tells
+                // `on_target_detached`, which waits for this lock), or another
+                // attach of its target may have registered a tab.
                 let mut tabs = browser.tabs.write().await;
-                tabs.retain(|_, t| t.target_id() != target_id_str);
+                if tab.session().end().is_some() || has_live_tab(&tabs, target_id) {
+                    return Ok(());
+                }
+                tabs.retain(|_, t| t.target_id() != target_id);
                 tabs.insert(session.session_id.to_string(), tab);
                 drop(tabs);
                 // Wake any `new_tab_at` callers waiting on this insert.
@@ -3207,13 +3207,13 @@ impl TargetObserver for PagesAndIframesOnly {
 ///
 /// The barrier is preserved by how the transport actor treats observer
 /// failure: an `Err`, a panic, or a `Required`-policy timeout from any
-/// observer ahead of the registrar detaches the target and stops the chain
+/// observer ahead of the registrar fails the target's setup and stops the chain
 /// outright, so the registrar correctly never runs (there's no live target
 /// left to register). A [`zendriver_transport::ObserverFailurePolicy::BestEffort`]
 /// observer that *times out*, however, does not stop the chain — the actor
 /// skips only that observer and continues on to the rest, registrar
-/// included. So the registrar is skipped exactly when the target is
-/// detached, never merely because an earlier best-effort observer was slow.
+/// included. So the registrar is skipped exactly when the setup fails, never
+/// merely because an earlier best-effort observer was slow.
 ///
 /// Shared by [`BrowserBuilder::launch`] and [`BrowserBuilder::connect`] so
 /// both paths order the chain identically. Factored out as a small, pure,
@@ -8110,6 +8110,56 @@ mod tests {
         mock.reply(release_id, json!({})).await;
         wait_for_tabs(&inner, 2).await;
         assert!(inner.tabs.read().await.contains_key("S2"));
+    }
+
+    /// A second session attached to a target leaves its tab in the registry
+    /// as it is, and so does the end of that session.
+    #[tokio::test]
+    async fn registrar_keeps_a_tab_when_another_session_of_its_target_comes_and_goes() {
+        let (mut mock, inner) = registrar_with_an_attached_page().await;
+        answer_network_enable(&mut mock).await;
+        wait_for_tabs(&inner, 2).await;
+
+        emit_page_attach(&mock, "T2", "S9", "about:blank").await;
+        commands_within(&mut mock, Duration::from_millis(100)).await;
+        let detached = json!({ "sessionId": "S9", "targetId": "T2" });
+        mock.emit_event("Target.detachedFromTarget", detached).await;
+        commands_within(&mut mock, Duration::from_millis(100)).await;
+        let tabs = inner.tabs.read().await;
+        assert_eq!(tabs.len(), 2);
+        assert_eq!(tabs["S2"].session().session_id(), Some("S2"));
+    }
+
+    /// A tab that a link opened isn't registered if it has closed while the
+    /// observers ran. (Nothing would remove it from the registry any more.)
+    #[tokio::test]
+    async fn registrar_doesnt_register_a_links_tab_that_has_closed() {
+        let gate = Arc::new(tokio::sync::Notify::new());
+        let registrar = Arc::new(TabRegistrar::new(zendriver_stealth::InputProfile::native()));
+        let (mut mock, conn) =
+            zendriver_transport::testing::MockConnection::pair_with_observers(vec![
+                Arc::new(Gate(gate.clone())) as Arc<dyn TargetObserver>,
+                registrar.clone(),
+            ]);
+        let inner = test_only_inner_from_conn(conn);
+        registrar.set_browser(Arc::downgrade(&inner));
+        let target = json!({
+            "targetId": "T2", "type": "page", "url": "", "attached": true,
+            "openerId": "T1", "canAccessOpener": false,
+        });
+        let attached = json!({
+            "sessionId": "S2", "targetInfo": target, "waitingForDebugger": true,
+        });
+        mock.emit_event("Target.attachedToTarget", attached).await;
+        commands_within(&mut mock, Duration::from_millis(100)).await;
+        let detached = json!({ "sessionId": "S2", "targetId": "T2" });
+        mock.emit_event("Target.detachedFromTarget", detached).await;
+        commands_within(&mut mock, Duration::from_millis(100)).await;
+
+        gate.notify_one();
+        let sent = commands_within(&mut mock, Duration::from_millis(300)).await;
+        assert!(sent.iter().any(|m| m == "Network.enable"), "{sent:?}");
+        assert_eq!(inner.tabs.read().await.len(), 1);
     }
 
     /// A page target whose `Network.enable` Chrome refuses is detached, and
