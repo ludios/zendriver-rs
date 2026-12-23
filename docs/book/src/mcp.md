@@ -285,5 +285,7 @@ live via `browser_set_stealth_profile` (takes effect on the next
 - **HTTP smoke test** binds `127.0.0.1:18765` by convention — if your
   environment has that port taken, set a different port via `--http`.
 - **Real-Chrome integration tests** are gated behind cargo feature
-  `integration-tests` and `#[ignore]` markers: run via
-  `cargo test -p zendriver-mcp --features integration-tests -- --ignored`.
+  `integration-tests`: run them via
+  `cargo test -p zendriver-mcp --features integration-tests`. Append
+  `-- --include-ignored` to also run the `#[ignore]`d ones, many of which
+  load live sites, and a few of which reproduce open bugs (`known_bug_*`).
