@@ -292,7 +292,7 @@ impl ZendriverServer {
     /// Resolve a Selector to one element and return its descriptor.
     #[tool(
         name = "browser_find",
-        description = "Resolve a Selector to a single element on the current tab. Selector supports single-selector mode (css/xpath/text/text_exact/text_regex/role) or predicate mode (tag + attrs + text* combinable AND-ed filters). Returns `{ found: false, element: null }` when no element matches within the selector's timeout (instead of an error) — agents can branch on existence without try/catch. A selector whose css, xpath or regex the page can't run is an error instead."
+        description = "Resolve a Selector to a single element on the current tab. Selector supports single-selector mode (css/xpath/text/text_exact/text_regex/role) or predicate mode (tag + attrs + text* combinable AND-ed filters). Returns `{ found: false }` when no element matches within the selector's timeout (instead of an error) — agents can branch on existence without try/catch. A selector whose css, xpath or regex the page can't run is an error instead."
     )]
     pub async fn browser_find(
         &self,

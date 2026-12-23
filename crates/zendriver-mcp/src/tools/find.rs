@@ -393,9 +393,8 @@ pub struct FindOutput {
 
 /// Resolve a Selector to a single element and return its descriptor.
 ///
-/// Distinct from `browser_element_state` in that "not found" is reported
-/// as `{ found: false, element: null }` rather than an error — easier for
-/// agents that want to branch on existence without try/catch.
+/// "Not found" is reported as `{ found: false }` rather than an error — easier
+/// for agents that want to branch on existence without try/catch.
 pub async fn find(
     state: Arc<Mutex<SessionState>>,
     input: FindInput,

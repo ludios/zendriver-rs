@@ -444,7 +444,7 @@ pub async fn stop(
     Ok(StopOutput { stopped: true })
 }
 
-/// The error of a `read` / `stop` against a handle that isn't registered.
+/// The error of a `read` against a handle that isn't registered.
 fn unknown_handle(handle: &str) -> McpServerError {
     McpServerError::InvalidInput(format!(
         "unknown monitor handle `{handle}`. Start one with `browser_monitor_start`; the handle may have already been stopped."

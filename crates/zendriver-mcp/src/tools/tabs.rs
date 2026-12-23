@@ -163,12 +163,8 @@ pub struct TabSwitchInput {
 
 /// Switch the session's current tab to `tab_id`.
 ///
-/// Validates the id against the live tab list first — if not found,
-/// returns [`McpServerError::NoCurrentTab`] (which suggests
-/// `browser_tab_new`) plus an error message pointing at
-/// `browser_tab_list`. We deliberately surface a richer message than the
-/// canonical `NoCurrentTab` carries: the agent's most likely next step is
-/// to re-enumerate tabs, not open a new one.
+/// Validates the id against the live tab list first — if not found, returns
+/// `ZendriverError::TabNotFound`, whose text points at `browser_tab_list`.
 pub async fn switch(
     state: Arc<Mutex<SessionState>>,
     input: TabSwitchInput,

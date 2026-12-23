@@ -22,7 +22,7 @@
 //! entirely. The test therefore accepts any of the four terminal
 //! outcomes (`already_clear`, `solved`, `challenge_gone`, `timeout`) as a
 //! pass and only fails on a structural error, which surfaces here as a
-//! `call_tool` failure. Use it as
+//! `try_call_tool` failure. Use it as
 //! a manual smoke when iterating on cloudflare integration, not as a CI
 //! gate.
 

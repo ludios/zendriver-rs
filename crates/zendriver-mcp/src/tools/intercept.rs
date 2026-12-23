@@ -485,7 +485,7 @@ fn rule_id(id: &str) -> Result<RuleId, McpServerError> {
         .map_err(|_| McpServerError::RuleNotFound(id.into()))
 }
 
-/// `e` as the error of a tool; an id naming no entry is `RuleNotFound`.
+/// `e` as the error of a tool; an id that doesn't name an entry is `RuleNotFound`.
 fn intercept_err(e: InterceptionError) -> McpServerError {
     match e {
         InterceptionError::NoSuchRule(id) => McpServerError::RuleNotFound(id.to_string()),

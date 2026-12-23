@@ -118,7 +118,7 @@ bare `(?i)` prefix). The same `(?i:…)` group is the only way to make
 in both modes (so a lookbehind such as `(?<=Total: )\d+` works). A
 selector whose css, xpath or regex the page can't run is an error that
 quotes the browser's message, rather than `found: false`. `browser_pdf`
-/ `_save_mhtml` / `_download` return a binary-output shape (`{
+and `browser_save_mhtml` return a binary-output shape (`{
 byte_len, saved_path? , base64? }`): bytes go to `save_path` on the MCP
 host when given, else base64-inline (capped at 5 MiB). The default
 build enables `interception` / `expect` / `cloudflare` / `imperva` /
@@ -288,7 +288,7 @@ live via `browser_set_stealth_profile` (takes effect on the next
 - **A tool that fails returns a result with `isError: true`**, a wrong
   argument included. Its text says what went wrong and, where another tool
   can help, names that tool (a missing element suggests a look at the page
-  with `browser_html`, say). Only a call that reaches no tool, such as one
+  with `browser_html`, say). A call that doesn't reach a tool, such as one
   to an unknown tool, is a JSON-RPC error.
 - **HTTP smoke test** binds `127.0.0.1:18765` by convention — if your
   environment has that port taken, set a different port via `--http`.

@@ -178,7 +178,7 @@ No manual MCP config — the plugin bundles the server plus scraping skills, the
   - `browser_intercept_*` — continue/block/redirect/respond/modify requests via CDP `Fetch.*`, as one ordered list per tab that the agent reads and places each rule in (ahead of or behind the tracker blocking)
   - `browser_expect_register / _await` — Playwright-style "wait for response/dialog/download" matchers, split across MCP calls so the agent can act in between
   - `browser_install_chrome` — pull a pinned Chrome-for-Testing build on demand
-- **Actionable errors** — a failed call returns a result with `isError: true`, whose text says what went wrong and, where another tool can help, names that tool (e.g. "No element matched … Try `browser_html` to inspect current page.")
+- **Actionable errors** — a tool that fails returns a result with `isError: true`, whose text says what went wrong and, where another tool can help, names that tool (e.g. "No element matched … Try `browser_html` to inspect current page.")
 
 See the [MCP chapter](https://turtiesocks.github.io/zendriver-rs/mcp.html) for the full tool reference, CLI flags, HTTP-mode operator notes, and troubleshooting guide.
 
