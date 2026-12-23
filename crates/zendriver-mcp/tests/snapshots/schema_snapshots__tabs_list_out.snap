@@ -48,6 +48,11 @@ $defs:
       is_current:
         description: "`true` iff this tab is the session's current focused tab."
         type: boolean
+      opener_id:
+        description: "The id of the tab whose page opened this one (a `target=\"_blank\"`\nlink, `window.open`), if a page did. That tab may be closed by now."
+        type:
+          - string
+          - "null"
       title:
         description: "Live tab title (best-effort; empty string on transient lookup\nfailure)."
         type: string

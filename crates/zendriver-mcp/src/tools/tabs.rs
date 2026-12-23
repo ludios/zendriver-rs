@@ -57,6 +57,10 @@ pub struct TabSummary {
     pub title: String,
     /// `true` iff this tab is the session's current focused tab.
     pub is_current: bool,
+    /// The id of the tab whose page opened this one (a `target="_blank"`
+    /// link, `window.open`), if a page did. That tab may be closed by now.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub opener_id: Option<String>,
     /// The JavaScript dialog that the tab shows now, if there is one. To
     /// answer it, switch to the tab and call `browser_handle_dialog`.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -75,6 +79,7 @@ async fn summarize_tab(tab: &zendriver::Tab, current_tab_id: Option<&str>) -> Ta
         url,
         title,
         is_current,
+        opener_id: tab.opener_id().map(str::to_owned),
         dialog: OpenDialog::on(tab),
     }
 }

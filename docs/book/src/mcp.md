@@ -151,6 +151,18 @@ moment it opens, for example so that `browser_evaluate_main` can return what
 and a `dialog_action` first. See [Dialogs](./expect.md#dialogs) for the rules
 and their limits.
 
+When a click, a tap or a key press makes the page open a tab (a
+`target="_blank"` link, `window.open`), the result describes the new tab in
+its `opened_tab` field: the `id`, the `url` (absent if the site hasn't
+responded yet), a `dialog` that it shows, and, if the tab has closed again (as
+it does when the link is a download), the reason in `closed`. The current tab
+stays the same, so call `browser_tab_switch` with that `id` to work with the
+new one. The field is absent if the page's script opens the tab only later, or
+if the click was a Ctrl, Shift or middle click, for which Chrome doesn't name
+the opener: `browser_tab_list` shows such a tab too. There, a tab's
+`opener_id` is the id of the tab whose page opened it. See
+[Tabs that a page opens](./multi-tab.md#tabs-that-a-page-opens).
+
 Full JSON Schema for every tool's input + output is captured in
 `crates/zendriver-mcp/tests/snapshots/` and changes there require an
 explicit `cargo insta accept` — the wire shape is reviewed.

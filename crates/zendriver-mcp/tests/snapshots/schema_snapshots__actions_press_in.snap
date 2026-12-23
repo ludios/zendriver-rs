@@ -80,7 +80,7 @@ properties:
     type: boolean
     default: true
   wait_for_navigation:
-    description: "When `true`, wait for the next navigation of the page after the key\npress (Enter in a form, say), armed before it: the reply comes once\nthe new document has loaded. A navigation that stays in the document\n(`pushState`, a fragment) ends the wait at once; one that fails is an\nerror; none within `navigation_timeout_ms` is a timeout. A JavaScript\ndialog ends the wait too: answer it, then use `browser_wait_for_url`.\nDefault: `false`."
+    description: "When `true`, wait for the page that the key press leads to (Enter in\na form, say), armed before it: the reply comes once the new document\nhas loaded, in this tab or in a new one, which `opened_tab` then\ndescribes. A navigation that stays in the document (`pushState`, a\nfragment) ends the wait at once; one that fails is an error; none\nwithin `navigation_timeout_ms` is a timeout. A JavaScript dialog ends\nthe wait too: answer it, then use `browser_wait_for_url`. Default:\n`false`."
     type: boolean
     default: false
   xpath:

@@ -137,6 +137,7 @@ schema_snap!(reads_resource_match, tools::reads::ResourceMatch);
 // ---------- actions --------------------------------------------------------
 
 schema_snap!(actions_ack_out, tools::actions::AckOutput);
+schema_snap!(actions_action_out, tools::actions::ActionOutput);
 schema_snap!(actions_mouse_button_arg, tools::actions::MouseButtonArg);
 schema_snap!(actions_click_in, tools::actions::ClickInput);
 schema_snap!(actions_hover_in, tools::actions::HoverInput);

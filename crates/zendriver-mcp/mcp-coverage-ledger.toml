@@ -1169,15 +1169,15 @@ covered = "browser_wait_for_url"
 # ── Tabs that a page opens: Tab::expect_popup / Tab::opener_id ─────────────
 [[entry]]
 api = "zendriver::popup"
-covered = "browser_click / browser_tap / browser_press / browser_key_sequence (opened_tab in their output)"
+covered = "browser_click / browser_tap / browser_press / browser_key_sequence / browser_mouse (opened_tab in their output)"
 
 [[entry]]
 api = "zendriver::PopupExpectation"
-covered = "browser_click / browser_tap / browser_press / browser_key_sequence (opened_tab in their output)"
+covered = "browser_click / browser_tap / browser_press / browser_key_sequence / browser_mouse (opened_tab in their output)"
 
 [[entry]]
 api = "zendriver::tab::Tab::expect_popup"
-covered = "browser_click / browser_tap / browser_press / browser_key_sequence (opened_tab in their output)"
+covered = "browser_click / browser_tap / browser_press / browser_key_sequence / browser_mouse (opened_tab in their output)"
 
 [[entry]]
 api = "zendriver::tab::Tab::opener_id"

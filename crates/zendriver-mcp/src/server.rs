@@ -200,7 +200,7 @@ impl ZendriverServer {
     /// Enumerate all live tabs.
     #[tool(
         name = "browser_tab_list",
-        description = "Enumerate all live tabs. Each entry includes the CDP target id, URL, title, and an `is_current` flag relative to the session's focused tab."
+        description = "Enumerate all live tabs. Each entry includes the CDP target id, URL, title, an `is_current` flag relative to the session's focused tab, and `opener_id` if another tab's page opened it."
     )]
     pub async fn browser_tab_list(
         &self,
@@ -389,12 +389,12 @@ impl ZendriverServer {
     /// with `wait_for_navigation`, wait for the page it leads to.
     #[tool(
         name = "browser_click",
-        description = "Click an element (realistic Bezier-path cursor + full actionability gate). Set `button` to `middle` / `right` for non-primary buttons or `click_count: 2` for a double-click. `wait_for_navigation: true` waits (up to `navigation_timeout_ms`) for the next navigation after the click, so the reply comes once the new document has loaded; a `pushState` or fragment change ends the wait at once, and so does a JavaScript dialog, which the result's `dialog` describes."
+        description = "Click an element (realistic Bezier-path cursor + full actionability gate). Set `button` to `middle` / `right` for non-primary buttons or `click_count: 2` for a double-click. `wait_for_navigation: true` waits (up to `navigation_timeout_ms`) for the next navigation after the click, or for the tab that the page opens, so the reply comes once the new document has loaded; a `pushState` or fragment change ends the wait at once, and so does a JavaScript dialog, which the result's `dialog` describes. If the page opens a tab (a `target=\"_blank\"` link, `window.open`), the result's `opened_tab` describes it; the current tab stays the same until `browser_tab_switch`. A middle click on a link opens a tab too, but only `browser_tab_list` shows that one."
     )]
     pub async fn browser_click(
         &self,
         Parameters(input): Parameters<actions::ClickInput>,
-    ) -> Result<Json<actions::AckOutput>, McpServerError> {
+    ) -> Result<Json<actions::ActionOutput>, McpServerError> {
         actions::click(self.state.clone(), input).await.map(Json)
     }
 
@@ -413,12 +413,12 @@ impl ZendriverServer {
     /// Tap an element's bbox center (touch, not mouse).
     #[tool(
         name = "browser_tap",
-        description = "Tap an element's bbox center: a touch `touchStart`/`touchEnd` pair (not a mouse click) via `Input.dispatchTouchEvent`. Same scroll/actionability-gate/bbox-center path as `browser_click`. Touch only — no pen/pressure/tilt."
+        description = "Tap an element's bbox center: a touch `touchStart`/`touchEnd` pair (not a mouse click) via `Input.dispatchTouchEvent`. Same scroll/actionability-gate/bbox-center path as `browser_click`. Touch only — no pen/pressure/tilt. If the page opens a tab, the result's `opened_tab` describes it; the current tab stays the same."
     )]
     pub async fn browser_tap(
         &self,
         Parameters(input): Parameters<actions::TapInput>,
-    ) -> Result<Json<actions::AckOutput>, McpServerError> {
+    ) -> Result<Json<actions::ActionOutput>, McpServerError> {
         actions::tap(self.state.clone(), input).await.map(Json)
     }
 
@@ -440,12 +440,12 @@ impl ZendriverServer {
     /// `wait_for_navigation`, wait for the page it leads to.
     #[tool(
         name = "browser_press",
-        description = "Focus an element + dispatch a single keystroke. `key` accepts a special-key name (Enter, Tab, Escape, Backspace, Delete, ArrowUp/Down/Left/Right, Space, Home, End, PageUp, PageDown, F1..F12, etc., case-insensitive) OR a single character (typed as `Key::Char`). `modifiers` (e.g. `[\"ctrl\"]`) holds modifier keys for a chord. `wait_for_navigation: true` waits (up to `navigation_timeout_ms`) for the next navigation after the key press (Enter in a form), so the reply comes once the new document has loaded; a `pushState` or fragment change ends the wait at once, and so does a JavaScript dialog, which the result's `dialog` describes. For multi-step shortcuts use `browser_key_sequence`."
+        description = "Focus an element + dispatch a single keystroke. `key` accepts a special-key name (Enter, Tab, Escape, Backspace, Delete, ArrowUp/Down/Left/Right, Space, Home, End, PageUp, PageDown, F1..F12, etc., case-insensitive) OR a single character (typed as `Key::Char`). `modifiers` (e.g. `[\"ctrl\"]`) holds modifier keys for a chord. `wait_for_navigation: true` waits (up to `navigation_timeout_ms`) for the next navigation after the key press (Enter in a form), or for the tab that the page opens, so the reply comes once the new document has loaded; a `pushState` or fragment change ends the wait at once, and so does a JavaScript dialog, which the result's `dialog` describes. If the page opens a tab, the result's `opened_tab` describes it; the current tab stays the same. For multi-step shortcuts use `browser_key_sequence`."
     )]
     pub async fn browser_press(
         &self,
         Parameters(input): Parameters<actions::PressInput>,
-    ) -> Result<Json<actions::AckOutput>, McpServerError> {
+    ) -> Result<Json<actions::ActionOutput>, McpServerError> {
         actions::press(self.state.clone(), input).await.map(Json)
     }
 
@@ -779,12 +779,12 @@ impl ZendriverServer {
     /// Dispatch a coordinate-anchored mouse action.
     #[tool(
         name = "browser_mouse",
-        description = "Dispatch a coordinate-anchored pointer action for canvas / drag-and-drop / map / game interactions not reachable via element-targeted tools. `action`: `move` (Bezier path to `x,y`), `click` (at `x,y`, with optional `button` / `click_count` / `modifiers`), `drag` (press at `x,y`, drag to `to_x,to_y` over `steps`, release), or `tap` (touch `touchStart`/`touchEnd` at `x,y`, no mouse events). Coordinates are viewport CSS pixels. Returns `{ ok }`."
+        description = "Dispatch a coordinate-anchored pointer action for canvas / drag-and-drop / map / game interactions not reachable via element-targeted tools. `action`: `move` (Bezier path to `x,y`), `click` (at `x,y`, with optional `button` / `click_count` / `modifiers`), `drag` (press at `x,y`, drag to `to_x,to_y` over `steps`, release), or `tap` (touch `touchStart`/`touchEnd` at `x,y`, no mouse events). Coordinates are viewport CSS pixels. If the page opens a tab, the result's `opened_tab` describes it; the current tab stays the same."
     )]
     pub async fn browser_mouse(
         &self,
         Parameters(input): Parameters<mouse::MouseInput>,
-    ) -> Result<Json<actions::AckOutput>, McpServerError> {
+    ) -> Result<Json<actions::ActionOutput>, McpServerError> {
         mouse::mouse(self.state.clone(), input).await.map(Json)
     }
 
@@ -798,7 +798,7 @@ impl ZendriverServer {
     pub async fn browser_key_sequence(
         &self,
         Parameters(input): Parameters<actions::KeySequenceInput>,
-    ) -> Result<Json<actions::AckOutput>, McpServerError> {
+    ) -> Result<Json<actions::ActionOutput>, McpServerError> {
         actions::key_sequence(self.state.clone(), input)
             .await
             .map(Json)

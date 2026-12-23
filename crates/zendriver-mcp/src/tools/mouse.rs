@@ -14,7 +14,7 @@ use zendriver::ClickOptions;
 
 use crate::errors::McpServerError;
 use crate::state::SessionState;
-use crate::tools::actions::{AckOutput, MouseButtonArg};
+use crate::tools::actions::{ActionOutput, Aftermath, MouseButtonArg};
 use crate::tools::common::{ModifierArg, current_tab, modifiers_to_bits};
 
 /// Which pointer operation `browser_mouse` performs.
@@ -71,9 +71,10 @@ fn default_steps() -> usize {
 pub async fn mouse(
     state: Arc<Mutex<SessionState>>,
     input: MouseInput,
-) -> Result<AckOutput, McpServerError> {
+) -> Result<ActionOutput, McpServerError> {
     let s = state.lock().await;
     let tab = current_tab(&s).await?;
+    let aftermath = Aftermath::watch_for_a_tab(&tab);
     match input.action {
         MouseAction::Move => tab.mouse_move(input.x, input.y).await?,
         MouseAction::Click => {
@@ -101,7 +102,8 @@ pub async fn mouse(
         }
         MouseAction::Tap => tab.tap(input.x, input.y).await?,
     }
-    Ok(AckOutput::on(&tab))
+    drop(s);
+    aftermath.report().await
 }
 
 #[cfg(test)]

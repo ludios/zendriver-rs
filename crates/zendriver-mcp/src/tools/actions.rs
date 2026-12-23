@@ -9,7 +9,9 @@
 //!    [`crate::tools::find::resolve`].
 //! 3. Invoke the corresponding `Element::*` method (with options when the
 //!    tool accepts them).
-//! 4. Reply with an [`AckOutput`].
+//! 4. Reply with an [`AckOutput`]. A tool whose action can lead to another
+//!    page or tab (a click, a key press) watches for those with an
+//!    [`Aftermath`], which makes the reply, an [`ActionOutput`].
 //!
 //! ## Key string → `zendriver::Key` mapping
 //!
@@ -33,7 +35,11 @@ use std::time::Duration;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
-use zendriver::{ClickOptions, Key, KeySequence, MouseButton, NavigationExpectation, SpecialKey};
+use tokio::time::Instant;
+use zendriver::{
+    ClickOptions, Key, KeySequence, MouseButton, NavigationExpectation, PopupExpectation,
+    SpecialKey, Tab, TransportError, ZendriverError,
+};
 
 use crate::errors::McpServerError;
 use crate::selectors::Selector;
@@ -58,12 +64,138 @@ pub struct AckOutput {
 
 impl AckOutput {
     /// The reply of a tool that has done its work on `tab`.
-    pub(crate) fn on(tab: &zendriver::Tab) -> Self {
+    pub(crate) fn on(tab: &Tab) -> Self {
         Self {
             ok: true,
             dialog: OpenDialog::on(tab),
         }
     }
+}
+
+/// Reply of a tool whose action can make the page open a tab: a click, a tap
+/// or a key press.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct ActionOutput {
+    #[serde(flatten)]
+    pub ack: AckOutput,
+    /// The tab that the page opened (a `target="_blank"` link,
+    /// `window.open`), if it opened one. The current tab stays the same: to
+    /// work in the new one, call `browser_tab_switch` with its `id`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub opened_tab: Option<OpenedTab>,
+}
+
+/// How long after the end of its load a new tab without a page may still
+/// close. Chrome closes one in which a download has started (after some 10 ms
+/// on an idle machine), but keeps one whose site has sent nothing to show.
+const DOWNLOAD_TAB_CLOSES_WITHIN: Duration = Duration::from_millis(500);
+
+/// A tab that a page opened.
+#[derive(Debug, Serialize, JsonSchema, PartialEq, Eq)]
+pub struct OpenedTab {
+    /// CDP target id of the tab, for `browser_tab_switch` / `_close`.
+    pub id: String,
+    /// URL of its page. Absent if the site hasn't responded yet, or has sent
+    /// nothing to show.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    /// The JavaScript dialog that the tab shows now, if there is one. To
+    /// answer it, switch to the tab and call `browser_handle_dialog`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dialog: Option<OpenDialog>,
+    /// Why the tab is closed again, if it is: a download started in it, say,
+    /// or its setup failed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub closed: Option<String>,
+}
+
+impl OpenedTab {
+    /// Describe `new_tab`, the outcome of a wait for a new tab: at once, or
+    /// once its page has loaded, for which it gets until `load_by`.
+    ///
+    /// # Errors
+    ///
+    /// That of the wait for the tab, or that of [`wait_for_page`]. But a tab
+    /// that has closed isn't an error: the description says so.
+    async fn new(
+        new_tab: Result<Tab, ZendriverError>,
+        load_by: Option<Instant>,
+    ) -> Result<Self, McpServerError> {
+        let tab = match new_tab {
+            Ok(tab) => tab,
+            Err(ZendriverError::TabSetup { target_id, reason }) => {
+                return Ok(Self {
+                    id: target_id,
+                    url: None,
+                    dialog: None,
+                    closed: Some(reason),
+                });
+            }
+            Err(error) => return Err(error.into()),
+        };
+        let mut loaded = Ok(());
+        let mut closes_by = Instant::now();
+        if let Some(deadline) = load_by {
+            loaded = wait_for_page(&tab, deadline).await;
+            closes_by = Instant::now() + DOWNLOAD_TAB_CLOSES_WITHIN;
+        }
+        let mut url = None;
+        let mut closed = None;
+        loop {
+            match tab.url().await {
+                Ok(at) => url = Some(at.into()),
+                Err(ZendriverError::TabSetup { reason, .. }) => closed = Some(reason),
+                Err(ZendriverError::Transport(error))
+                    if matches!(*error, TransportError::SessionDetached) =>
+                {
+                    closed = Some("The tab closed, as it does if a download starts in it.".into());
+                }
+                // It doesn't have a page (yet).
+                Err(_) if loaded.is_ok() && Instant::now() < closes_by => {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                    continue;
+                }
+                Err(_) => {}
+            }
+            break;
+        }
+        if closed.is_none() {
+            loaded?;
+        }
+        Ok(Self {
+            id: tab.target_id().to_owned(),
+            url,
+            dialog: OpenDialog::on(&tab),
+            closed,
+        })
+    }
+}
+
+/// Wait until the page of the new tab `tab` has loaded, or shows a dialog.
+///
+/// # Errors
+///
+/// [`McpServerError::Failed`], whose text names the tab, if its page can't be
+/// loaded, or hasn't loaded at `deadline`; the error of
+/// [`Tab::wait_for_load`], if the tab closes, say.
+async fn wait_for_page(tab: &Tab, deadline: Instant) -> Result<(), McpServerError> {
+    let failed = |what: &str| {
+        McpServerError::Failed(format!(
+            "The page opened tab `{}`, {what}. Use `browser_tab_switch` to look at that tab.",
+            tab.target_id()
+        ))
+    };
+    let Ok(loaded) = tokio::time::timeout_at(deadline, tab.wait_for_load()).await else {
+        return Err(failed("which hasn't loaded in time"));
+    };
+    unless_dialog(loaded)?;
+    // Chrome shows a page of its own instead of one that it can't load. The
+    // tab's URL is that of the page it can't load.
+    let shown = tab.evaluate::<String>("location.href").await;
+    if shown.is_ok_and(|url| url.starts_with("chrome-error:")) {
+        return Err(failed("whose page can't be loaded"));
+    }
+    Ok(())
 }
 
 // ---------- MouseButton + Key wire shapes --------------------------------
@@ -165,13 +297,13 @@ pub struct ClickInput {
     /// a single call). Default: `1`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub click_count: Option<u32>,
-    /// When `true`, wait for the next navigation of the page after the
-    /// click, armed before it: the reply comes once the new document has
-    /// loaded. A navigation that stays in the document (`pushState`, a
-    /// fragment) ends the wait at once; one that fails is an error; none
-    /// within `navigation_timeout_ms` is a timeout. A JavaScript dialog ends
-    /// the wait too: answer it, then use `browser_wait_for_url`. Default:
-    /// `false`.
+    /// When `true`, wait for the page that the click leads to, armed before
+    /// it: the reply comes once the new document has loaded, in this tab or
+    /// in a new one, which `opened_tab` then describes. A navigation that
+    /// stays in the document (`pushState`, a fragment) ends the wait at once;
+    /// one that fails is an error; none within `navigation_timeout_ms` is a
+    /// timeout. A JavaScript dialog ends the wait too: answer it, then use
+    /// `browser_wait_for_url`. Default: `false`.
     #[serde(default)]
     pub wait_for_navigation: bool,
     /// How many milliseconds `wait_for_navigation` waits. Default: 30000.
@@ -183,26 +315,77 @@ const fn default_navigation_timeout_ms() -> u64 {
     30_000
 }
 
-/// Arm a wait for the next navigation of `tab`'s main frame, if `wait`,
-/// giving up after `timeout_ms` milliseconds. To call before the action.
-fn arm_navigation(
-    tab: &zendriver::Tab,
-    wait: bool,
-    timeout_ms: u64,
-) -> Option<NavigationExpectation> {
-    wait.then(|| {
-        tab.expect_navigation()
-            .timeout(Duration::from_millis(timeout_ms))
-    })
+/// What an action may lead to: a tab that the page opens and, if the caller
+/// wants to wait for it, the page's next navigation. Watched from before the
+/// action, so that neither can be missed.
+pub(crate) struct Aftermath {
+    /// The tab whose page the action is on.
+    tab: Tab,
+    popup: PopupExpectation,
+    /// `None` if the caller doesn't want to wait for a page.
+    navigation: Option<NavigationExpectation>,
+    /// The most that [`Self::report`] waits.
+    within: Duration,
 }
 
-/// Wait for the navigation that `armed` was set up for, if any, or until the
-/// page opens a dialog, which the tool's result then reports.
-async fn await_navigation(armed: Option<NavigationExpectation>) -> Result<(), McpServerError> {
-    if let Some(navigation) = armed {
-        unless_dialog(navigation.await.map(drop))?;
+impl Aftermath {
+    /// Watch for what the next action on `tab` leads to. To call before the
+    /// action. If `wait`, [`Self::report`] waits for the page that the action
+    /// leads to, for at most `timeout_ms` milliseconds.
+    pub(crate) fn watch(tab: &Tab, wait: bool, timeout_ms: u64) -> Self {
+        let within = Duration::from_millis(timeout_ms);
+        Self {
+            tab: tab.clone(),
+            popup: tab.expect_popup().timeout(within),
+            navigation: wait.then(|| tab.expect_navigation().timeout(within)),
+            within,
+        }
     }
-    Ok(())
+
+    /// [`Self::watch`] for a tool that doesn't wait for a page.
+    pub(crate) fn watch_for_a_tab(tab: &Tab) -> Self {
+        Self::watch(tab, false, default_navigation_timeout_ms())
+    }
+
+    /// The reply of the tool. To call after the action.
+    ///
+    /// Without a wait, it has the tab that the page has opened by now, if any.
+    /// With one, it comes once the page has navigated, or has opened a tab
+    /// that has loaded: whichever comes first says what the action leads to.
+    /// A dialog ends the wait too, on either page.
+    ///
+    /// # Errors
+    ///
+    /// Those of the wait: a timeout, a page that didn't load.
+    pub(crate) async fn report(self) -> Result<ActionOutput, McpServerError> {
+        let Self {
+            tab,
+            mut popup,
+            navigation,
+            within,
+        } = self;
+        let deadline = Instant::now() + within;
+        let mut new_tab = None;
+        if let Some(navigation) = navigation {
+            tokio::select! {
+                biased;
+                waited = &mut popup => new_tab = Some(waited),
+                navigated = navigation => unless_dialog(navigated.map(drop))?,
+            }
+        }
+        let load_by = new_tab.is_some().then_some(deadline);
+        if new_tab.is_none() && popup.opened().is_some() {
+            new_tab = Some(popup.await);
+        }
+        let opened_tab = match new_tab {
+            None | Some(Err(ZendriverError::DialogOpen { .. })) => None,
+            Some(new_tab) => Some(OpenedTab::new(new_tab, load_by).await?),
+        };
+        Ok(ActionOutput {
+            ack: AckOutput::on(&tab),
+            opened_tab,
+        })
+    }
 }
 
 /// Click an element with realistic Bezier-path cursor approach + the full
@@ -214,7 +397,7 @@ async fn await_navigation(armed: Option<NavigationExpectation>) -> Result<(), Mc
 pub async fn click(
     state: Arc<Mutex<SessionState>>,
     input: ClickInput,
-) -> Result<AckOutput, McpServerError> {
+) -> Result<ActionOutput, McpServerError> {
     let s = state.lock().await;
     let tab = current_tab(&s).await?;
     let el = resolve(&tab, &input.selector).await?;
@@ -223,12 +406,11 @@ pub async fn click(
         click_count: input.click_count.unwrap_or(1),
         ..Default::default()
     };
-    let navigation = arm_navigation(&tab, input.wait_for_navigation, input.navigation_timeout_ms);
+    let aftermath = Aftermath::watch(&tab, input.wait_for_navigation, input.navigation_timeout_ms);
     el.click_with(opts).await?;
     // Other tools go on while the page loads.
     drop(s);
-    await_navigation(navigation).await?;
-    Ok(AckOutput::on(&tab))
+    aftermath.report().await
 }
 
 // ---------- browser_hover ------------------------------------------------
@@ -274,12 +456,14 @@ pub struct TapInput {
 pub async fn tap(
     state: Arc<Mutex<SessionState>>,
     input: TapInput,
-) -> Result<AckOutput, McpServerError> {
+) -> Result<ActionOutput, McpServerError> {
     let s = state.lock().await;
     let tab = current_tab(&s).await?;
     let el = resolve(&tab, &input.selector).await?;
+    let aftermath = Aftermath::watch_for_a_tab(&tab);
     el.tap().await?;
-    Ok(AckOutput::on(&tab))
+    drop(s);
+    aftermath.report().await
 }
 
 // ---------- browser_type -------------------------------------------------
@@ -332,13 +516,14 @@ pub struct PressInput {
     /// `["ctrl"]` + `key: "a"` for select-all). Default none.
     #[serde(default)]
     pub modifiers: Vec<ModifierArg>,
-    /// When `true`, wait for the next navigation of the page after the key
-    /// press (Enter in a form, say), armed before it: the reply comes once
-    /// the new document has loaded. A navigation that stays in the document
-    /// (`pushState`, a fragment) ends the wait at once; one that fails is an
-    /// error; none within `navigation_timeout_ms` is a timeout. A JavaScript
-    /// dialog ends the wait too: answer it, then use `browser_wait_for_url`.
-    /// Default: `false`.
+    /// When `true`, wait for the page that the key press leads to (Enter in
+    /// a form, say), armed before it: the reply comes once the new document
+    /// has loaded, in this tab or in a new one, which `opened_tab` then
+    /// describes. A navigation that stays in the document (`pushState`, a
+    /// fragment) ends the wait at once; one that fails is an error; none
+    /// within `navigation_timeout_ms` is a timeout. A JavaScript dialog ends
+    /// the wait too: answer it, then use `browser_wait_for_url`. Default:
+    /// `false`.
     #[serde(default)]
     pub wait_for_navigation: bool,
     /// How many milliseconds `wait_for_navigation` waits. Default: 30000.
@@ -353,13 +538,13 @@ pub struct PressInput {
 pub async fn press(
     state: Arc<Mutex<SessionState>>,
     input: PressInput,
-) -> Result<AckOutput, McpServerError> {
+) -> Result<ActionOutput, McpServerError> {
     let key = parse_key(&input.key)?;
     let mods = modifiers_to_bits(&input.modifiers);
     let s = state.lock().await;
     let tab = current_tab(&s).await?;
     let el = resolve(&tab, &input.selector).await?;
-    let navigation = arm_navigation(&tab, input.wait_for_navigation, input.navigation_timeout_ms);
+    let aftermath = Aftermath::watch(&tab, input.wait_for_navigation, input.navigation_timeout_ms);
     if mods.is_empty() {
         el.press(key).await?;
     } else {
@@ -367,8 +552,7 @@ pub async fn press(
     }
     // Other tools go on while the page loads.
     drop(s);
-    await_navigation(navigation).await?;
-    Ok(AckOutput::on(&tab))
+    aftermath.report().await
 }
 
 // ---------- browser_key_sequence -----------------------------------------
@@ -407,7 +591,7 @@ pub struct KeySequenceInput {
 pub async fn key_sequence(
     state: Arc<Mutex<SessionState>>,
     input: KeySequenceInput,
-) -> Result<AckOutput, McpServerError> {
+) -> Result<ActionOutput, McpServerError> {
     // Build the lib sequence up front so a bad key name fails before we touch
     // the browser.
     let mut seq = KeySequence::new();
@@ -436,8 +620,10 @@ pub async fn key_sequence(
     let s = state.lock().await;
     let tab = current_tab(&s).await?;
     let el = resolve(&tab, &input.selector).await?;
+    let aftermath = Aftermath::watch_for_a_tab(&tab);
     el.type_keys(seq).await?;
-    Ok(AckOutput::on(&tab))
+    drop(s);
+    aftermath.report().await
 }
 
 // ---------- browser_set_value --------------------------------------------

@@ -1,0 +1,203 @@
+//! Tabs that a page opens, through the tools, against real Chrome: the result
+//! of the action names the new tab, and the agent can work in it.
+
+#![cfg(all(feature = "integration-tests", target_os = "linux"))]
+#![allow(clippy::panic)]
+
+mod support;
+
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+use support::{McpServer, Transport};
+use zendriver_testkit::FixtureServer;
+use zendriver_testkit::axum::Router;
+use zendriver_testkit::axum::routing::get;
+
+/// The fixture server, plus `/silent`, whose site never responds.
+async fn start_fixtures() -> FixtureServer {
+    let routes = Router::new().route("/silent", get(std::future::pending::<&'static str>));
+    FixtureServer::start_with(routes).await
+}
+
+/// Start a server whose browser shows `/plain` of `fixtures`.
+async fn open(fixtures: &FixtureServer) -> McpServer {
+    let mut server = McpServer::start(Transport::Stdio).await;
+    let url = fixtures.url("127.0.0.1", "/plain");
+    server.open_at(json!({}), &url).await;
+    server
+}
+
+/// Make the page of the current tab consist of `markup`.
+async fn show(server: &McpServer, markup: &str) {
+    let expression = format!("document.body.innerHTML = {}", json!(markup));
+    server
+        .call("browser_evaluate", json!({ "expression": expression }))
+        .await;
+}
+
+/// The value of `expression` in the page of the current tab.
+async fn evaluate(server: &McpServer, expression: &str) -> Value {
+    let reply = server
+        .call("browser_evaluate", json!({ "expression": expression }))
+        .await;
+    reply["value"].clone()
+}
+
+/// The tab that `result`, the result of an action, says the page opened.
+fn opened(result: &Value) -> &Value {
+    let tab = &result["opened_tab"];
+    assert!(tab["id"].is_string(), "no opened tab in {result}");
+    tab
+}
+
+/// Every tool that can make a page open a tab names the tab, which isn't the
+/// current one until the agent switches to it.
+#[tokio::test]
+async fn an_action_names_the_tab_that_it_opens() {
+    const LINK: &str = "<a id=open href='/plain?title=New' target=_blank>link</a>";
+    let fixtures = start_fixtures().await;
+    let server = open(&fixtures).await;
+    let first = server.call("browser_status", json!({})).await["current_tab"]["id"].clone();
+    // A viewport position on the link.
+    show(&server, LINK).await;
+    let middle = "(() => { const r = document.querySelector('#open').getBoundingClientRect(); \
+                  return { x: r.x + r.width / 2, y: r.y + r.height / 2 } })()";
+    let at = evaluate(&server, middle).await;
+    for (tool, arguments) in [
+        ("browser_click", json!({ "css": "#open" })),
+        ("browser_tap", json!({ "css": "#open" })),
+        ("browser_press", json!({ "css": "#open", "key": "Enter" })),
+        (
+            "browser_key_sequence",
+            json!({ "css": "#open", "sequence": [{ "key": "Enter" }] }),
+        ),
+        (
+            "browser_mouse",
+            json!({ "action": "click", "x": at["x"], "y": at["y"] }),
+        ),
+    ] {
+        let result = server.call(tool, arguments).await;
+        let id = &opened(&result)["id"];
+        assert_eq!(opened(&result).get("closed"), None, "{tool}: {result}");
+
+        let listed = server.call("browser_tab_list", json!({})).await;
+        let tabs = listed["tabs"].as_array().expect("tabs");
+        assert_eq!(tabs.len(), 2, "{tool}: {listed}");
+        for tab in tabs {
+            let is_first = tab["id"] == first;
+            assert_eq!(tab["is_current"], is_first, "{tool}: {listed}");
+            let opener = (!is_first).then_some(&first);
+            assert_eq!(tab.get("opener_id"), opener, "{tool}: {listed}");
+        }
+
+        server
+            .call("browser_tab_switch", json!({ "tab_id": id }))
+            .await;
+        let wait = json!({ "url_substr": "title=New" });
+        server.call("browser_wait_for_url", wait).await;
+        assert_eq!(evaluate(&server, "document.title").await, "New", "{tool}");
+        server.call("browser_tab_close", json!({})).await;
+        server
+            .call("browser_tab_switch", json!({ "tab_id": first }))
+            .await;
+    }
+}
+
+/// `wait_for_navigation` waits for the page in the new tab, whether the click
+/// opens the tab at once or the page's script does so later.
+#[tokio::test]
+async fn wait_for_navigation_waits_for_the_page_in_the_new_tab() {
+    let fixtures = start_fixtures().await;
+    let server = open(&fixtures).await;
+    let slow = fixtures.url("127.0.0.1", "/slow-load?delay_ms=700");
+    for markup in [
+        "<a id=open href='/slow-load?delay_ms=700' target=_blank>link</a>",
+        "<button id=open onclick=\"setTimeout(() => window.open('/slow-load?delay_ms=700'), \
+         300)\">script</button>",
+    ] {
+        show(&server, markup).await;
+        let since = fixtures.requests_to("/slow-resource").len();
+        let click = json!({ "css": "#open", "wait_for_navigation": true });
+        let result = server.call("browser_click", click).await;
+        fixtures
+            .last_responded_at_after("/slow-resource", since)
+            .unwrap_or_else(|| panic!("{markup}: the reply came before the page had loaded"));
+        assert_eq!(opened(&result)["url"], slow, "{result}");
+    }
+}
+
+/// A new tab whose page doesn't load: without a wait, the click succeeds and
+/// the tab can be closed; with one, the error names the tab.
+#[tokio::test]
+async fn a_new_tab_whose_page_doesnt_load_is_named() {
+    let fixtures = start_fixtures().await;
+    let server = open(&fixtures).await;
+    show(
+        &server,
+        "<a id=silent href=/silent target=_blank>silent</a>
+         <a id=refused href=http://127.0.0.1:1/ target=_blank>refused</a>",
+    )
+    .await;
+
+    let started = Instant::now();
+    let result = server
+        .call("browser_click", json!({ "css": "#silent" }))
+        .await;
+    let took = started.elapsed();
+    assert!(took < Duration::from_secs(10), "{took:?}");
+    assert_eq!(opened(&result).get("url"), None, "{result}");
+    let close = json!({ "tab_id": opened(&result)["id"] });
+    server.call("browser_tab_close", close).await;
+
+    for (link, within_ms, why) in [
+        ("#silent", 3_000, "hasn't loaded in time"),
+        ("#refused", 30_000, "can't be loaded"),
+    ] {
+        let click = json!({
+            "css": link, "wait_for_navigation": true, "navigation_timeout_ms": within_ms,
+        });
+        let error = server
+            .try_call("browser_click", click)
+            .await
+            .expect_err(link);
+        assert!(error.contains(why), "{link}: {error}");
+        let listed = server.call("browser_tab_list", json!({})).await;
+        let tabs = listed["tabs"].as_array().expect("tabs");
+        let new = tabs.iter().find(|tab| tab["is_current"] == false);
+        let id = new.expect("the new tab")["id"].as_str().expect("an id");
+        assert!(error.contains(id), "{link}: {error} doesn't name {id}");
+        server
+            .call("browser_tab_close", json!({ "tab_id": id }))
+            .await;
+    }
+}
+
+/// A link to a download: Chrome closes the new tab again, and that isn't an
+/// error.
+#[tokio::test]
+async fn a_new_tab_that_a_download_closes_is_reported_as_closed() {
+    let fixtures = start_fixtures().await;
+    let server = open(&fixtures).await;
+    show(
+        &server,
+        "<a id=open href=/download target=_blank>report.csv</a>",
+    )
+    .await;
+    let click = json!({ "css": "#open", "wait_for_navigation": true });
+    let result = server.call("browser_click", click).await;
+    assert!(opened(&result)["closed"].is_string(), "{result}");
+}
+
+/// A click that navigates this tab opens none, and says so by the absence of
+/// the field.
+#[tokio::test]
+async fn a_click_that_opens_no_tab_names_none() {
+    let fixtures = start_fixtures().await;
+    let server = open(&fixtures).await;
+    show(&server, "<a id=here href='/plain?title=Here'>here</a>").await;
+    let click = json!({ "css": "#here", "wait_for_navigation": true });
+    let result = server.call("browser_click", click).await;
+    assert_eq!(result, json!({ "ok": true }));
+    assert_eq!(evaluate(&server, "document.title").await, "Here");
+}
