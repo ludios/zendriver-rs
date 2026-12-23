@@ -143,7 +143,7 @@ This file ranks the work on `zendriver-mcp` as a model meets it, from driving th
 
 ---
 
-## 5. What the agent sees, and how many tools it is shown
+## 5. What the agent sees, and how many tools it is shown (taken 2026-12-23 by 59a3de80)
 
 ### 5a. Slim the tool schemas
 
