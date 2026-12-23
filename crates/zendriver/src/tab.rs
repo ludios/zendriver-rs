@@ -407,6 +407,17 @@ pub(crate) enum Setup {
     Failed(String),
 }
 
+/// The reason, in a [`Setup::Failed`] or a [`ZendriverError::TabSetup`], of a
+/// tab that closed although nothing in its setup had failed.
+pub(crate) const CLOSED_DURING_SETUP: &str = "the tab closed before its setup had ended, as \
+     Chrome closes a tab in which a download starts";
+
+/// The reason, in the same places, of a target whose setup failed with
+/// `error`.
+pub(crate) fn setup_failure_reason(error: &ObserverError) -> String {
+    format!("an observer failed on it (see the log): {error}")
+}
+
 impl Drop for TabInner {
     fn drop(&mut self) {
         // Signal the spawned `InFlightTracker::run` task to exit. The task
@@ -732,7 +743,7 @@ impl Tab {
     pub(crate) fn setup_ended(&self, outcome: Result<(), &ObserverError>) {
         self.inner.setup.send_replace(match outcome {
             Ok(()) => Setup::Done,
-            Err(error) => Setup::Failed(format!("{error}, so zendriver closed the tab")),
+            Err(error) => Setup::Failed(setup_failure_reason(error)),
         });
     }
 
@@ -742,9 +753,7 @@ impl Tab {
         self.inner.setup.send_if_modified(|setup| {
             let pending = *setup == Setup::Pending;
             if pending {
-                let reason = "the tab closed before its setup ended, as when it was opened for a \
-                              download";
-                *setup = Setup::Failed(reason.to_owned());
+                *setup = Setup::Failed(CLOSED_DURING_SETUP.to_owned());
             }
             pending
         });

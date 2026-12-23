@@ -21,7 +21,8 @@ use zendriver_testkit::axum::http::StatusCode;
 use zendriver_testkit::axum::response::Html;
 use zendriver_testkit::axum::routing::get;
 use zendriver_testkit::{
-    FixtureServer, SITE_A, SITE_B, TestBrowser, assert_eventually, eval, launch_for_test, load,
+    FixtureServer, Logs, SITE_A, SITE_B, TestBrowser, assert_eventually, eval, launch_for_test,
+    load,
 };
 
 /// How long the site behind `/slow` takes to respond.
@@ -203,47 +204,49 @@ async fn the_first_load_of_a_tab_that_gets_no_page_ends() {
     browser.close().await;
 }
 
-/// When Chrome refuses a setup command of a tab that a link opened, the tab
-/// closes, and whoever waits for it learns why. So it is for a tab that can
-/// reach its opener, which isn't released at all.
+/// When Chrome refuses a setup command of a tab that a page opened, the tab
+/// closes, and whoever waits for it learns why. One that can reach its opener
+/// closes before it has run.
 #[tokio::test]
-async fn a_refused_setup_command_closes_the_links_tab_and_says_why() {
+async fn a_refused_setup_command_closes_the_new_tab_and_says_why() {
     let server = start_server().await;
     let browser = launch_with(Mark {
         refused_in_popups: true,
     })
     .await;
     let main = browser.main_tab();
-    load_opener(
-        &server,
-        &main,
-        "<a id=open href=/slow target=_blank>link</a>",
-    )
-    .await;
-
-    let error = click_open(&main)
-        .await
-        .expect_err("a tab despite the refusal");
-    let ZendriverError::TabSetup { reason, .. } = &error else {
-        panic!("{error:?}");
-    };
-    assert!(
-        reason.contains("Emulation.setTimezoneOverride") && reason.contains("closed the tab"),
-        "{reason}"
-    );
-    assert_eventually(Duration::from_secs(5), "the tab closes", || async {
-        browser.tabs().await.len() == 1 && page_targets(&browser).await == 1
-    })
-    .await;
-    let logged = browser.logs().at_least(Level::ERROR);
-    assert_eq!(logged.len(), 1, "{logged:?}");
-    assert!(
-        logged[0]
-            .to_string()
-            .contains("Emulation.setTimezoneOverride"),
-        "{}",
-        logged[0]
-    );
+    for (markup, runs_first) in [
+        ("<a id=open href=/slow target=_blank>link</a>", true),
+        (
+            "<button id=open onclick=\"window.open('/slow')\">script</button>",
+            false,
+        ),
+    ] {
+        load_opener(&server, &main, markup).await;
+        let requests = server.requests_to("/slow").len();
+        let logs = Logs::from_now_on();
+        let error = click_open(&main).await.expect_err(markup);
+        let ZendriverError::TabSetup { reason, .. } = &error else {
+            panic!("{markup}: {error:?}");
+        };
+        assert!(
+            reason.contains("Emulation.setTimezoneOverride"),
+            "{markup}: {reason}"
+        );
+        assert_eventually(Duration::from_secs(5), "the tab closes", || async {
+            browser.tabs().await.len() == 1 && page_targets(&browser).await == 1
+        })
+        .await;
+        let logged = logs.at_least(Level::ERROR);
+        assert_eq!(logged.len(), 1, "{markup}: {logged:?}");
+        let logged = logged[0].to_string();
+        assert!(
+            logged.contains("Emulation.setTimezoneOverride"),
+            "{markup}: {logged}"
+        );
+        let requested = server.requests_to("/slow").len() > requests;
+        assert_eq!(requested, runs_first, "{markup}: whether the page ran");
+    }
     browser.close().await;
 }
 

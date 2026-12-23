@@ -35,8 +35,8 @@ fully-initialised [`Tab`]:
 
 Internally, `new_tab*` waits for the observer chain to set up the new
 target's tab, and returns as soon as it has — typically within a few
-milliseconds. If the target is detached first (an observer failed on it,
-and so the transport detached it, or the page closed), you get
+milliseconds. If an observer fails on the target, or the page closes first,
+you get
 [`ZendriverError::TabSetup`] at once (or, in the rare case that the
 browser's events overflowed their queue or the connection was reconnected
 meanwhile, at the end of the budget), and the target is closed; you get
@@ -69,9 +69,9 @@ assert_eq!(new_tab.opener_id(), Some(tab.target_id()));
 
 It gets the same setup as a tab that you open, before its page's first
 script. If that setup fails, zendriver closes the tab, and the await (or, if
-the tab was handed out by then, the next call on it) fails with
-[`ZendriverError::TabSetup`]. The new tab isn't activated, and nothing about
-the old one changes.
+the tab was handed out by then, `wait_for_load()`) fails with
+[`ZendriverError::TabSetup`]. As in a browser that a person uses, Chrome shows
+the new tab in front of the old one; you can go on working in both.
 
 If you don't know whether a click opens a tab, ask instead of waiting:
 [`PopupExpectation::opened()`] says at once whether it has. Chrome tells of a

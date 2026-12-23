@@ -149,14 +149,19 @@ struct TargetAttached {
 }
 
 impl TargetAttached {
+    /// Whether the target is a new tab that a page has opened, paused before
+    /// its first script.
+    fn opened_by_a_page(&self) -> bool {
+        let target = &self.target_info;
+        self.waiting_for_debugger && target.kind == "page" && target.opener_id.is_some()
+    }
+
     /// Whether the target is a tab that Chrome has paused before it has a
     /// page to run commands in: Chrome answers most commands to it only once
     /// it is released and its site has responded. Those are the tabs that
     /// can't reach their opener (seen with Chrome 157 and 159).
     fn answers_only_once_released(&self) -> bool {
-        let target = &self.target_info;
-        let unreachable_opener = target.opener_id.is_some() && !target.can_access_opener;
-        self.waiting_for_debugger && target.kind == "page" && unreachable_opener
+        self.opened_by_a_page() && !self.target_info.can_access_opener
     }
 }
 
@@ -724,12 +729,11 @@ async fn notify(
 /// socket that attached the target, and `observer_timeout` what each observer
 /// may take.
 ///
-/// If the setup fails, the target isn't released, but detached. Except for a
-/// tab that Chrome answers only once it is released
-/// ([`TargetAttached::answers_only_once_released`]): it is released before
-/// the answers to its setup commands can be awaited, and closed if one is a
-/// refusal. Such a tab is also closed for a failure before the release,
-/// because Chrome wouldn't start a detached one, which would stay blank.
+/// If the setup fails, a tab that a page opened is closed, and any other
+/// target is detached, which lets it run. A tab that Chrome answers only once
+/// it is released ([`TargetAttached::answers_only_once_released`]) is released
+/// before the answers to its setup commands can be awaited, so it may run for
+/// a moment before it is closed.
 ///
 /// ## Cancellation
 ///
@@ -755,6 +759,9 @@ async fn handle_target_attached(
     let on_session = || Some(session_id.to_owned());
     let connection = Arc::downgrade(&conn.inner);
     let late = ev.answers_only_once_released();
+    // Chrome lets a target run that is detached. A tab that a page opened
+    // would then run without its setup, and nobody would close it.
+    let closes = ev.opened_by_a_page();
     let unanswered = Mutex::new(Vec::new());
 
     let mut setup = run_observers(
@@ -805,7 +812,11 @@ async fn handle_target_attached(
             return;
         }
         Err(SetupFailure { observer, error }) => {
-            let then = if late { "closing the tab" } else { "detaching" };
+            let then = if closes {
+                "closing the tab"
+            } else {
+                "detaching"
+            };
             error!(observer, %session_id, %error, "a target's setup failed; {then}");
             Err(error)
         }
@@ -821,15 +832,24 @@ async fn handle_target_attached(
         && let Some(conn) = connection.upgrade().map(|inner| Connection { inner })
         && conn.connection_generation() == generation
     {
-        let (method, params) = if late {
-            let target_id = &ev.target_info.target_id;
-            ("Target.closeTarget", json!({ "targetId": target_id }))
+        let send = async |method: &str, params: Value, session: Option<String>| {
+            if let Err(error) = conn.call_raw(method, params, session).await {
+                debug!(%session_id, %error, "{method} failed after a failed setup");
+            }
+        };
+        if closes {
+            let params = json!({ "targetId": ev.target_info.target_id });
+            // A page's `window.open` returns only once the new tab is
+            // released, not when it is detached or closed, and the page stands
+            // still until then. The release is sent right after the close, as
+            // long as Chrome still knows the session.
+            futures::join!(
+                send("Target.closeTarget", params, None),
+                send(RELEASE, json!({}), on_session()),
+            );
         } else {
             let params = json!({ "sessionId": session_id });
-            ("Target.detachFromTarget", params)
-        };
-        if let Err(error) = conn.call_raw(method, params, None).await {
-            debug!(%session_id, %error, "{method} failed after a failed setup");
+            send("Target.detachFromTarget", params, None).await;
         }
     }
 }

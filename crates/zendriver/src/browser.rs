@@ -18,7 +18,7 @@
 //! # Ok(()) }
 //! ```
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -43,7 +43,7 @@ use zendriver_transport::{
 
 use crate::error::{BrowserError, ZendriverError};
 use crate::input::InputController;
-use crate::tab::Tab;
+use crate::tab::{CLOSED_DURING_SETUP, Tab, setup_failure_reason};
 
 /// Which Chromium-family browser channel to discover at launch.
 ///
@@ -2365,6 +2365,9 @@ pub(crate) struct BrowserInner {
     /// notification before they read the map, so a fire that lands between
     /// the read and the wait is still delivered.
     pub(crate) tabs_changed: tokio::sync::Notify,
+    /// The last [`FAILED_SETUPS_KEPT`] targets whose setup failed: the id of
+    /// the session, and why (for a human to read).
+    pub(crate) failed_setups: std::sync::Mutex<VecDeque<(String, String)>>,
     /// Per-`browserContextId` proxy credentials, registered by
     /// [`crate::BrowserContextBuilder::build`] and read by the `TabRegistrar`
     /// to give the proxy credentials to each tab opened in that context.
@@ -2442,6 +2445,10 @@ impl BrowserInner {
 /// [`BrowserInner::wait_for_tab`] reads.
 const TAB_SETUP_EVENTS: &[&str] = &["Target.attachedToTarget", "Target.detachedFromTarget"];
 
+/// How many failed setups a browser remembers, for whoever waits for the tab
+/// meanwhile.
+const FAILED_SETUPS_KEPT: usize = 64;
+
 impl BrowserInner {
     /// A subscription to the [`TAB_SETUP_EVENTS`] of the browser session of
     /// `conn` that arrive after this call, for [`Self::wait_for_tab`].
@@ -2449,7 +2456,32 @@ impl BrowserInner {
         SessionHandle::new_root(conn.clone()).events(TAB_SETUP_EVENTS)
     }
 
-    /// Wait until [`Self::tabs`] has no tab on the session `session_id`.
+    /// Record that the setup of the target on the session `session_id` failed
+    /// with `error`.
+    fn setup_failed(&self, session_id: &str, error: &ObserverError) {
+        let mut failed = self
+            .failed_setups
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if failed.len() == FAILED_SETUPS_KEPT {
+            failed.pop_front();
+        }
+        failed.push_back((session_id.to_owned(), setup_failure_reason(error)));
+    }
+
+    /// Why the setup of the target on the session `session_id` failed; `None`
+    /// if it didn't (or if [`FAILED_SETUPS_KEPT`] others have failed since).
+    fn setup_failure(&self, session_id: &str) -> Option<String> {
+        let failed = self
+            .failed_setups
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (_, reason) = failed.iter().find(|(id, _)| id == session_id)?;
+        Some(reason.clone())
+    }
+
+    /// Wait until [`Self::tabs`] doesn't list a tab on the session
+    /// `session_id`.
     pub(crate) async fn wait_until_unlisted(&self, session_id: &str) {
         loop {
             let changed = self.tabs_changed.notified();
@@ -2529,13 +2561,10 @@ impl BrowserInner {
                             && session_id.is_some()
                             && params["sessionId"].as_str() == session_id.as_deref()
                         {
+                            let failure = session_id.and_then(|id| self.setup_failure(&id));
                             return Err(ZendriverError::TabSetup {
                                 target_id: target_id.to_string(),
-                                reason: "Chrome detached the target's session before its tab \
-                                         was set up: the target closed, or an observer failed \
-                                         on it, and so the transport detached it (and logged \
-                                         which observer)"
-                                    .to_string(),
+                                reason: failure.unwrap_or_else(|| CLOSED_DURING_SETUP.to_owned()),
                             });
                         }
                     }
@@ -2750,6 +2779,7 @@ pub(crate) fn test_only_inner_with(
             debug_host_port: None,
             ws_url: None,
             tabs_changed: tokio::sync::Notify::new(),
+            failed_setups: std::sync::Mutex::default(),
             #[cfg(feature = "interception")]
             context_proxy_auth: tokio::sync::Mutex::new(HashMap::new()),
             #[cfg(feature = "tracker-blocking")]
@@ -2845,7 +2875,7 @@ fn has_live_tab(tabs: &HashMap<String, Tab>, target_id: &str) -> bool {
 ///
 /// This barrier only holds when every earlier observer actually reaches
 /// completion. An earlier observer's `Err`/panic/`Required`-policy timeout
-/// fails the target's setup (the transport detaches the target, or closes it)
+/// fails the target's setup (the transport closes the target, or detaches it)
 /// and stops the chain — this observer correctly never runs, and there is no
 /// live target to leak.
 /// But an earlier observer with [`zendriver_transport::ObserverFailurePolicy::BestEffort`]
@@ -3070,8 +3100,11 @@ impl TargetObserver for TabRegistrar {
         let Some(browser) = self.browser.get().and_then(Weak::upgrade) else {
             return;
         };
-        // This observer runs last, so if the setup failed before the
-        // target's release, there is no tab.
+        if let Err(error) = outcome {
+            browser.setup_failed(session_id, error);
+        }
+        // This observer runs last, so it hasn't registered a tab if the setup
+        // failed before the target's release.
         if let Some(tab) = browser.tabs.read().await.get(session_id) {
             tab.setup_ended(outcome);
         }
@@ -3871,6 +3904,7 @@ pub(crate) async fn finish_connect(
         debug_host_port,
         ws_url,
         tabs_changed: tokio::sync::Notify::new(),
+        failed_setups: std::sync::Mutex::default(),
         #[cfg(feature = "interception")]
         context_proxy_auth: tokio::sync::Mutex::new(HashMap::new()),
         #[cfg(feature = "tracker-blocking")]
@@ -8364,7 +8398,7 @@ mod tests {
             .unwrap_err();
         assert!(
             matches!(err, ZendriverError::TabSetup { ref target_id, ref reason }
-                if target_id == "T1" && reason.contains("detached")),
+                if target_id == "T1" && reason.ends_with("failed on it (see the log): no")),
             "{err:?}"
         );
     }

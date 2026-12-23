@@ -200,17 +200,17 @@ pub enum ZendriverError {
     /// [`crate::Browser::new_window`] or [`crate::BrowserContext::new_tab_at`]
     /// opened, or of the main tab at `launch` or `connect`.
     ///
-    /// Either Chrome detached the target's session before the tab was set up
-    /// (the target closed, or an observer failed on it, and so the transport
-    /// detached it, and logged which observer), or the setup didn't end
-    /// within its budget: 5 s for each observer in the chain, plus 5 s. A
-    /// page that zendriver doesn't set up as a tab at all, such as
-    /// `chrome://version`, also ends at that budget.
+    /// Either the target closed before the tab was set up, or an observer
+    /// failed on it (the log says which), or the setup didn't end within its
+    /// budget: 5 s for each observer in the chain, plus 5 s. A page that
+    /// zendriver doesn't set up as a tab at all, such as `chrome://version`,
+    /// also ends at that budget.
     ///
     /// Also of a tab that a page opened (see [`crate::Tab::expect_popup`]),
-    /// if it closed at once, or if Chrome refused a command that sets it up,
-    /// and zendriver closed it for that reason. A call on a [`crate::Tab`]
-    /// that was handed out before then fails with this error too.
+    /// if it closed at once, or if its setup failed, for which zendriver
+    /// closes it. If the [`crate::Tab`] had been handed out by then,
+    /// [`crate::Tab::wait_for_load`] and most other calls on it fail with
+    /// this error, and the rest say that the session is detached.
     #[error("the tab of target {target_id} was not set up: {reason}")]
     TabSetup {
         /// The id of the page target.

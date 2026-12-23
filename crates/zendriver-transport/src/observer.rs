@@ -17,8 +17,10 @@ use crate::frame::CdpRpcError;
 /// The actor walks every registered observer serially (registration order)
 /// on each new target. An observer can fail three ways: it returns `Err`, it
 /// panics, or it exceeds the observer timeout. `Err` and panics always fail
-/// the target's setup: the actor stops the chain, so no later observer runs,
-/// and detaches the session via `Target.detachFromTarget`. What happens on
+/// the target's setup: the actor stops the chain, so later observers don't
+/// run, and closes the target if it is a tab that a page has opened, or else
+/// detaches from it. (A detached tab runs without its setup, and nobody would
+/// ever close one that a page has opened.) What happens on
 /// *timeout* depends on [`TargetObserver::failure_policy`]:
 /// [`ObserverFailurePolicy::Required`] (the default) also fails the setup;
 /// [`ObserverFailurePolicy::BestEffort`] fails open on timeout only — the
@@ -32,8 +34,8 @@ use crate::frame::CdpRpcError;
 /// to it only after its release, once its site has responded. An observer
 /// sets it up with [`PausedSession::apply`], which doesn't wait for such an
 /// answer. The transport awaits the answers after the release, and one that
-/// is a refusal fails the setup too. When the setup of such a tab fails, for
-/// whatever reason, the transport closes the tab instead of detaching it.
+/// is a refusal fails the setup too. So such a tab may run for a moment before
+/// the transport closes it.
 ///
 /// `zendriver-stealth::StealthObserver` implements this trait to install
 /// patches on every new page target before the page's first script runs.
@@ -127,8 +129,7 @@ pub trait TargetObserver: Send + Sync {
 #[non_exhaustive]
 pub enum ObserverFailurePolicy {
     /// Fail closed (the default): a timeout is treated the same as an `Err`
-    /// or a panic — it fails the target's setup, and the target is never
-    /// handed out (the debugger is not released).
+    /// or a panic — it fails the target's setup.
     Required,
     /// Fail open on timeout only: the actor logs a warning and skips *just
     /// this observer*, then continues running any observers registered
@@ -555,10 +556,10 @@ mod tests {
     }
 
     /// Every other page answers while it is paused: each command waits for
-    /// the answer to the one before it, and a refusal keeps the page from
-    /// running.
+    /// the answer to the one before it. A refusal closes the page before its
+    /// release, which only its opener still waits for.
     #[tokio::test]
-    async fn a_page_that_can_reach_its_opener_isnt_released_after_a_refusal() {
+    async fn a_page_that_can_reach_its_opener_is_closed_before_its_release_for_a_refusal() {
         let (mut mock, conn, observer) = attached(true).await;
         let first = expect(&mut mock, "First").await;
         let early = mock.recv_cmd_timeout(Duration::from_millis(50)).await;
@@ -566,8 +567,10 @@ mod tests {
         mock.reply(first, json!({})).await;
         let second = expect(&mut mock, "Second").await;
         mock.reply_err(second, -32602, "not like this").await;
-        expect(&mut mock, "Target.detachFromTarget").await;
-        assert_eq!(mock.last_sent()["params"], json!({ "sessionId": "S" }));
+        expect(&mut mock, "Target.closeTarget").await;
+        assert_eq!(mock.last_sent()["params"], json!({ "targetId": "T" }));
+        expect(&mut mock, RELEASE).await;
+        assert_eq!(mock.last_sent()["sessionId"], "S");
         assert_eq!(next(&mut mock).await, None);
         assert_eq!(observer.ended().len(), 1);
         assert!(observer.ended()[0].1.is_some());

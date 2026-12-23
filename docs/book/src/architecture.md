@@ -139,9 +139,8 @@ Chrome's answer on every other target, and on such a tab returns as soon
 as the command is on its way. Then zendriver releases the tab, and awaits
 the answers. A command that sets the page up (a script for new documents, an
 `Emulation` override) still takes effect before the page's first script. But
-when Chrome refuses one, the page may have run without that setting, so
-zendriver closes the tab. (On every other target, a refused command keeps the
-page from running at all.) An observer that waits for the answer to such a
+when Chrome refuses one, the page may have run without that setting for a
+moment before zendriver closes the tab. An observer that waits for the answer to such a
 command there (`PausedSession::call`) runs into its timeout, which also
 closes the tab (unless the observer's policy is `BestEffort`).
 
