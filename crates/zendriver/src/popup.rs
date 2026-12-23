@@ -130,7 +130,8 @@ impl PopupExpectation {
     /// Chrome tells of a tab that a click opens before it answers the click.
     /// So once the click has returned, `None` means that it opened none, or
     /// that the page's script opens one later (from a timer, say, or when a
-    /// request of its own has finished).
+    /// request of its own has finished). The script of a `javascript:` link
+    /// also runs only after the click.
     ///
     /// # Examples
     ///

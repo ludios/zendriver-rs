@@ -75,8 +75,9 @@ the new tab in front of the old one; you can go on working in both.
 
 If you don't know whether a click opens a tab, ask instead of waiting:
 [`PopupExpectation::opened()`] says at once whether it has. Chrome tells of a
-tab that a click opens before it answers the click. (A tab that the page's
-script opens later, after a request, say, takes a wait.)
+tab that a click opens before it answers the click. (A tab that opens later
+takes a wait: if the page's script opens it after a request, say, or if the
+link is a `javascript:` URL.)
 
 [`Tab::opener_id()`] is the [`Tab::target_id()`] of the tab that opened a tab,
 so you can also find such tabs in [`Browser::tabs()`]. A Ctrl, Shift or
