@@ -1,48 +1,48 @@
 //! Tiny HTML trimmer behind `browser_html`'s `trim`.
 //!
-//! - Strips `<script>...</script>` and `<style>...</style>` blocks (they
-//!   bloat the reply without helping the LLM reason about page structure).
+//! - Strips comments and `<script>...</script>` and `<style>...</style>`
+//!   blocks (they bloat the reply without helping the LLM reason about page
+//!   structure).
 //! - Collapses runs of whitespace into single spaces and trims the result.
 //!
-//! Implementation is intentionally crude — not a full HTML parser. A
-//! malformed or pathological input (e.g. `<script>` without a closing tag)
-//! cuts off the trailing content; we accept that for v0.
+//! Not a full HTML parser: it relies on the input being what Chrome
+//! serialized, where tag names are lowercase and every script is closed. A
+//! block that isn't closed takes the rest of the input with it.
 
 /// Trim the rendered HTML for inclusion in an MCP tool response.
 pub fn trim(html: &str) -> String {
-    let no_scripts = strip_block(html, "script");
-    let no_styles = strip_block(&no_scripts, "style");
-    collapse_ws(&no_styles)
+    collapse_ws(&strip_blocks(html))
 }
 
-/// The byte offset in `html` of the first start tag of a `tag` element. A
-/// longer name that begins the same way, like `<script-loader>`, isn't one.
-fn find_start_tag(html: &str, tag: &str) -> Option<usize> {
-    let open = format!("<{tag}");
-    html.match_indices(&open)
-        .map(|(start, _)| start)
-        .find(|start| {
-            html[start + open.len()..]
-                .starts_with(|c: char| c.is_ascii_whitespace() || matches!(c, '>' | '/'))
-        })
+/// If `html` starts with a comment, a script or a style, the text that ends
+/// it. A custom element such as `<script-loader>` isn't a script.
+fn block_end(html: &str) -> Option<&'static str> {
+    if html.starts_with("<!--") {
+        return Some("-->");
+    }
+    for (open, close) in [("<script", "</script>"), ("<style", "</style>")] {
+        if let Some(rest) = html.strip_prefix(open)
+            && rest.starts_with([' ', '>'])
+        {
+            return Some(close);
+        }
+    }
+    None
 }
 
-/// Remove every `<tag ...>...</tag>` block (case-sensitive) from `html`.
-fn strip_block(html: &str, tag: &str) -> String {
-    let close = format!("</{tag}>");
+/// `html` without its comments, scripts and styles.
+fn strip_blocks(html: &str) -> String {
     let mut out = String::with_capacity(html.len());
     let mut rest = html;
-    while let Some(start) = find_start_tag(rest, tag) {
-        out.push_str(&rest[..start]);
-        match rest[start..].find(&close) {
-            Some(end_off) => {
-                rest = &rest[start + end_off + close.len()..];
-            }
-            None => {
-                // Unbalanced tag — drop everything from `start` onward.
-                rest = "";
-                break;
-            }
+    while let Some(at) = rest.find('<') {
+        out.push_str(&rest[..at]);
+        rest = &rest[at..];
+        if let Some(close) = block_end(rest) {
+            let end = rest.find(close).map_or(rest.len(), |i| i + close.len());
+            rest = &rest[end..];
+        } else {
+            out.push('<');
+            rest = &rest[1..];
         }
     }
     out.push_str(rest);
@@ -89,6 +89,14 @@ mod tests {
         assert_eq!(trim(html), html);
         let html = "<script-loader><script async>x</script>a</script-loader>";
         assert_eq!(trim(html), "<script-loader>a</script-loader>");
+    }
+
+    /// A comment, a script and a style each end only where they end
+    /// themselves, whatever tags their text mentions.
+    #[test]
+    fn keeps_what_follows_a_tag_named_in_a_comment_or_style() {
+        let html = r#"<!-- a <script> goes here --><p>a</p><style>i::after { content: "<script>" }</style><p>b</p><script>"<!--"</script><p>c</p>"#;
+        assert_eq!(trim(html), "<p>a</p><p>b</p><p>c</p>");
     }
 
     #[test]

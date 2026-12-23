@@ -28,7 +28,7 @@ properties:
       - $ref: "#/$defs/Selector"
       - type: "null"
   trim:
-    description: "Trim the result: strip `<script>` / `<style>` blocks + collapse\nwhitespace. Default `true`. Pass `false` for byte-exact output."
+    description: "Trim the result: strip comments and `<script>` / `<style>` blocks +\ncollapse whitespace. Default `true`. Pass `false` for byte-exact output."
     type: boolean
     default: true
 additionalProperties: false

@@ -57,8 +57,8 @@ pub struct HtmlInput {
     /// instead of `innerHTML`. Ignored without a selector. Default `false`.
     #[serde(default)]
     pub outer: bool,
-    /// Trim the result: strip `<script>` / `<style>` blocks + collapse
-    /// whitespace. Default `true`. Pass `false` for byte-exact output.
+    /// Trim the result: strip comments and `<script>` / `<style>` blocks +
+    /// collapse whitespace. Default `true`. Pass `false` for byte-exact output.
     #[serde(default = "default_true")]
     pub trim: bool,
     /// The most characters of HTML to return. Default 50000. Longer HTML is

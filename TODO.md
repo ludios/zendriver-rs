@@ -239,7 +239,6 @@ These are mostly covered by `probe` (`stealth_probe.rs`) / the conformance test 
   - `browser_find_all` accepts the selector's `nth` and ignores it.
   - `browser_expect_cancel` can't cancel an expectation that a `browser_expect_await` is waiting for, because awaiting removes it from the registry first.
   - `browser_expect_register` and `browser_monitor_start` release the session lock before they add their entry, so an entry can appear after a `browser_close` that should have removed it.
-  - `html_trim` takes `<script>` inside an HTML comment for a tag, and removes the page from there to the next `</script>`, or to its end.
 
 ---
 
