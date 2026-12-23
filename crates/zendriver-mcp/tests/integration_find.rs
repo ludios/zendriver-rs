@@ -12,8 +12,8 @@ use serde_json::{Value, json};
 use support::{McpServer, Transport};
 use zendriver_testkit::FixtureServer;
 
-/// The three tools describe the elements of a page, and report a missing
-/// element as `found: false`, not as an error.
+/// The three tools describe the elements of a page, and `browser_find`
+/// reports a missing element as `found: false`, not as an error.
 #[tokio::test]
 async fn find_tools_describe_the_elements_of_a_page() {
     let fixtures = FixtureServer::start().await;
@@ -42,10 +42,11 @@ async fn find_tools_describe_the_elements_of_a_page() {
     assert_eq!(state["exists"], true, "{state}");
     assert_eq!(state["text"], "Hello", "{state}");
     assert_eq!(state["inner_html"], "Hello", "{state}");
+    assert_eq!(state["outer_html"], r#"<h1 id="heading">Hello</h1>"#);
     assert_eq!(state["attrs"]["id"], "heading", "{state}");
     // `text_attrs` leaves out what the other presets report.
-    for field in ["visible", "enabled", "bounding_box", "in_viewport"] {
-        assert!(state[field].is_null(), "{field} in {state}");
+    for field in ["visible", "enabled", "bounding_box", "bounding_box_page"] {
+        assert!(state.get(field).is_none(), "{field} in {state}");
     }
 
     let missing = server
