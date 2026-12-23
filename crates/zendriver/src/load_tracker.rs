@@ -65,9 +65,9 @@ enum Initial {
     NewTab,
     /// The first load of a tab that a page has opened and that hasn't
     /// started to run: loading until a stop arrives, or the tab is at
-    /// `about:blank` for good. Chrome sends a stop also when the tab gets no
-    /// page (a download, a site that responds with 204), but doesn't always
-    /// send a start (seen with Chrome 159).
+    /// `about:blank`, which is then a page like any other. Chrome sends a stop
+    /// also when the tab doesn't get a page (a download, a site that responds
+    /// with 204), but doesn't always send a start (seen with Chrome 159).
     Popup,
     /// The current document's: loading until it has loaded, or a stop
     /// arrives.
@@ -92,7 +92,8 @@ impl Initial {
             // only once it is there for good, and an empty one before that.
             Self::Popup => {
                 let info = ask("Target.getTargetInfo", json!({})).await?;
-                return Ok(info["targetInfo"]["url"] == "about:blank");
+                let url = info["targetInfo"]["url"].as_str().unwrap_or_default();
+                return Ok(url.starts_with("about:blank"));
             }
         };
         let params = json!({ "expression": expression, "returnByValue": true });
@@ -428,7 +429,7 @@ mod tests {
 
     /// The tracker for a tab that a page opens asks Chrome for the target's
     /// URL: at `about:blank`, the tab has loaded; with none yet, it is loading
-    /// until a stop arrives, though Chrome sent no start.
+    /// until a stop arrives, though Chrome didn't send a start.
     #[tokio::test]
     async fn a_popups_first_load_ends_at_about_blank_or_a_stop() {
         for (url, loaded) in [("about:blank", true), ("", false)] {

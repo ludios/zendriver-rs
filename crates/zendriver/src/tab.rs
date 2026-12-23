@@ -1414,30 +1414,39 @@ impl Tab {
     ///
     /// The new tab is set up like every other one (stealth, observers,
     /// interception), before its page's first script. If its site responds
-    /// slowly, the expectation resolves 2 s after the tab opened, without
-    /// Chrome's answers to that setup. If the setup fails, zendriver closes the
-    /// tab; every call on a [`Tab`] that was handed out before then fails with
-    /// [`ZendriverError::TabSetup`]. The page may still be loading: see
-    /// [`Tab::wait_for_load`].
+    /// slowly, the expectation waits for Chrome's answers to that setup for
+    /// 2 s, and then resolves without them. If the setup fails, zendriver
+    /// closes the tab; [`Tab::wait_for_load`] and most other calls on a
+    /// [`Tab`] that was handed out before then fail with
+    /// [`ZendriverError::TabSetup`], and the rest say that its session is
+    /// detached.
+    ///
+    /// The page may still be loading: see [`Tab::wait_for_load`]. A script
+    /// can also open a blank tab first, and send it to a page later. That
+    /// tab's first load is that of `about:blank`, so wait for the page with
+    /// [`Tab::wait_for_url`].
     ///
     /// Not every click opens a tab. To find out without a wait for one, see
     /// [`PopupExpectation::opened`](crate::PopupExpectation::opened).
     ///
-    /// Bounded by a 30 s timeout, which
-    /// [`PopupExpectation::timeout`](crate::PopupExpectation::timeout)
-    /// changes.
+    /// The page gets 30 s to open a tab, or as long as
+    /// [`PopupExpectation::timeout`](crate::PopupExpectation::timeout) says.
     ///
     /// # Errors
     ///
-    /// Returns [`ZendriverError::Timeout`] when this tab has opened none
-    /// within the timeout; [`ZendriverError::TabSetup`] when the new tab's
-    /// setup failed, or it closed again at once, as when a link in a new tab
-    /// starts a download; [`ZendriverError::DialogOpen`] while a JavaScript
-    /// dialog that nobody expects is open on this tab before it opens a new
-    /// one (once it is answered, the expectation can be awaited again, if it
-    /// was awaited by reference); and [`ZendriverError::Navigation`] if this
-    /// tab is closed, or its connection ends or is replaced, before it opens a
-    /// new one.
+    /// - [`ZendriverError::Timeout`] when this tab didn't open one in time.
+    /// - [`ZendriverError::TabSetup`] when the new tab's setup failed, or it
+    ///   closed again at once, as when a link in a new tab starts a download.
+    /// - [`ZendriverError::DialogOpen`] when a JavaScript dialog that nobody
+    ///   expects is open on this tab, before it opens a new one. Once it is
+    ///   answered, the expectation can be awaited again, if it was awaited by
+    ///   reference (`(&mut popup).await`).
+    /// - [`ZendriverError::Navigation`] when this tab closed, or its
+    ///   connection ended or was replaced, before it opened one.
+    /// - [`ZendriverError::EventStreamIncomplete`] when more than some 4000
+    ///   other targets came and went before the first `.await`.
+    /// - [`ZendriverError::Disconnected`] or [`ZendriverError::Transport`]
+    ///   when the connection ended during the new tab's setup.
     ///
     /// # Examples
     ///
@@ -1716,8 +1725,9 @@ impl Tab {
     /// # Errors
     ///
     /// Returns [`ZendriverError::Navigation`] when the URL is unparseable, or
-    /// the tab has none yet: a page opened it (see [`Tab::expect_popup`]), and
-    /// its site hasn't responded.
+    /// the tab doesn't have one yet: a page opened it (see
+    /// [`Tab::expect_popup`]), and its site hasn't responded, or hasn't sent
+    /// anything to show.
     ///
     /// # Examples
     ///
@@ -1736,7 +1746,9 @@ impl Tab {
             .as_str()
             .filter(|url| !url.is_empty())
             .ok_or_else(|| {
-                ZendriverError::Navigation("the tab has no page yet, so it has no URL".into())
+                ZendriverError::Navigation(
+                    "the tab doesn't show a page yet, so it doesn't have a URL".into(),
+                )
             })?;
         url::Url::parse(s).map_err(|e| ZendriverError::Navigation(e.to_string()))
     }

@@ -86,7 +86,7 @@ async fn click_open(tab: &Tab) -> zendriver::Result<Tab> {
     element.click().await.unwrap();
     assert!(
         popup.opened().is_some(),
-        "the click has returned, and no tab has opened"
+        "the click has returned, and it hasn't opened a tab"
     );
     popup.await
 }
@@ -133,13 +133,14 @@ impl TargetObserver for Mark {
     }
 }
 
+/// Launch a browser that sets every page up with `observer` too.
 async fn launch_with(observer: Mark) -> TestBrowser {
     launch_for_test(Browser::builder().observer(Arc::new(observer))).await
 }
 
 /// Every way in which a page opens a tab gives a [`Tab`] that knows its
-/// opener, that is set up before its page's first script, and whose first
-/// `wait_for_load` waits for the page, however slowly its site responds.
+/// opener, that is set up before its page's first script, and that can wait
+/// for the page, though its site takes a while to respond.
 #[tokio::test]
 async fn every_way_to_open_a_tab_gives_one_that_is_set_up_and_loads() {
     let server = start_server().await;
@@ -181,7 +182,7 @@ async fn every_way_to_open_a_tab_gives_one_that_is_set_up_and_loads() {
 /// `wait_for_load` returns for a tab that stays blank, and for one whose site
 /// can't be reached.
 #[tokio::test]
-async fn the_first_load_of_a_tab_that_gets_no_page_ends() {
+async fn the_first_load_of_a_tab_without_a_page_ends() {
     let server = start_server().await;
     let browser = launch_for_test(Browser::builder()).await;
     let main = browser.main_tab();
@@ -191,6 +192,7 @@ async fn the_first_load_of_a_tab_that_gets_no_page_ends() {
         "<button id=open onclick=\"window.open('/no-content')\">script</button>",
         "<a id=open href=/no-content target=_blank>link</a>",
         "<a id=open href=about:blank target=_blank>link</a>",
+        "<a id=open href=about:blank#part target=_blank>link</a>",
         "<a id=open href=http://127.0.0.1:1/ target=_blank>link</a>",
     ] {
         load_opener(&server, &main, markup).await;
@@ -360,6 +362,23 @@ async fn a_dialog_before_the_tab_opens_ends_the_wait_until_it_is_answered() {
     browser.close().await;
 }
 
+/// The timeout is for the page to open a tab. Once it has, the caller gets
+/// it, however short the timeout and however slow the tab's site.
+#[tokio::test]
+async fn the_timeout_doesnt_hide_a_tab_that_has_opened() {
+    let server = start_server().await;
+    let browser = launch_for_test(Browser::builder()).await;
+    let main = browser.main_tab();
+    let markup = "<a id=open href=/slow target=_blank>link</a>";
+    load_opener(&server, &main, markup).await;
+    let link = main.find().css("#open").one().await.unwrap();
+    let popup = main.expect_popup().timeout(SLOW / 10);
+    link.click().await.unwrap();
+    let tab = popup.await.unwrap();
+    assert_eq!(tab.opener_id(), Some(main.target_id()));
+    browser.close().await;
+}
+
 /// A tab that a cross-site iframe opens later than the action is the page's
 /// too.
 #[tokio::test]
@@ -389,24 +408,28 @@ async fn a_tab_that_an_iframe_opens_belongs_to_its_page() {
     browser.close().await;
 }
 
-/// A page that closes can't open a tab any more.
+/// A page that has closed can't open a tab any more, whether it closed after
+/// the expectation was created or before.
 #[tokio::test]
 async fn the_wait_ends_when_the_opener_closes() {
     let browser = launch_for_test(Browser::builder()).await;
     let opener = browser.new_tab().await.unwrap();
-    let popup = opener.expect_popup();
+    let closed = opener.clone();
+    let created_before = opener.expect_popup();
     opener.close().await.unwrap();
-    let started = Instant::now();
-    let error = popup.await.expect_err("a tab");
-    assert!(matches!(error, ZendriverError::Navigation(_)), "{error:?}");
-    assert!(started.elapsed() < Duration::from_secs(5));
+    for popup in [created_before, closed.expect_popup()] {
+        let started = Instant::now();
+        let error = popup.await.expect_err("a tab");
+        assert!(matches!(error, ZendriverError::Navigation(_)), "{error:?}");
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
     browser.close().await;
 }
 
-/// A click that opens no tab: nothing is reported, and a wait for one ends
-/// with the timeout.
+/// A click that doesn't open a tab isn't reported as opening one, and a wait
+/// for a tab ends with the timeout.
 #[tokio::test]
-async fn a_click_that_opens_no_tab_isnt_reported_as_opening_one() {
+async fn a_click_that_doesnt_open_a_tab_isnt_reported_as_opening_one() {
     let server = start_server().await;
     let browser = launch_for_test(Browser::builder()).await;
     let main = browser.main_tab();
