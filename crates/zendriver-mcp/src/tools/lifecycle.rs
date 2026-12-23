@@ -19,6 +19,7 @@ use crate::state::{
     InputProfileChoice, SessionState, StealthOverrides, StealthPlatformChoice, StealthProfileChoice,
 };
 use crate::tools::common::EmptyInput;
+use crate::tools::dialogs::OpenDialog;
 
 // ---------- browser_open --------------------------------------------------
 
@@ -571,6 +572,10 @@ pub struct TabSummary {
     pub id: String,
     pub url: String,
     pub title: String,
+    /// The JavaScript dialog that the tab shows now, if there is one. The
+    /// page stands still until `browser_handle_dialog` answers it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dialog: Option<OpenDialog>,
 }
 
 /// Output of `browser_status`.
@@ -621,6 +626,7 @@ pub async fn status(
                         id: t.target_id().to_string(),
                         url,
                         title,
+                        dialog: OpenDialog::on(t),
                     });
                     break;
                 }

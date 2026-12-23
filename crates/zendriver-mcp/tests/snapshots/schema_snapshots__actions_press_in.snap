@@ -80,7 +80,7 @@ properties:
     type: boolean
     default: true
   wait_for_navigation:
-    description: "When `true`, wait for the next navigation of the page after the key\npress (Enter in a form, say), armed before it: the reply comes once\nthe new document has loaded. A navigation that stays in the document\n(`pushState`, a fragment) ends the wait at once; one that fails is an\nerror; none within `navigation_timeout_ms` is a timeout. Default:\n`false`."
+    description: "When `true`, wait for the next navigation of the page after the key\npress (Enter in a form, say), armed before it: the reply comes once\nthe new document has loaded. A navigation that stays in the document\n(`pushState`, a fragment) ends the wait at once; one that fails is an\nerror; none within `navigation_timeout_ms` is a timeout. A JavaScript\ndialog ends the wait too: answer it, then use `browser_wait_for_url`.\nDefault: `false`."
     type: boolean
     default: false
   xpath:

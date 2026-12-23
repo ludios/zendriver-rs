@@ -52,6 +52,12 @@ schema_snap!(pdf_save_mhtml_in, tools::pdf::SaveMhtmlInput);
 schema_snap!(mouse_action, tools::mouse::MouseAction);
 schema_snap!(mouse_in, tools::mouse::MouseInput);
 
+// ---------- dialogs --------------------------------------------------------
+
+schema_snap!(dialogs_open_dialog, tools::dialogs::OpenDialog);
+schema_snap!(dialogs_handle_in, tools::dialogs::HandleDialogInput);
+schema_snap!(dialogs_handle_out, tools::dialogs::HandleDialogOutput);
+
 // ---------- lifecycle ------------------------------------------------------
 
 schema_snap!(lifecycle_open_in, tools::lifecycle::OpenInput);

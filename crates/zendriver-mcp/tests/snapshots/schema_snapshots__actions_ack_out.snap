@@ -4,11 +4,35 @@ expression: "schema_for! (tools::actions::AckOutput)"
 ---
 $schema: "https://json-schema.org/draft/2020-12/schema"
 title: AckOutput
-description: "`{ ok: true }` reply of the tools that have nothing else to report. A\nfailure is reported as an error, never as `ok: false`."
+description: "`{ ok: true }` reply of the tools that have nothing else to report but an\nopen dialog. A failure is reported as an error, never as `ok: false`."
 type: object
 properties:
+  dialog:
+    description: "The JavaScript dialog that the page shows now, if there is one. The\npage stands still until `browser_handle_dialog` answers it."
+    anyOf:
+      - $ref: "#/$defs/OpenDialog"
+      - type: "null"
   ok:
     description: "Always `true` for successful returns."
     type: boolean
 required:
   - ok
+$defs:
+  OpenDialog:
+    description: A JavaScript dialog that is open on a tab.
+    type: object
+    properties:
+      default_prompt:
+        description: "The text that a `prompt` is prefilled with, if there is any."
+        type:
+          - string
+          - "null"
+      dialog_type:
+        description: "`alert`, `confirm`, `prompt` or `beforeunload` (\"Leave site?\")."
+        type: string
+      message:
+        description: The text that the page shows in the dialog; cut if it is very long.
+        type: string
+    required:
+      - dialog_type
+      - message

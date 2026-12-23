@@ -81,7 +81,7 @@ pub async fn set_download_path(
     let s = state.lock().await;
     let tab = current_tab(&s).await?;
     tab.set_download_path(PathBuf::from(&input.path)).await?;
-    Ok(AckOutput { ok: true })
+    Ok(AckOutput::on(&tab))
 }
 
 #[cfg(test)]

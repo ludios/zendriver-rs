@@ -99,7 +99,7 @@ pub async fn frame_goto(
     let frame = lookup_frame(&tab, &input.frame_id).await?;
     frame.goto(&input.url).await?;
     frame.wait_for_load().await?;
-    Ok(AckOutput { ok: true })
+    Ok(AckOutput::on(&tab))
 }
 
 #[cfg(test)]

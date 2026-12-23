@@ -96,7 +96,7 @@ pub async fn set_user_agent(
         platform: input.platform,
     })
     .await?;
-    Ok(AckOutput { ok: true })
+    Ok(AckOutput::on(&tab))
 }
 
 #[cfg(test)]

@@ -33,22 +33,39 @@ use std::time::Duration;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
-use zendriver::{ClickOptions, Key, KeySequence, MouseButton, NavigationExpectation, SpecialKey};
+use zendriver::{
+    ClickOptions, Key, KeySequence, MouseButton, NavigationExpectation, SpecialKey, ZendriverError,
+};
 
 use crate::errors::McpServerError;
 use crate::selectors::Selector;
 use crate::state::SessionState;
 use crate::tools::common::{ModifierArg, current_tab, modifiers_to_bits};
+use crate::tools::dialogs::OpenDialog;
 use crate::tools::find::resolve;
 
 // ---------- shared output ------------------------------------------------
 
-/// `{ ok: true }` reply of the tools that have nothing else to report. A
-/// failure is reported as an error, never as `ok: false`.
+/// `{ ok: true }` reply of the tools that have nothing else to report but an
+/// open dialog. A failure is reported as an error, never as `ok: false`.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct AckOutput {
     /// Always `true` for successful returns.
     pub ok: bool,
+    /// The JavaScript dialog that the page shows now, if there is one. The
+    /// page stands still until `browser_handle_dialog` answers it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dialog: Option<OpenDialog>,
+}
+
+impl AckOutput {
+    /// The reply of a tool that has done its work on `tab`.
+    pub(crate) fn on(tab: &zendriver::Tab) -> Self {
+        Self {
+            ok: true,
+            dialog: OpenDialog::on(tab),
+        }
+    }
 }
 
 // ---------- MouseButton + Key wire shapes --------------------------------
@@ -154,7 +171,9 @@ pub struct ClickInput {
     /// click, armed before it: the reply comes once the new document has
     /// loaded. A navigation that stays in the document (`pushState`, a
     /// fragment) ends the wait at once; one that fails is an error; none
-    /// within `navigation_timeout_ms` is a timeout. Default: `false`.
+    /// within `navigation_timeout_ms` is a timeout. A JavaScript dialog ends
+    /// the wait too: answer it, then use `browser_wait_for_url`. Default:
+    /// `false`.
     #[serde(default)]
     pub wait_for_navigation: bool,
     /// How many milliseconds `wait_for_navigation` waits. Default: 30000.
@@ -179,10 +198,14 @@ fn arm_navigation(
     })
 }
 
-/// Wait for the navigation that `armed` was set up for, if any.
+/// Wait for the navigation that `armed` was set up for, if any, or until the
+/// page opens a dialog, which the tool's result then reports.
 async fn await_navigation(armed: Option<NavigationExpectation>) -> Result<(), McpServerError> {
     if let Some(navigation) = armed {
-        navigation.await?;
+        match navigation.await {
+            Ok(_) | Err(ZendriverError::DialogOpen { .. }) => {}
+            Err(e) => return Err(e.into()),
+        }
     }
     Ok(())
 }
@@ -210,7 +233,7 @@ pub async fn click(
     // Other tools go on while the page loads.
     drop(s);
     await_navigation(navigation).await?;
-    Ok(AckOutput { ok: true })
+    Ok(AckOutput::on(&tab))
 }
 
 // ---------- browser_hover ------------------------------------------------
@@ -232,7 +255,7 @@ pub async fn hover(
     let tab = current_tab(&s).await?;
     let el = resolve(&tab, &input.selector).await?;
     el.hover().await?;
-    Ok(AckOutput { ok: true })
+    Ok(AckOutput::on(&tab))
 }
 
 // ---------- browser_tap ---------------------------------------------------
@@ -261,7 +284,7 @@ pub async fn tap(
     let tab = current_tab(&s).await?;
     let el = resolve(&tab, &input.selector).await?;
     el.tap().await?;
-    Ok(AckOutput { ok: true })
+    Ok(AckOutput::on(&tab))
 }
 
 // ---------- browser_type -------------------------------------------------
@@ -296,7 +319,7 @@ pub async fn type_text(
         el.clear().await?;
     }
     el.type_text(&input.text).await?;
-    Ok(AckOutput { ok: true })
+    Ok(AckOutput::on(&tab))
 }
 
 // ---------- browser_press ------------------------------------------------
@@ -318,8 +341,9 @@ pub struct PressInput {
     /// press (Enter in a form, say), armed before it: the reply comes once
     /// the new document has loaded. A navigation that stays in the document
     /// (`pushState`, a fragment) ends the wait at once; one that fails is an
-    /// error; none within `navigation_timeout_ms` is a timeout. Default:
-    /// `false`.
+    /// error; none within `navigation_timeout_ms` is a timeout. A JavaScript
+    /// dialog ends the wait too: answer it, then use `browser_wait_for_url`.
+    /// Default: `false`.
     #[serde(default)]
     pub wait_for_navigation: bool,
     /// How many milliseconds `wait_for_navigation` waits. Default: 30000.
@@ -349,7 +373,7 @@ pub async fn press(
     // Other tools go on while the page loads.
     drop(s);
     await_navigation(navigation).await?;
-    Ok(AckOutput { ok: true })
+    Ok(AckOutput::on(&tab))
 }
 
 // ---------- browser_key_sequence -----------------------------------------
@@ -418,7 +442,7 @@ pub async fn key_sequence(
     let tab = current_tab(&s).await?;
     let el = resolve(&tab, &input.selector).await?;
     el.type_keys(seq).await?;
-    Ok(AckOutput { ok: true })
+    Ok(AckOutput::on(&tab))
 }
 
 // ---------- browser_set_value --------------------------------------------
@@ -466,7 +490,7 @@ pub async fn set_value(
         SetValueMode::Value => el.set_value(&input.value).await,
         SetValueMode::Text => el.set_text(&input.value).await,
     }?;
-    Ok(AckOutput { ok: true })
+    Ok(AckOutput::on(&tab))
 }
 
 // ---------- browser_clear ------------------------------------------------
@@ -506,7 +530,7 @@ pub async fn clear(
         ClearMode::Value => el.clear().await,
         ClearMode::Backspace => el.clear_by_deleting().await,
     }?;
-    Ok(AckOutput { ok: true })
+    Ok(AckOutput::on(&tab))
 }
 
 // ---------- browser_focus ------------------------------------------------
@@ -528,7 +552,7 @@ pub async fn focus(
     let tab = current_tab(&s).await?;
     let el = resolve(&tab, &input.selector).await?;
     el.focus().await?;
-    Ok(AckOutput { ok: true })
+    Ok(AckOutput::on(&tab))
 }
 
 // ---------- browser_scroll_into_view ------------------------------------
@@ -551,7 +575,7 @@ pub async fn scroll_into_view(
     let tab = current_tab(&s).await?;
     let el = resolve(&tab, &input.selector).await?;
     el.scroll_into_view().await?;
-    Ok(AckOutput { ok: true })
+    Ok(AckOutput::on(&tab))
 }
 
 // ---------- browser_upload -----------------------------------------------
@@ -589,7 +613,7 @@ pub async fn upload(
     let tab = current_tab(&s).await?;
     let el = resolve(&tab, &input.selector).await?;
     el.upload_files(&input.paths).await?;
-    Ok(AckOutput { ok: true })
+    Ok(AckOutput::on(&tab))
 }
 
 #[cfg(test)]

@@ -1,0 +1,23 @@
+---
+source: crates/zendriver-mcp/tests/schema_snapshots.rs
+expression: "schema_for! (tools::dialogs::OpenDialog)"
+---
+$schema: "https://json-schema.org/draft/2020-12/schema"
+title: OpenDialog
+description: A JavaScript dialog that is open on a tab.
+type: object
+properties:
+  default_prompt:
+    description: "The text that a `prompt` is prefilled with, if there is any."
+    type:
+      - string
+      - "null"
+  dialog_type:
+    description: "`alert`, `confirm`, `prompt` or `beforeunload` (\"Leave site?\")."
+    type: string
+  message:
+    description: The text that the page shows in the dialog; cut if it is very long.
+    type: string
+required:
+  - dialog_type
+  - message

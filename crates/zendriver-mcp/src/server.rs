@@ -47,8 +47,8 @@ use crate::tools::intercept;
 #[cfg(feature = "monitor")]
 use crate::tools::monitor;
 use crate::tools::{
-    actions, cookies, download, eval, find, frames, gpu, lifecycle, mouse, navigation, pdf, reads,
-    request, scroll, snapshot, stealth, storage, tabs, window,
+    actions, cookies, dialogs, download, eval, find, frames, gpu, lifecycle, mouse, navigation,
+    pdf, reads, request, scroll, snapshot, stealth, storage, tabs, window,
 };
 
 /// rmcp handler carrying the per-session [`SessionState`].
@@ -110,6 +110,20 @@ impl ZendriverServer {
         Parameters(input): Parameters<EmptyInput>,
     ) -> Result<Json<lifecycle::StatusOutput>, McpServerError> {
         lifecycle::status(self.state.clone(), input).await.map(Json)
+    }
+
+    // ---------- dialogs --------------------------------------------------
+
+    /// Answer the JavaScript dialog that is open on the current tab.
+    #[tool(
+        name = "browser_handle_dialog",
+        description = "Answer the JavaScript dialog (alert / confirm / prompt) that is open on the current tab. While one is open, the page stands still and the tools that need the page fail, naming the dialog. The results of actions such as `browser_click`, and `browser_status`, report an open dialog as `dialog`. `accept: true` presses OK (a prompt submits `prompt_text`, or its default text without it), `accept: false` presses Cancel. Returns the dialog that was `handled`, and as `dialog` the next one, if the page opened another at once. A beforeunload dialog (\"Leave site?\") is accepted by itself, so that navigation goes on."
+    )]
+    pub async fn browser_handle_dialog(
+        &self,
+        Parameters(input): Parameters<dialogs::HandleDialogInput>,
+    ) -> Result<Json<dialogs::HandleDialogOutput>, McpServerError> {
+        dialogs::handle(self.state.clone(), input).await.map(Json)
     }
 
     // ---------- navigation -----------------------------------------------
@@ -955,7 +969,7 @@ impl ZendriverServer {
     /// Register a one-shot expectation against the current tab.
     #[tool(
         name = "browser_expect_register",
-        description = "Register a one-shot expectation against the current tab. `kind` selects `request` / `response` / `dialog` / `download`. `matcher.url_substr` / `matcher.url_regex` filter request and response by URL (regex wins if both set; default matches every URL). `dialog` and `download` ignore matcher fields entirely. `pre_await_timeout_ms` (default 60_000 = 60s) is the inner timeout applied to the lib's `.timeout(d)` so the user has time to trigger the action between `_register` and `_await`. Drive params (decided here because the matched handle is consumed by the spawned task): `dialog_action` (`accept`/`dismiss`, plus `dialog_prompt_text` for prompts) drives a matched dialog so the page's blocking call returns; `fetch_body: true` inlines the response body as `body_base64`; `save_to: <path>` copies a completed download to the MCP host. Returns `{ expectation_id }` — pass to `browser_expect_await` or `browser_expect_cancel`."
+        description = "Register a one-shot expectation against the current tab. `kind` selects `request` / `response` / `dialog` / `download`. `matcher.url_substr` / `matcher.url_regex` filter request and response by URL (regex wins if both set; default matches every URL). `dialog` and `download` ignore matcher fields entirely. `pre_await_timeout_ms` (default 60_000 = 60s) is the inner timeout applied to the lib's `.timeout(d)` so the user has time to trigger the action between `_register` and `_await`. Drive params (decided here because the matched handle is consumed by the spawned task): `dialog_action` (`accept`/`dismiss`, plus `dialog_prompt_text` for prompts) answers the dialog as soon as it opens, so the page's blocking call returns (without it, the dialog stays open for `browser_handle_dialog`); `fetch_body: true` inlines the response body as `body_base64`; `save_to: <path>` copies a completed download to the MCP host. Returns `{ expectation_id }` — pass to `browser_expect_await` or `browser_expect_cancel`."
     )]
     pub async fn browser_expect_register(
         &self,

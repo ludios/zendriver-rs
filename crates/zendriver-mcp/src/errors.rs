@@ -11,6 +11,8 @@
 use rmcp::model::{ContentBlock, IntoContents};
 use zendriver::ZendriverError;
 
+use crate::tools::dialogs::shorten;
+
 /// MCP-server-layer error.
 ///
 /// Carries either an MCP-specific failure or a wrapped zendriver lib error.
@@ -90,6 +92,13 @@ fn zendriver_text(err: &ZendriverError) -> String {
             "The page removed the element before the tool was done with it. `browser_find` tells whether its selector still matches."
                 .into()
         }
+        ZendriverError::DialogOpen {
+            dialog_type,
+            message,
+        } => format!(
+            "The page stands still, because it shows a JavaScript {dialog_type} dialog: {:?}. Answer that with `browser_handle_dialog`. This call may already have had its effect, so check the page before you repeat it.",
+            shorten(message)
+        ),
         _ => err.to_string(),
     }
 }
@@ -104,7 +113,11 @@ mod tests {
         let missing = ZendriverError::ElementNotFound {
             selector: "css(button.primary)".into(),
         };
-        let cases: [(McpServerError, &str); 8] = [
+        let dialog = ZendriverError::DialogOpen {
+            dialog_type: zendriver::DialogType::Alert,
+            message: "Saved".into(),
+        };
+        let cases: [(McpServerError, &str); 9] = [
             (McpServerError::BrowserNotOpen, "`browser_open`"),
             (McpServerError::BrowserAlreadyOpen, "`browser_close`"),
             (McpServerError::NoCurrentTab, "`browser_tab_new`"),
@@ -117,6 +130,7 @@ mod tests {
                 "`browser_intercept_list_rules`",
             ),
             (missing.into(), "`browser_html`"),
+            (dialog.into(), "`browser_handle_dialog`"),
             (ZendriverError::ElementStale.into(), "`browser_find`"),
             (
                 ZendriverError::TabNotFound("T9".into()).into(),

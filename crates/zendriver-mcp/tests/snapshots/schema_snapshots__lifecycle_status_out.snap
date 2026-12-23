@@ -33,6 +33,24 @@ required:
   - tab_count
   - profile
 $defs:
+  OpenDialog:
+    description: A JavaScript dialog that is open on a tab.
+    type: object
+    properties:
+      default_prompt:
+        description: "The text that a `prompt` is prefilled with, if there is any."
+        type:
+          - string
+          - "null"
+      dialog_type:
+        description: "`alert`, `confirm`, `prompt` or `beforeunload` (\"Leave site?\")."
+        type: string
+      message:
+        description: The text that the page shows in the dialog; cut if it is very long.
+        type: string
+    required:
+      - dialog_type
+      - message
   StealthProfileChoice:
     description: "Stealth profile choice carried over the MCP wire.\n\nConcrete `StealthProfile` resolution happens inside the lifecycle\nhandler (it depends on platform detection that only matters at launch\ntime); the wire-level enum stays stable and platform-agnostic."
     oneOf:
@@ -55,6 +73,11 @@ $defs:
     description: "Lightweight summary of the current tab — returned inside [`StatusOutput`]."
     type: object
     properties:
+      dialog:
+        description: "The JavaScript dialog that the tab shows now, if there is one. The\npage stands still until `browser_handle_dialog` answers it."
+        anyOf:
+          - $ref: "#/$defs/OpenDialog"
+          - type: "null"
       id:
         type: string
       title:

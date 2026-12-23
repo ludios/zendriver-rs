@@ -7,6 +7,11 @@ title: NavOutput
 description: Common output of navigation tools that change the page URL.
 type: object
 properties:
+  dialog:
+    description: "The JavaScript dialog that the page shows now, if there is one. The\npage stands still, and doesn't finish loading, until\n`browser_handle_dialog` answers it."
+    anyOf:
+      - $ref: "#/$defs/OpenDialog"
+      - type: "null"
   title:
     description: Current tab title after the operation completes.
     type: string
@@ -16,3 +21,22 @@ properties:
 required:
   - url
   - title
+$defs:
+  OpenDialog:
+    description: A JavaScript dialog that is open on a tab.
+    type: object
+    properties:
+      default_prompt:
+        description: "The text that a `prompt` is prefilled with, if there is any."
+        type:
+          - string
+          - "null"
+      dialog_type:
+        description: "`alert`, `confirm`, `prompt` or `beforeunload` (\"Leave site?\")."
+        type: string
+      message:
+        description: The text that the page shows in the dialog; cut if it is very long.
+        type: string
+    required:
+      - dialog_type
+      - message

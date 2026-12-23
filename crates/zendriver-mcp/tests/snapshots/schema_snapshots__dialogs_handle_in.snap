@@ -1,0 +1,20 @@
+---
+source: crates/zendriver-mcp/tests/schema_snapshots.rs
+expression: "schema_for! (tools::dialogs::HandleDialogInput)"
+---
+$schema: "https://json-schema.org/draft/2020-12/schema"
+title: HandleDialogInput
+description: "Input for `browser_handle_dialog`."
+type: object
+properties:
+  accept:
+    description: "`true` presses OK, `false` presses Cancel. An `alert` closes either\nway."
+    type: boolean
+  prompt_text:
+    description: "The text to enter in a `prompt` before pressing OK. Without it, the\nprompt keeps the text that it is prefilled with."
+    type:
+      - string
+      - "null"
+additionalProperties: false
+required:
+  - accept

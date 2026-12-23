@@ -31,6 +31,7 @@ What the fork does better than upstream (compared with upstream's `main` of 2026
   - An invalid selector or regex fails at once with `JsException`. Upstream polls until the timeout and reports `ElementNotFound`.
   - For an iframe in the page's process, `Frame::evaluate_main` runs in the iframe's own main world. Upstream's runs in the top page.
 - **Calls that always failed now work.** `Browser::connect("http://…")`, and the browser-level cookie jar's `for_url` and `delete`. A tab in an isolated `BrowserContext` now reads that context's cookies, not the default context's.
+- **A JavaScript dialog doesn't hang the tab.** In upstream, a click that opens an `alert` waits 180 s and then fails, and so does each call after it; only a dialog that `expect_dialog` was told to expect can be answered. Here the click returns, `Tab::dialog` returns the open dialog to accept or dismiss, and a call that needs the page fails at once with `DialogOpen`, which quotes the dialog. A `beforeunload` that nobody expects is accepted, so that the navigation goes on. The MCP server's results name an open dialog, and `browser_handle_dialog` answers it.
 - **Downloads outlive their tab.** A download is followed on the browser's connection, so closing its tab doesn't lose it, and closing a tab no longer resets where the other tabs' downloads go.
 - **MCP server.** `browser_back` / `_forward` / `_reload` take a `wait_for` and wait for the page; `browser_wait_for_url` and `wait_for_navigation` (on `browser_click` / `browser_press`) are new; agents see and position rules in the ordered interception list. On SIGTERM over HTTP, the server closes each session's Chrome (within a bounded time) before it exits; upstream's handles no signal there, and leaves every Chrome running.
 - **`BrowserBuilder::env` / `env_remove`** set and remove environment variables for the launched Chrome.
@@ -104,7 +105,7 @@ Separate binary crate (not a feature on `zendriver`):
 
 | Crate           | Use case                                                                                                                         | Install                                                                                     |
 | --------------- | -------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
-| `zendriver-mcp` | Drive a stealth Chrome from any LLM agent — [Model Context Protocol](https://modelcontextprotocol.io/) server, 74 tools, stdio + streamable HTTP | `cargo install zendriver-mcp` ([docs](https://turtiesocks.github.io/zendriver-rs/mcp.html)) |
+| `zendriver-mcp` | Drive a stealth Chrome from any LLM agent — [Model Context Protocol](https://modelcontextprotocol.io/) server, 75 tools, stdio + streamable HTTP | `cargo install zendriver-mcp` ([docs](https://turtiesocks.github.io/zendriver-rs/mcp.html)) |
 
 ## Install
 
@@ -136,7 +137,7 @@ Adds request interception, `expect()` matchers, Cloudflare Turnstile bypass, Imp
 
 ## Drive a stealth browser from your AI agent
 
-`zendriver-mcp` is a **first-class [Model Context Protocol](https://modelcontextprotocol.io/) server** that hands the entire zendriver-rs surface to any LLM client — Claude Desktop, Claude Code, Cursor, or your own agent loop. **74 tools**, two transports (stdio + streamable HTTP), and the same stealth-by-default fingerprinting baked into the lib. Unlike generic browser MCP servers, this one bypasses Cloudflare Turnstile, ships an isolated-world JS eval that survives anti-bot detection, and lets agents persist auth state across sessions.
+`zendriver-mcp` is a **first-class [Model Context Protocol](https://modelcontextprotocol.io/) server** that hands the entire zendriver-rs surface to any LLM client — Claude Desktop, Claude Code, Cursor, or your own agent loop. **75 tools**, two transports (stdio + streamable HTTP), and the same stealth-by-default fingerprinting baked into the lib. Unlike generic browser MCP servers, this one bypasses Cloudflare Turnstile, ships an isolated-world JS eval that survives anti-bot detection, and lets agents persist auth state across sessions.
 
 ```bash
 cargo install zendriver-mcp
@@ -171,6 +172,7 @@ No manual MCP config — the plugin bundles the server plus scraping skills, the
 - **Selector-based find + actions** — one `Selector` arg works across `browser_find`, `browser_click`, `browser_type`, `browser_press`, `browser_set_value`, `browser_upload`, etc., with CSS / XPath / visible-text / ARIA-role lookups and per-frame scoping
 - **Three ways to "see" the page** — `browser_html` (trimmed DOM, cut at `max_chars`), `browser_screenshot` (PNG / JPEG / WebP as inline image content), `browser_element_state` (visibility / geometry / attrs)
 - **Stateful primitives** agents need for real work — `browser_cookies_persist` for save/load auth, full `browser_storage_*`, multi-tab management, frame traversal; `browser_monitor_*` passive network monitor (HTTP / WS / SSE); `browser_request` for HTTP from the page's own session
+- **No call hangs on a dialog** — results name an open `alert` / `confirm` / `prompt`, and `browser_handle_dialog` answers it
 - **Anti-bot superpowers** (gated cargo features, on by default for the published binary):
   - `browser_solve_turnstile` — Cloudflare Turnstile bypass without a CAPTCHA-solving service, on a site's own page or on Cloudflare's full-page "Just a moment…" challenge (where it returns on the page the challenge guards), returning `already_clear` at once on a page without one (with `wait_for_challenge_ms`, only after waiting that long for a widget that a script adds later), waiting past the tokens it already returned when a page asks for Turnstile again (`ignore_returned_tokens`), with the widget's `selectors` and `click_policy` as request fields so an agent can follow Cloudflare's markup changes without waiting on a release
   - `browser_open` `block_trackers` / `tracker_blocklist` — opt-in third-party tracker & fingerprinter host blocking (curated bundled list + bring-your-own file / URL)
@@ -202,7 +204,7 @@ Six development phases shipped into the v0.1.0 release. The [mdBook](https://tur
 | Multi-tab                | yes (first-class)       | yes               | yes             | yes             | yes             |
 | Interception             | yes (`Fetch.*` wrapper) | yes (raw)         | no (proxy-only) | partial         | no (proxy-only) |
 | Cloudflare bypass        | yes (`zendriver-cloudflare`) | no           | no              | no              | no              |
-| MCP server for AI agents | yes (`zendriver-mcp`, 74 tools) | no        | no              | no              | no              |
+| MCP server for AI agents | yes (`zendriver-mcp`, 75 tools) | no        | no              | no              | no              |
 | License                  | MIT OR Apache-2.0       | MIT OR Apache-2.0 | Apache-2.0      | MIT             | MIT             |
 | Async runtime            | tokio                   | tokio / async-std | tokio           | sync            | tokio           |
 

@@ -33,6 +33,7 @@ use tokio::sync::Mutex;
 use crate::errors::McpServerError;
 use crate::state::SessionState;
 use crate::tools::common::EmptyInput;
+use crate::tools::dialogs::OpenDialog;
 
 // ---------- shared types --------------------------------------------------
 
@@ -56,6 +57,10 @@ pub struct TabSummary {
     pub title: String,
     /// `true` iff this tab is the session's current focused tab.
     pub is_current: bool,
+    /// The JavaScript dialog that the tab shows now, if there is one. To
+    /// answer it, switch to the tab and call `browser_handle_dialog`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dialog: Option<OpenDialog>,
 }
 
 /// Build a [`TabSummary`] from a `&Tab`, classifying `is_current` against
@@ -70,6 +75,7 @@ async fn summarize_tab(tab: &zendriver::Tab, current_tab_id: Option<&str>) -> Ta
         url,
         title,
         is_current,
+        dialog: OpenDialog::on(tab),
     }
 }
 

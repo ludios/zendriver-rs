@@ -11,12 +11,15 @@ use std::time::Duration;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
-use zendriver::{IdleLossPolicy, IdleOptions, ReadyState, ReloadOptions, UrlMatcher};
+use zendriver::{
+    IdleLossPolicy, IdleOptions, ReadyState, ReloadOptions, UrlMatcher, ZendriverError,
+};
 
 use crate::errors::McpServerError;
 use crate::state::SessionState;
 use crate::tools::actions::AckOutput;
 use crate::tools::common::{EmptyInput, current_tab, lookup_frame};
+use crate::tools::dialogs::OpenDialog;
 
 // ---------- shared types --------------------------------------------------
 
@@ -27,6 +30,11 @@ pub struct NavOutput {
     pub url: String,
     /// Current tab title after the operation completes.
     pub title: String,
+    /// The JavaScript dialog that the page shows now, if there is one. The
+    /// page stands still, and doesn't finish loading, until
+    /// `browser_handle_dialog` answers it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dialog: Option<OpenDialog>,
 }
 
 /// Build a [`NavOutput`] from the current tab.
@@ -34,6 +42,7 @@ async fn nav_output(tab: &zendriver::Tab) -> NavOutput {
     NavOutput {
         url: tab.url().await.map(|u| u.to_string()).unwrap_or_default(),
         title: tab.title().await.unwrap_or_default(),
+        dialog: OpenDialog::on(tab),
     }
 }
 
@@ -69,21 +78,24 @@ const fn default_wait() -> WaitFor {
     WaitFor::Load
 }
 
-/// Wait as `wait_for` says for the navigation that `tab` last started, then
-/// report the page it reached.
+/// Wait as `wait_for` says for the navigation that `tab` last started, or
+/// until the page opens a dialog, then report the page it reached.
 async fn waited_output(
     tab: &zendriver::Tab,
     wait_for: WaitFor,
 ) -> Result<NavOutput, McpServerError> {
-    match wait_for {
-        WaitFor::Load => tab.wait_for_load().await?,
+    let waited = match wait_for {
+        WaitFor::Load => tab.wait_for_load().await,
         WaitFor::Idle => {
             tab.wait_for_idle_with(Duration::from_millis(5000), Duration::from_millis(500))
-                .await?
+                .await
         }
-        WaitFor::None => {}
+        WaitFor::None => Ok(()),
+    };
+    match waited {
+        Ok(()) | Err(ZendriverError::DialogOpen { .. }) => Ok(nav_output(tab).await),
+        Err(e) => Err(e.into()),
     }
-    Ok(nav_output(tab).await)
 }
 
 /// Navigate the current tab to a URL.
@@ -226,7 +238,7 @@ pub async fn bypass_insecure_warning(
     let s = state.lock().await;
     let tab = current_tab(&s).await?;
     tab.bypass_insecure_connection_warning().await?;
-    Ok(AckOutput { ok: true })
+    Ok(AckOutput::on(&tab))
 }
 
 // ---------- browser_wait_for_url ------------------------------------------

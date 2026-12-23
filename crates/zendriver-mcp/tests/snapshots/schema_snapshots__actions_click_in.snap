@@ -83,7 +83,7 @@ properties:
     type: boolean
     default: true
   wait_for_navigation:
-    description: "When `true`, wait for the next navigation of the page after the\nclick, armed before it: the reply comes once the new document has\nloaded. A navigation that stays in the document (`pushState`, a\nfragment) ends the wait at once; one that fails is an error; none\nwithin `navigation_timeout_ms` is a timeout. Default: `false`."
+    description: "When `true`, wait for the next navigation of the page after the\nclick, armed before it: the reply comes once the new document has\nloaded. A navigation that stays in the document (`pushState`, a\nfragment) ends the wait at once; one that fails is an error; none\nwithin `navigation_timeout_ms` is a timeout. A JavaScript dialog ends\nthe wait too: answer it, then use `browser_wait_for_url`. Default:\n`false`."
     type: boolean
     default: false
   xpath:

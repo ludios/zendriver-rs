@@ -56,6 +56,8 @@ want (`browser_html` with a `selector` such as `main`).
 - **A click or Enter that navigates:** pass `wait_for_navigation: true` to `browser_click` /
   `browser_press`, or call `browser_wait_for_url` with the destination. `browser_wait_for_load`
   right after the action can return on the old page.
+- **A result with a `dialog` field, or an error that quotes one:** the page shows an `alert`,
+  `confirm` or `prompt` and stands still. Answer it with `browser_handle_dialog`, then go on.
 
 ## Wall detection → hand off
 

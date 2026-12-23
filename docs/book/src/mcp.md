@@ -1,7 +1,7 @@
 # MCP server (`zendriver-mcp`)
 
 `zendriver-mcp` is a [Model Context Protocol](https://modelcontextprotocol.io/)
-server that exposes zendriver-rs through 74 MCP tools (75 with the
+server that exposes zendriver-rs through 75 MCP tools (76 with the
 optional `fingerprints` feature), so any
 MCP-compatible client (Claude Desktop, Claude Code, custom agents) can
 drive a real, stealth-by-default Chrome browser.
@@ -66,7 +66,7 @@ OPTIONS:
 
 ## Tool surface
 
-74 tools across these categories (75 with the optional `fingerprints`
+75 tools across these categories (76 with the optional `fingerprints`
 feature):
 
 | Category               | Tools                                                                                                                       | Count |
@@ -79,6 +79,7 @@ feature):
 | Actions                | `browser_click / _hover / _tap / _type / _press / _key_sequence / _mouse / _set_value / _clear / _focus / _scroll_into_view / _upload` |    12 |
 | Reads                  | `browser_element_state / _get_links / _search_resources`                                                                    |     3 |
 | Snapshots / Export     | `browser_html / _screenshot / _pdf / _save_mhtml`                                                                           |     4 |
+| Dialogs                | `browser_handle_dialog`                                                                                                     |     1 |
 | Eval                   | `browser_evaluate / _evaluate_main`                                                                                         |     2 |
 | Network                | `browser_request`                                                                                                           |     1 |
 | Cookies                | `browser_cookies_get / _set / _delete / _clear / _persist`                                                                  |     5 |
@@ -132,6 +133,20 @@ size. The limit bounds only the reply: the whole HTML is still read from
 Chrome. On a large site the first 40,000 characters are often mostly `<head>`
 and navigation, so pass a `selector` for the part you want, or read the
 page's text with `browser_evaluate` and `document.body.innerText`.
+
+A page that shows a JavaScript dialog (`alert`, `confirm` or `prompt`) stands
+still until the dialog is answered. No tool hangs on one: an action, such as
+the `browser_click` that opened it, succeeds and describes the dialog in its
+result's `dialog` field, as do the navigation tools, `browser_status` and
+`browser_tab_list`; and a tool that needs the page fails at once, with an error
+that quotes the dialog's message. `browser_handle_dialog` answers the dialog of
+the current tab: `accept: true` presses OK (with `prompt_text` for a `prompt`),
+`accept: false` presses Cancel. A `beforeunload` dialog ("Leave site?") is
+accepted by itself, so that the navigation goes on. To answer a dialog the
+moment it opens, for example so that `browser_evaluate_main` can return what
+`confirm()` returned, register `browser_expect_register` with `kind: "dialog"`
+and a `dialog_action` first. See [Dialogs](./expect.md#dialogs) for the rules
+and their limits.
 
 Full JSON Schema for every tool's input + output is captured in
 `crates/zendriver-mcp/tests/snapshots/` and changes there require an

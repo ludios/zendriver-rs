@@ -15,6 +15,7 @@ pub mod common;
 pub mod cookies;
 #[cfg(feature = "datadome")]
 pub mod datadome;
+pub mod dialogs;
 pub mod download;
 pub mod eval;
 #[cfg(feature = "expect")]

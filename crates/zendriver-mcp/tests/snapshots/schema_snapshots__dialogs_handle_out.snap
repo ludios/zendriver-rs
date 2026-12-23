@@ -1,0 +1,38 @@
+---
+source: crates/zendriver-mcp/tests/schema_snapshots.rs
+expression: "schema_for! (tools::dialogs::HandleDialogOutput)"
+---
+$schema: "https://json-schema.org/draft/2020-12/schema"
+title: HandleDialogOutput
+description: "Output of `browser_handle_dialog`."
+type: object
+properties:
+  dialog:
+    description: "The dialog that the page opened next, if it opened one at once. It\nneeds an answer too."
+    anyOf:
+      - $ref: "#/$defs/OpenDialog"
+      - type: "null"
+  handled:
+    description: The dialog that was answered.
+    $ref: "#/$defs/OpenDialog"
+required:
+  - handled
+$defs:
+  OpenDialog:
+    description: A JavaScript dialog that is open on a tab.
+    type: object
+    properties:
+      default_prompt:
+        description: "The text that a `prompt` is prefilled with, if there is any."
+        type:
+          - string
+          - "null"
+      dialog_type:
+        description: "`alert`, `confirm`, `prompt` or `beforeunload` (\"Leave site?\")."
+        type: string
+      message:
+        description: The text that the page shows in the dialog; cut if it is very long.
+        type: string
+    required:
+      - dialog_type
+      - message

@@ -7,6 +7,11 @@ title: TabSummary
 description: "Per-tab projection returned by `browser_tab_list` + the create/switch\ntools.\n\n`is_current` is computed against `SessionState::current_tab_id` at the\ntime of the call. Returning it inline (rather than expecting the client\nto cross-reference against a separate \"current tab\" field) keeps the\nlist response self-contained."
 type: object
 properties:
+  dialog:
+    description: "The JavaScript dialog that the tab shows now, if there is one. To\nanswer it, switch to the tab and call `browser_handle_dialog`."
+    anyOf:
+      - $ref: "#/$defs/OpenDialog"
+      - type: "null"
   id:
     description: "Stable CDP target id. Use this with `browser_tab_switch` /\n`_close` / `_activate`."
     type: string
@@ -24,3 +29,22 @@ required:
   - url
   - title
   - is_current
+$defs:
+  OpenDialog:
+    description: A JavaScript dialog that is open on a tab.
+    type: object
+    properties:
+      default_prompt:
+        description: "The text that a `prompt` is prefilled with, if there is any."
+        type:
+          - string
+          - "null"
+      dialog_type:
+        description: "`alert`, `confirm`, `prompt` or `beforeunload` (\"Leave site?\")."
+        type: string
+      message:
+        description: The text that the page shows in the dialog; cut if it is very long.
+        type: string
+    required:
+      - dialog_type
+      - message

@@ -101,7 +101,7 @@ pub async fn mouse(
         }
         MouseAction::Tap => tab.tap(input.x, input.y).await?,
     }
-    Ok(AckOutput { ok: true })
+    Ok(AckOutput::on(&tab))
 }
 
 #[cfg(test)]
