@@ -1,8 +1,7 @@
-//! Tiny HTML trimmer used by tools that bundle a "see the page" snapshot.
+//! Tiny HTML trimmer behind `browser_html`'s `trim`.
 //!
 //! - Strips `<script>...</script>` and `<style>...</style>` blocks (they
-//!   bloat snapshot payloads without helping the LLM reason about page
-//!   structure).
+//!   bloat the reply without helping the LLM reason about page structure).
 //! - Collapses runs of whitespace into single spaces and trims the result.
 //!
 //! Implementation is intentionally crude — not a full HTML parser. A
@@ -16,13 +15,24 @@ pub fn trim(html: &str) -> String {
     collapse_ws(&no_styles)
 }
 
+/// The byte offset in `html` of the first start tag of a `tag` element. A
+/// longer name that begins the same way, like `<script-loader>`, isn't one.
+fn find_start_tag(html: &str, tag: &str) -> Option<usize> {
+    let open = format!("<{tag}");
+    html.match_indices(&open)
+        .map(|(start, _)| start)
+        .find(|start| {
+            html[start + open.len()..]
+                .starts_with(|c: char| c.is_ascii_whitespace() || matches!(c, '>' | '/'))
+        })
+}
+
 /// Remove every `<tag ...>...</tag>` block (case-sensitive) from `html`.
 fn strip_block(html: &str, tag: &str) -> String {
-    let open = format!("<{tag}");
     let close = format!("</{tag}>");
     let mut out = String::with_capacity(html.len());
     let mut rest = html;
-    while let Some(start) = rest.find(&open) {
+    while let Some(start) = find_start_tag(rest, tag) {
         out.push_str(&rest[..start]);
         match rest[start..].find(&close) {
             Some(end_off) => {
@@ -71,6 +81,14 @@ mod tests {
     fn strips_styles() {
         let html = "<style>p{color:red}</style><p>hi</p>";
         assert_eq!(trim(html), "<p>hi</p>");
+    }
+
+    #[test]
+    fn keeps_custom_elements_named_like_a_stripped_tag() {
+        let html = "<script-loader>a</script-loader><style-guide>b</style-guide><p>c</p>";
+        assert_eq!(trim(html), html);
+        let html = "<script-loader><script async>x</script>a</script-loader>";
+        assert_eq!(trim(html), "<script-loader>a</script-loader>");
     }
 
     #[test]

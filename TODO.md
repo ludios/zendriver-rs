@@ -231,7 +231,6 @@ These are mostly covered by `probe` (`stealth_probe.rs`) / the conformance test 
 - [ ] **Many errors don't say what to do next.** *(R)* The texts are in `zendriver_text` (`crates/zendriver-mcp/src/errors.rs`), and an error without one there gets the library's own text. E.g. after Chrome crashed, "connection to chrome lost unexpectedly" could name `browser_close` and `browser_open`. Test `unit` on the texts.
 - [ ] **Smaller MCP bugs:** *(MCP #11, #12, #14)*
   - a per-launch `stealth_profile` becomes the session default
-  - `html_trim` matches tag prefixes and deletes custom elements
   - stale tool descriptions
 
 ---
