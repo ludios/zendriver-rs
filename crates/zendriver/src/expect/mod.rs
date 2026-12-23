@@ -73,9 +73,7 @@ mod tests {
     use tokio::time::timeout;
     use zendriver_transport::testing::MockConnection;
 
-    // A flat session filters events by its `sessionId`: an event tagged with
-    // the same id is delivered. This is the control for the root case below —
-    // if it broke, the harness (not the model) would be at fault.
+    // An event that carries the session's own `sessionId` is delivered.
     #[tokio::test]
     async fn flat_session_watch_still_receives_its_events() {
         let (mock, conn) = MockConnection::pair();

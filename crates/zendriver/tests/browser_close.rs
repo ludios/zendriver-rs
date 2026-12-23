@@ -14,9 +14,9 @@ use zendriver_testkit::{FixtureServer, Logs, SITE_A, launch_for_test, load};
 /// Far less than an expectation's default timeout.
 const PROMPTLY: Duration = Duration::from_secs(5);
 
-/// Chrome resets its DevTools sockets as it quits: the browser's, and each
-/// tab's own. That is the expected end of a close, not a failure, so the
-/// close must not log it as a warning or an error.
+/// Chrome resets its DevTools socket as it quits. That is the expected end of
+/// a close, not a failure, so the close must not log it as a warning or an
+/// error.
 #[tokio::test]
 async fn close_logs_no_warning_or_error() {
     let server = FixtureServer::start().await;

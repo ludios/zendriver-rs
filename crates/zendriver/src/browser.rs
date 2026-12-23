@@ -2011,7 +2011,8 @@ impl BrowserBuilder {
     /// [`TargetObserver::failure_policy`] says otherwise).
     ///
     /// The observer hears of the end of a target's setup, or of its detach,
-    /// only if it has been told of the attach.
+    /// only if it has been told of the attach. Its commands go to the session
+    /// that zendriver itself uses for the tab: see [`Tab::session`].
     ///
     /// # Examples
     ///
@@ -5098,6 +5099,11 @@ impl Browser {
     ///
     /// Escape hatch for advanced users who need to send CDP commands at
     /// browser scope (no `sessionId`) that the high-level API doesn't wrap.
+    ///
+    /// Every tab's events come on this connection too, so a slow reader of its
+    /// `subscribe*` streams loses events. To follow one tab, use
+    /// [`SessionHandle::events`](crate::SessionHandle::events) of
+    /// [`Tab::session`], whose stream doesn't lose any without saying so.
     ///
     /// # Examples
     ///

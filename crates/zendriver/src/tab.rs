@@ -475,7 +475,7 @@ impl Default for IdleOptions {
 
 /// How long [`Tab::enable_network`] waits for Chrome's acknowledgement.
 /// Bounded so that the registrar's wait for it stays well under the observer
-/// timeout (whose expiry detaches the target), next to the interception
+/// timeout (whose expiry fails the target's setup), next to the interception
 /// start, which is bounded alike: `connect` and `reconnect` attach to existing
 /// pages, and a page busy running script answers only once its script yields.
 pub(crate) const NETWORK_ENABLE_BUDGET: Duration = Duration::from_secs(2);
@@ -502,8 +502,8 @@ impl Tab {
     /// - `opener_id`: the `targetId` of the page that opened the target, if
     ///   one did.
     ///
-    /// The caller must await [`Tab::enable_network`] before it hands the tab
-    /// out; see there.
+    /// The caller must turn on the `Network` domain before it hands the tab
+    /// out: see [`Tab::enable_network`].
     pub(crate) fn new(
         session: SessionHandle,
         browser: std::sync::Weak<crate::browser::BrowserInner>,
@@ -595,9 +595,10 @@ impl Tab {
     /// Chrome has acknowledged that — or once [`NETWORK_ENABLE_BUDGET`] is
     /// spent waiting for the acknowledgement: then a warning is logged, and
     /// the command stays in flight, so the domain still comes on when Chrome
-    /// gets to it. Every path that hands out a tab awaits this first: the
-    /// browser's registrar, for every page target that becomes a tab, and
-    /// `finish_connect`, for the main tab. So, for a tab that a caller holds,
+    /// gets to it. The browser's registrar awaits this for every page target
+    /// that becomes a tab, before the tab is handed out. (To a tab that can't
+    /// reach its opener, Chrome answers too late for that, so the registrar
+    /// only sends the command.) So, for a tab that a caller holds,
     /// Chrome reports the `Network.*` events of the tab's session (from the
     /// acknowledgement on, or, after the warning, from whenever Chrome gets
     /// to the command), unless raw CDP on the session disables the domain
@@ -791,7 +792,12 @@ impl Tab {
     ///
     /// For advanced users who need to send CDP commands the high-level API
     /// doesn't expose. Returns the underlying transport session bound to
-    /// this tab's `sessionId`.
+    /// this tab's `sessionId`. It is the session that zendriver itself uses
+    /// for the tab, on the connection that all tabs share
+    /// ([`Browser::cdp`](crate::Browser::cdp)): so what you enable, disable or
+    /// override here, zendriver's own commands may change, and the other way
+    /// round. E.g. to pause requests, use `Tab::intercept` instead of
+    /// `Fetch.enable`, which has one set of patterns for a session.
     ///
     /// # Examples
     ///

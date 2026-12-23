@@ -161,7 +161,7 @@ async fn expect_download_catches_what_download_file_fetches() {
 }
 
 /// A tiny download can complete before its tab's `Page.downloadWillBegin`
-/// is processed, since the browser's progress comes on another socket; the
+/// is processed, since another task reads the browser's progress; the
 /// claim must still find how it ended. Twenty rounds give the race room.
 #[tokio::test]
 async fn a_tiny_download_is_found_however_the_events_race() {

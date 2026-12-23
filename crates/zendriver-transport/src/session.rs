@@ -354,7 +354,7 @@ mod tests {
             _ => panic!("expected text frame"),
         })
         .unwrap();
-        // A direct per-target connection carries no sessionId on the wire.
+        // The commands of the root session don't have a sessionId.
         assert!(v.get("sessionId").is_none());
 
         drop(call);

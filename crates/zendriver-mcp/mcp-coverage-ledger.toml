@@ -945,6 +945,22 @@ api = "zendriver::PausedSession"
 excluded = "argument of TargetObserver::on_target_attached; advanced transport surface, no distinct MCP tool"
 
 [[entry]]
+api = "zendriver::PausedSession::apply"
+excluded = "sets a target up from inside a TargetObserver; advanced transport surface, no distinct MCP tool"
+
+[[entry]]
+api = "zendriver::PausedSession::apply_tolerating"
+excluded = "sets a target up from inside a TargetObserver; advanced transport surface, no distinct MCP tool"
+
+[[entry]]
+api = "zendriver::PausedSession::answers_while_paused"
+excluded = "read by a TargetObserver; advanced transport surface, no distinct MCP tool"
+
+[[entry]]
+api = "zendriver::TargetObserver::on_target_setup_ended"
+excluded = "hook of the TargetObserver trait; advanced transport surface. browser_click and its siblings report a tab that was closed for its failed setup"
+
+[[entry]]
 api = "zendriver::TargetInfo"
 excluded = "target metadata passed to the observer surface; advanced transport type, no distinct MCP tool"
 

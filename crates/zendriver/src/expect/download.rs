@@ -13,9 +13,9 @@
 //!   `Browser.downloadProgress` on the browser's own connection, which goes
 //!   on after the tab closes, and keeps what it learns per download guid.
 //!   The tab's event and the browser's come on two sessions, whose events
-//!   are read by two tasks, so either can be read first: whichever is makes
-//!   the record, and the records of the last 256 finished downloads are
-//!   kept, for a claim that comes late.
+//!   are read by two tasks, so either can be read first. The first one read
+//!   makes the record, and the records of the last 256 finished downloads
+//!   are kept, for a claim that comes late.
 //! - **Where the file goes.** The first `expect_download` in a browser
 //!   context where zendriver set no download behavior yet sends the
 //!   context's downloads into zendriver's staging directory (one per
