@@ -3,18 +3,20 @@
 //! Run from the workspace root:
 //!
 //! ```text
-//! cargo run -p gpu-catalogue-gen && cargo fmt -p zendriver-stealth
-//! cargo test -p zendriver-stealth gpu:: --locked
+//! cargo run -p gpu-catalogue-gen && cargo fmt -p zendriver-stealth &&
+//!     cargo test -p zendriver-stealth gpu:: --locked
 //! ```
 //!
 //! Both inputs are fetched at the commits pinned in [`gpu_catalogue_gen::sources`],
-//! so this needs network access. That is why no test regenerates the catalogue,
-//! unlike the output of `gpu-tier-gen`, whose inputs are committed captures.
+//! so this needs network access. That is why the tests don't regenerate the
+//! catalogue, unlike the output of `gpu-tier-gen`, whose inputs are committed
+//! captures.
 //!
-//! To take newer data, first set the pins to the heads of the two repositories.
-//! Then review the entry count and the dropped-model list in the generated
-//! header: a catalogue that shrinks sharply, or drops models it used to
-//! resolve, means that an upstream format changed.
+//! Don't take newer data before fixing what TODO.md lists under "The GPU
+//! catalogue can't take a sync yet". Then set the pins to the heads of the two
+//! repositories, and review the entry count and the dropped-model list in the
+//! generated header: if the catalogue shrinks sharply, or drops models it used
+//! to resolve, an upstream format may have changed.
 
 use gpu_catalogue_gen::sources::{CORPUS_COMMIT, PCI_IDS_COMMIT, corpus_url, pci_ids_url};
 
