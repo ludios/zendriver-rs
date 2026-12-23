@@ -4,8 +4,9 @@ For guidance on how to program and make commits, @AGENTS.md takes precedence ove
 
 ## Before every push (REQUIRED)
 
-There is no CI, so nothing else checks the formatting, the lints or the tests.
-Run these and fix what they find **before** pushing:
+This repo doesn't run CI, so nothing else checks the formatting, the lints or
+the tests. AGENTS.md has the commands for the tests. Run these and fix what they
+find **before** pushing:
 
 ```bash
 cargo fmt --all
@@ -24,10 +25,12 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 
 These build **default features** only. If you touched feature-gated code
 (`interception` / `expect` / `monitor` / `cloudflare` / `imperva` / `datadome` /
-`fetcher` / `geo` / `tracker-blocking` / `fingerprints`), also run:
+`fetcher` / `geo` / `tracker-blocking` / `fingerprints`), or the real-Chrome
+tests, also run:
 
 ```bash
-cargo clippy -p zendriver-mcp --all-features --all-targets -- -D warnings
+cargo clippy -p zendriver --all-features --all-targets --locked -- -D warnings
+cargo clippy -p zendriver-mcp --all-features --all-targets --locked -- -D warnings
 cargo test -p zendriver --features geo --lib --locked
 ```
 
@@ -42,12 +45,13 @@ cargo test -p zendriver-fetcher --bins --features cli --locked
 need the internet. If you touched what they cover, run them too:
 
 ```bash
-cargo test --workspace --features integration-tests --locked --no-fail-fast -- --ignored --skip known_bug_
+cargo test --workspace --features integration-tests,zendriver-mcp/fingerprints --locked --no-fail-fast -- \
+    --ignored --skip known_bug_ --skip swiftshader_tier_matches_recorded_baseline \
+    --skip a_held_handle_stops_tracking_after_the_rename_swap
 ```
 
-Two of them fail for known reasons (2026-12-23):
-`swiftshader_tier_matches_recorded_baseline` (see TODO.md) and
-`a_held_handle_stops_tracking_after_the_rename_swap` (see its `#[ignore]`).
+The last two skipped tests fail for known reasons (2026-12-23): TODO.md explains
+the first, and the second's `#[ignore]` says why.
 
 ## Schema snapshots (zendriver-mcp)
 
