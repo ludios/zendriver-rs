@@ -10,17 +10,16 @@ This file ranks the work on `zendriver-mcp` as a model meets it, from driving th
 - Before proposing a new public API or a new tool, survey how the other projects name and implement it, and show the comparison with the question (see `ai-notes/What the user wants.md`). Names in this file, such as `target`, are placeholders until then.
 - An item marked **Decision** needs the user's answer before its code.
 
-**The order** is: the deletions of 1b and 5c, 1a, the rest of 1b, 5e, 2, 3, 4a–4d, 4f, 5a together with 5b and the merges of 5c, 4e, the server flags of 5c, 5d, 6. The items keep their old numbers, because other items refer to them. The next section says which items depend on which.
+**The order** is: 1 (done), the deletions of 5c, 5e, 2, 3, 4a–4d, 4f, 5a together with 5b and the merges of 5c, 4e, the server flags of 5c, 5d, 6. The items keep their old numbers, because other items refer to them. The next section says which items depend on which.
 
 ## Working on this from several sessions
 
 - **Claim an item before starting it:** append `(taken YYYY-MM-DD by SESSION)` to its title, where SESSION is the first 8 characters of your session file's name, and commit that one line by itself. Remove the claim if you stop without finishing.
 - **Order within the MCP crate:**
-  - 1a changes how every tool reports a failure. Only the deletions of 1b and 5c come before it, because they leave fewer tools to change. Land it before anything else that edits `crates/zendriver-mcp/src/errors.rs` or `src/tools/`: that includes the message in 4a and the MCP parts of 3, 4b, 4c, 4e and 4f.
   - 5e comes before the MCP part of 2. It's small, and the tool that answers a dialog must not wait for the lock.
   - The `target` field of 5a and the refs of 5b are one design. They and the merges of 5c land together, so that callers change once. The other parts of 5a can land earlier.
   - 4e comes after 5b, which may make it unnecessary.
-  - A schema snapshot is one file for each input or output type, so two items conflict there only when they change the same type (`Selector`, `ActionOutput`, `ElementState`).
+  - A schema snapshot is one file for each input or output type, so two items conflict there only when they change the same type (`Selector`, `AckOutput`, `ElementState`).
 - **Order within the library:**
   - 4a comes before 5d, which extends the tree walk that 4a writes in `crates/zendriver/src/query/selectors.rs`.
   - 3 and 6 both change how `browser.rs` sets up a new target. So does 2, if its subscription goes into that setup.
@@ -28,40 +27,17 @@ This file ranks the work on `zendriver-mcp` as a model meets it, from driving th
 
 ---
 
-## 1. Two small fixes that help every call (taken 2026-12-23 by e7d69262)
+## 1. Two small fixes that help every call
 
 ### 1a. Report a tool's failure as a result with `isError: true`
 
-- **Seen:** a missing element, a timeout, a JavaScript exception and "browser not open" each come back as a JSON-RPC error with code `-32600`, e.g. `{"code": -32600, "message": "No element matched ...", "data": {"suggested_next": "browser_html"}}`. Only an argument that doesn't deserialize comes back as a result with `isError: true` (`failed to deserialize parameters: unknown field ...`), because rmcp's router converts that one case. The MCP specification wants a failure that arises inside a tool (bad input values included) in the result, so that the model can read it and correct itself; a JSON-RPC error is for an unknown tool, a malformed request or a server fault. Clients differ in how much of a JSON-RPC error they show a model.
-- **Scope:** two kinds of sites build the errors.
-  - `map_error` in `errors.rs`, for `McpServerError` and the library's errors.
-  - 43 direct `ErrorData::invalid_params` / `invalid_request` / `internal_error` calls in 16 files under `src/tools/`: an unknown key name, an unknown ARIA role, `selector` with `frame_id`, the timeout of `browser_expect_await`. These are the errors that a model corrects most easily, so they belong in the result too.
-- **Fix candidate:** rmcp 2.2.0 sets `is_error` for a tool that returns `Result<T, E>` where `E` converts to a result's content and isn't `ErrorData` (`impl IntoCallToolResult for Result<T, E>` in rmcp's `handler/server/tool.rs`). So the tools can return `McpServerError`, once that implements `IntoContents` and has a variant for invalid input.
-- **Simplification that comes with it:** `is_not_found` exists twice, in `tools/find.rs` and in `tools/reads.rs`. Each recognises "not found" by reading `suggested_next == "browser_html"` and the words "No element matched" out of an already-built `ErrorData`; `browser_find` and `browser_element_state` depend on it for `found: false` and `exists: false`. With a typed error up to the boundary, both match on `ZendriverError::ElementNotFound`, and `data.suggested_next` can go. The message texts already carry each hint. README.md, `docs/book/src/mcp.md` and the rustdoc in `errors.rs` say that the hint is in `_meta.suggested_next`; it is in the JSON-RPC error's `data`.
-- **Shares with TODO.md:** "Suggested next step hints" (under MCP); and the section "Decided, not yet implemented", whose replacement for the `browser_html` hint of `NotActionable` waits for 5b.
-- **Test** `mcp`: a missing selector, an unknown key name and an `expect_await` timeout each return a result whose `isError` is true and whose text says what was wrong; `browser_find` and `browser_element_state` on a missing element still answer `found: false` and `exists: false`; an unknown tool is still a JSON-RPC error.
+Done in `1ea67a589ea3`.
 
 ### 1b. Delete `return_snapshot`, and give `browser_html` a size limit
 
-- **Seen:** `browser_html` is the only view of a whole page besides a screenshot, and the messages for a missing element, a timeout and an element that isn't actionable advise calling it. Its output with `trim: true` (the default), against the page's visible text (`document.body.innerText`):
+Done in `64227bea4972` (the deletion), `40726bac64d9` and `092a6ae0cd58` (the limit: `max_chars`, 40,000 by default), `5ad72f11587d` and `0e5e4cf7e9d2` (`Frame::content`), `df9c0268bff1` (the scroll offset), and `cf1ae9e16836` and `f7c70dd9c50a` (what `trim` deleted by mistake).
 
-  | Page | `browser_html` | Visible text |
-  |---|---:|---:|
-  | `https://github.com/rust-lang/rust` | 280 KB | 3.6 KB |
-  | `https://en.wikipedia.org/wiki/Chromium_(web_browser)` | 744 KB | 27.7 KB |
-  | `https://www.youtube.com/results?search_query=rust+async` | 982 KB | 9.8 KB |
-  | `https://www.reddit.com/r/rust/` | 750 KB | 16.6 KB |
-  | `https://news.ycombinator.com/` | 35 KB | not measured |
-
-- **Delete `return_snapshot`** (decided 2026-12-23) from the 15 tools that take it, with the `snapshot` field of their results, `snapshot_now` in `tools/actions.rs` and in `tools/navigation.rs`, and `page_snapshot` in `tools/common.rs`. It is off by default, and an agent that wants the page can call `browser_html`. A size limit on each of these results would have to be built and tested for each output shape, and 5b would then throw it away. Outside `src/`, only two calls in `tests/real_chrome.rs`, the schema snapshots, `docs/book/src/mcp.md`, `docs/book/src/navigation.md` and `.claude/skills/add-mcp-tool/SKILL.md` mention it. `ActionOutput` is then the same as `AckOutput`: keep one.
-- **Fix candidate, `browser_html`:** a default limit on the returned text, and a marker at the cut that says how many characters were left out and how to get them (a larger limit, or a `selector`). This is a stopgap until 5b.
-  - Say whether the limit bounds only the reply or also what is read from Chrome: today the whole `outerHTML` crosses CDP before Rust trims it.
-  - `trim: false` is documented as byte-exact. Decide what it does at the limit (an error that names the size, rather than a marker inside markup that a program will parse).
-  - Before deciding what `trim` removes beyond `<script>` and `<style>`, measure what the returned characters are on the four large pages (attributes, inline SVG, hidden subtrees).
-- **The same read fails during a navigation.** On Reddit and Booking, `browser_html` right after `browser_goto` failed with `TypeError: Cannot read properties of null (reading 'outerHTML')`: `document.documentElement` is null for a moment. `Frame::content` (`crates/zendriver/src/frame/mod.rs`), which evaluates `document.documentElement.outerHTML`, should wait for the element or say that the document isn't ready.
-- **A page can see this read.** `Frame::content` evaluates in the page's main world, so a page that replaces the `outerHTML` getter is told of each read (`cdp-dialogs-worlds-frames-ax.mjs`). It isn't told of a read in an isolated world, or of `DOM.getOuterHTML`, which `Tab::content` uses. Read in the isolated world (`evaluate` in place of `evaluate_main`), and do the same for `window.scrollX` and `scrollY` in `tools/scroll.rs`. The library has more such reads: see "A page can see some of our reads" in TODO.md, under "Stealth".
-- **Shares with TODO.md:** "Page HTML has no size limit"; and `html_trim` deleting what follows a custom element whose name starts with `script` or `style` (under "Smaller MCP bugs"), which distorts the sizes above.
-- **Test** `mcp`: on a page larger than the limit, the reply is within the limit, is valid text (a cut inside a multi-byte character would not be), and its marker gives the omitted count. On a page that counts the calls of its own `outerHTML` and `scrollX` getters, `browser_html` and `browser_scroll` add none.
+`trim` removes only comments, scripts, styles and extra whitespace, because removing more wouldn't show an agent the page. On four large pages (`https://github.com/rust-lang/rust`, `https://en.wikipedia.org/wiki/Chromium_(web_browser)`, `https://www.youtube.com/results?search_query=rust+async` and `https://www.reddit.com/r/rust/`), attributes are 53–86% of the trimmed HTML, and at most 4% of the visible text is within the first 50,000 characters, even with the contents of SVGs and `<head>` removed as well (measured 2026-12-23; `html-composition.py` in `../zd-agent-eval/` gives the composition).
 
 ---
 
@@ -105,7 +81,7 @@ This file ranks the work on `zendriver-mcp` as a model meets it, from driving th
   - what a click does when the deepest match can't be clicked itself, such as a `<span>` with `pointer-events: none` inside a button: the hit test then finds the button, and `check_receives_pointer` accepts only the matched element or a descendant;
   - whether MCP's predicate mode follows (`tag` or `attrs` with `text_exact` goes through `text_equals` in `tools/find.rs`, another path);
   - that a hidden descendant must not displace a rendered ancestor. A reviewer found that the substring selector already has this fault: it narrows to the descendant before `visible_only` filters, and both are lost.
-- **The message, in MCP (after 1a):** `browser_click` and `browser_press` share `await_navigation`. When its wait runs out, the input has already been sent, and the generic text advises a larger `timeout_ms` (the field is `navigation_timeout_ms`). Say that the click or key press was sent and that the wait for a navigation ran out, so that the agent doesn't repeat an Enter that submitted a form.
+- **The message, in MCP (after 1a):** `browser_click` and `browser_press` share `await_navigation`. When its wait runs out, the input has already been sent, but the generic text says only that an operation timed out, and advises a retry with a larger timeout. Say that the click or key press was sent and that the wait for a navigation ran out, so that the agent doesn't repeat an Enter that submitted a form.
 
 ### 4b. `<select>`: `set_value` fails, and a tool for choosing an option is missing
 
@@ -169,7 +145,7 @@ This is the remodel. The tools follow the shape of the Rust API, and the server 
 - **Seen:**
   - A whole page reaches the agent only as HTML (1b) or as a screenshot. `browser_find_all`, `browser_get_links` and `browser_element_state` return parts of it.
   - `browser_html` leaves out the content of shadow roots, and of iframes' documents (a registered frame's document can be read with `frame_id`, one call each). That Reddit page has 611 elements with an open shadow root.
-  - `browser_click`, `browser_type` and `browser_press` answer `{"ok": true}`. (`return_snapshot`, which 1b deletes, adds the page's HTML.) They don't say whether the URL changed, a tab opened or a dialog opened. The agent finds out with more calls, or doesn't (3, 4a).
+  - `browser_click`, `browser_type` and `browser_press` answer `{"ok": true}`. They don't say whether the URL changed, a tab opened or a dialog opened. The agent finds out with more calls, or doesn't (3, 4a).
 - **Fix candidate:** a snapshot tool that returns the page as an indented tree of roles and names, with a short ref for each element that can be acted on, including those in shadow roots and frames. The field of 5a takes a ref. Each action's result carries compact facts about what changed (the URL and title if they changed, a tab that opened, an open dialog). Keep the tree itself opt-in or within a budget, so that the most frequent calls stay small.
 - **Say in the design:**
   - what a ref belongs to (session, tab, frame, document) and when it expires. An expired ref must fail as stale and must not be resolved again by a selector and an index, as `element/refresh.rs` does for handles;
@@ -180,7 +156,7 @@ This is the remodel. The tools follow the shape of the Rust API, and the server 
   - It gave the live value of a text input and of a single `<select>`, and whether a checkbox was checked, and it included a button in a closed shadow root. A password came back masked, and a `<select multiple>` without a value.
   - It leaves out a field in an `aria-hidden` subtree, but not while that field has the focus.
   - One call covers one document. A button in a same-site iframe was missing, so each frame needs its own call (`frameId`), and a cross-site iframe needs one on its own session.
-- **Research first, for the accessibility tree:** what `getFullAXTree` costs on the four large pages of 1b, and whether the page can observe that the tree was built.
+- **Research first, for the accessibility tree:** what `getFullAXTree` costs on the four large pages that 1b names, and whether the page can observe that the tree was built.
 - **Depends on:** 5a's field, which lands with it; 2 and 3 for the dialog and the new tab in a result; 6 for refs inside cross-site iframes (or scope the first version to the frames that the server lists).
 
 ### 5c. Delete and merge tools, and put the risky options behind server flags
@@ -240,7 +216,7 @@ This is the remodel. The tools follow the shape of the Rust API, and the server 
   - Reddit (`/r/rust/`): returned after 0.2–0.3 s with the title `Reddit`, and `document.body` was null. Six seconds later the tab was at the same path with `?solution=...&js_challenge=1...` and showed the subreddit.
   - Booking (`/`): returned after 0.3–0.4 s with the title `booking.com` and an empty body. Six seconds later the tab was at `/?chal_t=...` and showed the site.
 
-  So the default profile got past both, and the load wait ended where it says it does. But the agent's next call sees a blank page, or the error of 1b. Research: how the other tools end a navigation wait on such a page (FlareSolverr polls for a title or a selector). A result that shows an empty page (5b) would let the agent wait by itself.
+  So the default profile got past both, and the load wait ended where it says it does. But the agent's next call sees a blank page. Research: how the other tools end a navigation wait on such a page (FlareSolverr polls for a title or a selector). A result that shows an empty page (5b) would let the agent wait by itself.
 - **Amazon** answered `/s?k=usb+c+cable` with its "Sorry! Something went wrong!" page once and with a redirect to `/checkpoint/continue` once. Not investigated; the machine's IP address may be the cause.
 
 ## What keeps its shape
