@@ -478,7 +478,7 @@ async fn failure_text(server: &McpServer, tool: &str, arguments: Value) -> Strin
 }
 
 /// A tool's failure, a wrong argument included, is a result whose text says
-/// what went wrong. Only a call that reaches no tool is a JSON-RPC error.
+/// what went wrong. A call to a tool that doesn't exist is a JSON-RPC error.
 #[tokio::test]
 async fn a_failed_tool_call_is_a_result_that_says_what_went_wrong() {
     let fixtures = FixtureServer::start().await;
@@ -490,10 +490,6 @@ async fn a_failed_tool_call_is_a_result_that_says_what_went_wrong() {
         .open_at(json!({}), &fixtures.url("127.0.0.1", "/form"))
         .await;
     let missing = json!({ "css": "#absent", "timeout_ms": 0 });
-    let expectation = server
-        .call("browser_expect_register", json!({ "kind": "request" }))
-        .await;
-    let expectation = expectation["expectation_id"].as_str().expect("an id");
     let failures = [
         ("browser_click", missing.clone(), "#absent"),
         (
@@ -510,11 +506,6 @@ async fn a_failed_tool_call_is_a_result_that_says_what_went_wrong() {
             "browser_evaluate",
             json!({ "expression": "nowhere.x" }),
             "nowhere is not defined",
-        ),
-        (
-            "browser_expect_await",
-            json!({ "expectation_id": expectation, "timeout_ms": 50 }),
-            "50ms",
         ),
         ("browser_click", json!({ "ccs": "#q" }), "unknown field"),
     ];
@@ -535,4 +526,23 @@ async fn a_failed_tool_call_is_a_result_that_says_what_went_wrong() {
         matches!(unknown, Err(ServiceError::McpError(_))),
         "{unknown:?}"
     );
+}
+
+/// `browser_expect_await` says how long it waited for an expectation that
+/// nothing met.
+#[cfg(feature = "expect")]
+#[tokio::test]
+async fn an_expectation_that_nothing_meets_fails_after_its_timeout() {
+    let fixtures = FixtureServer::start().await;
+    let mut server = McpServer::start(Transport::Stdio).await;
+    server
+        .open_at(json!({}), &fixtures.url("127.0.0.1", "/plain"))
+        .await;
+    let expectation = server
+        .call("browser_expect_register", json!({ "kind": "dialog" }))
+        .await;
+    let id = &expectation["expectation_id"];
+    let arguments = json!({ "expectation_id": id, "timeout_ms": 50 });
+    let text = failure_text(&server, "browser_expect_await", arguments).await;
+    assert!(text.contains("50ms"), "{text}");
 }

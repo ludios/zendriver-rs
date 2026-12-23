@@ -212,7 +212,7 @@ pub struct SessionState {
 pub struct ExpectationHandle {
     pub kind: &'static str,
     pub task: tokio::task::JoinHandle<()>,
-    pub rx: tokio::sync::oneshot::Receiver<Result<serde_json::Value, String>>,
+    pub rx: tokio::sync::oneshot::Receiver<Result<serde_json::Value, zendriver::ZendriverError>>,
     pub tab_id: String,
 }
 

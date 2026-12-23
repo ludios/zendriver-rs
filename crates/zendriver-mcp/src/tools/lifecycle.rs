@@ -711,7 +711,7 @@ mod tests {
         // out. After `close` we check the task's join handle reports
         // cancellation.
         let (_tx_keep_alive, rx) =
-            tokio::sync::oneshot::channel::<Result<serde_json::Value, String>>();
+            tokio::sync::oneshot::channel::<Result<serde_json::Value, zendriver::ZendriverError>>();
         let task = tokio::spawn(async move {
             // Park indefinitely. `close()` must abort us.
             std::future::pending::<()>().await;

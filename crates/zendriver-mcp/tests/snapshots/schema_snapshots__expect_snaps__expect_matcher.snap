@@ -8,7 +8,7 @@ description: "URL match predicate for request/response expectations. Dialog and\
 type: object
 properties:
   url_regex:
-    description: "Regex matcher — match if `regex::Regex::is_match(url)` returns true.\nCompiled inside `_register`; an invalid regex surfaces as an\ninvalid-request error."
+    description: "Regex matcher — match if `regex::Regex::is_match(url)` returns true.\nCompiled inside `_register`, which fails if the regex is invalid."
     type:
       - string
       - "null"

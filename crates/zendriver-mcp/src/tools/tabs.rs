@@ -456,7 +456,7 @@ mod tests {
         // Expectation on the closed tab: parks forever, so only `.abort()`
         // (not a bare drop) can end it.
         let (_tx_keep_alive, rx_closed) =
-            tokio::sync::oneshot::channel::<Result<serde_json::Value, String>>();
+            tokio::sync::oneshot::channel::<Result<serde_json::Value, zendriver::ZendriverError>>();
         let task_closed = tokio::spawn(async move {
             std::future::pending::<()>().await;
         });
@@ -473,7 +473,7 @@ mod tests {
 
         // A download expectation on the closed tab survives.
         let (_tx_keep_alive3, rx_download) =
-            tokio::sync::oneshot::channel::<Result<serde_json::Value, String>>();
+            tokio::sync::oneshot::channel::<Result<serde_json::Value, zendriver::ZendriverError>>();
         let task_download = tokio::spawn(async move {
             std::future::pending::<()>().await;
         });
@@ -490,7 +490,7 @@ mod tests {
 
         // Survivor expectation on a different tab.
         let (_tx_keep_alive2, rx_survivor) =
-            tokio::sync::oneshot::channel::<Result<serde_json::Value, String>>();
+            tokio::sync::oneshot::channel::<Result<serde_json::Value, zendriver::ZendriverError>>();
         let task_survivor = tokio::spawn(async move {
             std::future::pending::<()>().await;
         });

@@ -129,8 +129,7 @@ pub struct ExpectMatcher {
     #[serde(default)]
     pub url_substr: Option<String>,
     /// Regex matcher — match if `regex::Regex::is_match(url)` returns true.
-    /// Compiled inside `_register`; an invalid regex surfaces as an
-    /// invalid-request error.
+    /// Compiled inside `_register`, which fails if the regex is invalid.
     #[serde(default)]
     pub url_regex: Option<String>,
 }
@@ -248,11 +247,11 @@ pub async fn register(
     // when this tab closes — see `state::ExpectationHandle::tab_id`.
     let tab_id = tab.target_id().to_string();
 
-    let (tx, rx) = oneshot::channel::<Result<Value, String>>();
+    let (tx, rx) = oneshot::channel::<Result<Value, ZendriverError>>();
 
     // One spawn per kind: each branch constructs its expectation against the
     // tab handle (cloneable Arc-backed), applies the pre-await timeout, and
-    // forwards the matched event (or error string) over the oneshot. We
+    // forwards the matched event (or the error) over the oneshot. We
     // can't share the spawned body across kinds because each kind's
     // expectation type is different and `.matched()` returns a different
     // matched-event struct.
@@ -260,7 +259,7 @@ pub async fn register(
         ExpectKind::Request => {
             let exp = tab.expect_request(matcher).timeout(pre_await);
             tokio::spawn(async move {
-                let msg = exp.matched().await.map(request_to_json).map_err(err_to_str);
+                let msg = exp.matched().await.map(request_to_json);
                 let _ = tx.send(msg);
             })
         }
@@ -269,7 +268,7 @@ pub async fn register(
             tokio::spawn(async move {
                 let msg = match exp.matched().await {
                     Ok(m) => response_to_json(m, fetch_body).await,
-                    Err(e) => Err(err_to_str(e)),
+                    Err(e) => Err(e),
                 };
                 let _ = tx.send(msg);
             })
@@ -279,7 +278,7 @@ pub async fn register(
             tokio::spawn(async move {
                 let msg = match exp.matched().await {
                     Ok(m) => dialog_to_json(m, dialog_action, dialog_prompt).await,
-                    Err(e) => Err(err_to_str(e)),
+                    Err(e) => Err(e),
                 };
                 let _ = tx.send(msg);
             })
@@ -294,7 +293,7 @@ pub async fn register(
             tokio::spawn(async move {
                 let msg = match exp.matched().await {
                     Ok(m) => download_to_json(m, save_to).await,
-                    Err(e) => Err(err_to_str(e)),
+                    Err(e) => Err(e),
                 };
                 let _ = tx.send(msg);
             })
@@ -309,11 +308,7 @@ pub async fn register(
                 .await?
                 .timeout(pre_await);
             tokio::spawn(async move {
-                let msg = exp
-                    .matched()
-                    .await
-                    .map(file_chooser_to_json)
-                    .map_err(err_to_str);
+                let msg = exp.matched().await.map(file_chooser_to_json);
                 let _ = tx.send(msg);
             })
         }
@@ -333,15 +328,6 @@ pub async fn register(
         );
     }
     Ok(RegisterOutput { expectation_id: id })
-}
-
-/// Collapse a [`ZendriverError`] surfaced by the spawned task to a string
-/// suitable for the `Err` branch of the registry's `oneshot` channel. We
-/// flatten to a string because `serde_json::Value` cannot itself round-trip
-/// a `ZendriverError` and the error eventually surfaces through a plain
-/// invalid-request anyway.
-fn err_to_str(e: ZendriverError) -> String {
-    e.to_string()
 }
 
 // ---------- browser_expect_await ------------------------------------------
@@ -378,7 +364,7 @@ pub struct AwaitOutput {
 /// `oneshot::Receiver` + `JoinHandle`), then applies the caller's outer
 /// timeout to the channel. The spawned task's `pre_await_timeout_ms` is
 /// independent — if it fires first, the channel resolves with `Ok(Err(_))`
-/// carrying the lib's `ZendriverError::Timeout` as a string.
+/// carrying the lib's `ZendriverError::Timeout`.
 pub async fn await_expectation(
     state: Arc<Mutex<SessionState>>,
     input: AwaitInput,
@@ -398,7 +384,7 @@ pub async fn await_expectation(
             // `.matched()` future stops holding a subscription stream open.
             task.abort();
             Err(McpServerError::Failed(format!(
-                "Expectation `{}` wasn't met within {outer:?}, and is no longer registered.",
+                "Expectation `{}` didn't give a result within {outer:?}, and is no longer registered. Either nothing matched it, or something did and its body or file wasn't read in time.",
                 input.expectation_id
             )))
         }
@@ -412,11 +398,11 @@ pub async fn await_expectation(
                 input.expectation_id
             )))
         }
-        Ok(Ok(Err(err_str))) => {
+        Ok(Ok(Err(err))) => {
             // Spawned task produced an error — lib-level failure or inner
             // pre_await_timeout fired.
             Err(McpServerError::Failed(format!(
-                "Expectation `{}` failed: {err_str}",
+                "Expectation `{}` failed: {err}",
                 input.expectation_id
             )))
         }
@@ -485,7 +471,7 @@ fn request_to_json(m: MatchedRequest) -> Value {
 ///
 /// `body()` is an async CDP round-trip, so it is opt-in: agents that only
 /// need status/headers skip it.
-async fn response_to_json(m: MatchedResponse, fetch_body: bool) -> Result<Value, String> {
+async fn response_to_json(m: MatchedResponse, fetch_body: bool) -> Result<Value, ZendriverError> {
     let mut v = json!({
         "kind": "response",
         "url": m.url,
@@ -495,7 +481,7 @@ async fn response_to_json(m: MatchedResponse, fetch_body: bool) -> Result<Value,
         "request_id": m.request_id,
     });
     if fetch_body {
-        let bytes = m.body().await.map_err(err_to_str)?;
+        let bytes = m.body().await?;
         v["body_len"] = json!(bytes.len());
         v["body_base64"] = json!(BASE64.encode(&bytes));
     }
@@ -523,18 +509,18 @@ async fn dialog_to_json(
     m: MatchedDialog,
     action: Option<DialogAction>,
     prompt: Option<String>,
-) -> Result<Value, String> {
+) -> Result<Value, ZendriverError> {
     let dialog_type = dialog_type_str(&m.dialog_type);
     let message = m.message.clone();
     let default_prompt = m.default_prompt.clone();
     let url = m.url.clone();
     let driven = match action {
         Some(DialogAction::Accept) => {
-            m.accept(prompt).await.map_err(err_to_str)?;
+            m.accept(prompt).await?;
             "accept"
         }
         Some(DialogAction::Dismiss) => {
-            m.dismiss().await.map_err(err_to_str)?;
+            m.dismiss().await?;
             "dismiss"
         }
         None => {
@@ -560,10 +546,13 @@ async fn dialog_to_json(
 /// downloaded file itself. Without `save_to`, both are `null`, and the
 /// download goes on into `download_dir` (named by its guid in zendriver's
 /// staging directory, which lives as long as the browser).
-async fn download_to_json(m: MatchedDownload, save_to: Option<String>) -> Result<Value, String> {
+async fn download_to_json(
+    m: MatchedDownload,
+    save_to: Option<String>,
+) -> Result<Value, ZendriverError> {
     let mut saved_path = None;
     if let Some(dest) = save_to {
-        m.save_to(&dest).await.map_err(err_to_str)?;
+        m.save_to(&dest).await?;
         saved_path = Some(dest);
     }
     Ok(json!({
