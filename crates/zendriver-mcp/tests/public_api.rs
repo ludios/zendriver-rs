@@ -3,26 +3,27 @@
 //! but absent from the checked-in baseline) has an entry in
 //! `mcp-coverage-ledger.toml`.
 //!
-//! This test ONLY runs in the dedicated nightly CI job
-//! (`cargo test -p zendriver-mcp --features public-api-check --test public_api`).
-//! It must NOT compile or run as part of the default stable test suite.
+//! The `public-api-check` feature keeps it out of the default test suite,
+//! because it needs the tool and the toolchain below. Run it with:
+//!
+//!   cargo test -p zendriver-mcp --features public-api-check --test public_api --locked
 //!
 //! Pinned tool: `cargo-public-api v0.52.0`
 //! Install: `cargo install cargo-public-api --locked --version 0.52.0`
+//! Pinned toolchain: [`TOOLCHAIN`]
 //!
 //! # Bootstrap behaviour
 //!
 //! If `public-api-baseline.txt` is absent or empty the test GENERATES the
 //! baseline (writes the current public API) and PASSES with a printed note.
-//! This lets the first nightly CI run seed the baseline without pre-generating
-//! it locally. Every subsequent run diffs against the seeded file.
+//! Every later run diffs against that file.
 //!
 //! # Updating the baseline
 //!
 //! When you ADD a new public API item that has a ledger entry, regenerate
 //! the baseline with:
 //!
-//!   cargo +nightly public-api -p zendriver --all-features --omit blanket-impls \
+//!   cargo +nightly-2026-06-10 public-api -p zendriver --all-features --omit blanket-impls \
 //!       > crates/zendriver-mcp/public-api-baseline.txt
 //!
 //! `--omit blanket-impls` leaves out generic impls such as
@@ -40,6 +41,14 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+
+/// The toolchain that made `public-api-baseline.txt`.
+///
+/// rustdoc's JSON output changes between nightlies: another one can render
+/// hundreds of the same items differently, which would look like new items. To
+/// move to another nightly, change it here and in every command that names it,
+/// and regenerate the baseline with it in the same commit.
+const TOOLCHAIN: &str = "nightly-2026-06-10";
 
 fn workspace_root() -> PathBuf {
     // CARGO_MANIFEST_DIR resolves to crates/zendriver-mcp at test time.
@@ -61,19 +70,13 @@ fn ledger_path(root: &Path) -> PathBuf {
     root.join("crates/zendriver-mcp/mcp-coverage-ledger.toml")
 }
 
-/// Run `cargo +<toolchain> public-api -p zendriver --all-features --omit
-/// blanket-impls` and return its stdout line-by-line (excluding diagnostics
-/// lines on stderr).
-///
-/// The toolchain is read from `PUBLIC_API_TOOLCHAIN` (default `nightly`). CI
-/// PINS this to a specific dated nightly so rustdoc-JSON drift can't
-/// spuriously surface "new" items on every nightly release; regenerate the
-/// baseline with the SAME pinned toolchain when it changes.
+/// Run `cargo public-api -p zendriver --all-features --omit blanket-impls`
+/// with [`TOOLCHAIN`], and return its stdout line-by-line (excluding
+/// diagnostics lines on stderr).
 fn current_public_api(root: &Path) -> Vec<String> {
-    let toolchain = std::env::var("PUBLIC_API_TOOLCHAIN").unwrap_or_else(|_| "nightly".to_string());
     let output = Command::new("cargo")
         .args([
-            &format!("+{toolchain}"),
+            &format!("+{TOOLCHAIN}"),
             "public-api",
             "-p",
             "zendriver",
@@ -83,11 +86,11 @@ fn current_public_api(root: &Path) -> Vec<String> {
         ])
         .current_dir(root)
         .output()
-        .expect("cargo +<toolchain> public-api failed to launch; ensure cargo-public-api v0.52.0 is installed");
+        .expect("cargo public-api failed to launch; ensure cargo-public-api v0.52.0 is installed");
 
     assert!(
         output.status.success(),
-        "cargo +{toolchain} public-api failed:\n{}",
+        "cargo +{TOOLCHAIN} public-api failed:\n{}",
         String::from_utf8_lossy(&output.stderr)
     );
 
