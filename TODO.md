@@ -239,7 +239,6 @@ These are mostly covered by `probe` (`stealth_probe.rs`) / the conformance test 
   - `browser_download` saves the body of a 404 under the requested name and answers `ok: true`, because `Tab::download_file` doesn't check the response's status.
   - `browser_request` with `json: null` sends an empty body, because serde reads an explicit null as a missing field.
   - `browser_find_all` accepts the selector's `nth` and ignores it.
-  - `browser_tab_list` right after `browser_tab_close` can still list the closed tab, with an empty URL and title: `Tab::close` returns when Chrome answers `Target.closeTarget`, and the tab leaves `Browser::tabs` only later. `end_to_end_tabs_lifecycle` failed for this in 7 of 24 runs on a busy machine.
   - `browser_expect_cancel` can't cancel an expectation that a `browser_expect_await` is waiting for, because awaiting removes it from the registry first.
   - `browser_expect_register` and `browser_monitor_start` release the session lock before they add their entry, so an entry can appear after a `browser_close` that should have removed it.
 

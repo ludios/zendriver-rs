@@ -189,11 +189,10 @@ tab.close().await?;
 # Ok(()) }
 ```
 
-[`Tab::close()`] consumes the [`Tab`] handle and sends
-`Target.closeTarget`. The registrar removes the entry from the
-browser-wide registry on the resulting `Target.targetDestroyed` event.
-Existing clones of the closed tab will error on their next CDP call
-with [`ZendriverError::SessionClosed`].
+[`Tab::close()`] consumes the [`Tab`] handle. When it returns, the tab isn't in
+[`Browser::tabs()`] any more, unless Chrome takes more than 2 s to close it.
+A clone of the closed tab fails on its next call, with
+`ZendriverError::Transport(TransportError::SessionDetached)`.
 
 Closing every tab does **not** close the browser. To shut down the
 whole subprocess, call [`Browser::close()`] (see [Quickstart](./quickstart.md)).

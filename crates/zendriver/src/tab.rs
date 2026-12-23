@@ -23,11 +23,12 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use futures::StreamExt;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use tokio::sync::watch;
 use tracing::{trace, warn};
-use zendriver_transport::{DialogInfo, ObserverError, SessionHandle};
+use zendriver_transport::{DialogInfo, ObserverError, SessionEnd, SessionHandle};
 
 use crate::dialog::unless_dialog;
 use crate::error::{Result, ZendriverError};
@@ -483,6 +484,10 @@ pub(crate) const NETWORK_ENABLE_BUDGET: Duration = Duration::from_secs(2);
 /// without them (see [`Tab::await_setup`]). Chrome gives them once the tab's
 /// site has responded, which may be never.
 pub(crate) const SETUP_ANSWER_BUDGET: Duration = Duration::from_secs(2);
+
+/// How long [`Tab::close`] waits for the tab to be gone, once Chrome has said
+/// that it is closing it.
+const CLOSE_BUDGET: Duration = Duration::from_secs(2);
 
 impl Tab {
     /// Wrap a page target and start its background trackers.
@@ -1795,13 +1800,11 @@ impl Tab {
 
     /// Close this tab in Chrome.
     ///
-    /// Sends `Target.closeTarget { targetId }` at browser scope (no
-    /// `session_id`) using the cached `targetId`. Chrome destroys the page
-    /// target, which in turn produces a `Target.detachedFromTarget` event
-    /// whose internal handler removes this tab from the browser's tab
-    /// registry.
-    ///
-    /// Consumes `self` — the [`Tab`] handle is gone after this returns.
+    /// When this returns, the tab isn't in
+    /// [`Browser::tabs`](crate::Browser::tabs) any more, unless Chrome takes
+    /// more than 2 s to close it. (Chrome answers `Target.closeTarget`
+    /// before it has closed the tab.) A clone of this [`Tab`] fails on its
+    /// next call.
     ///
     /// # Examples
     ///
@@ -1814,11 +1817,27 @@ impl Tab {
     /// # Ok(()) }
     /// ```
     pub async fn close(self) -> Result<()> {
+        let session = self.session();
+        // The stream ends with the session; any method would do.
+        let mut events = session.events(&["Inspector.detached"]);
         let target_id = self.target_id().to_string();
-        self.session()
+        session
             .connection()
             .call_raw("Target.closeTarget", json!({ "targetId": target_id }), None)
             .await?;
+        let closed = async {
+            let mut end = None;
+            while let Some(event) = events.next().await {
+                end = event.err();
+            }
+            if end == Some(SessionEnd::Detached)
+                && let Some(browser) = self.inner.browser.upgrade()
+                && let Some(session_id) = session.session_id()
+            {
+                browser.wait_until_unlisted(session_id).await;
+            }
+        };
+        let _ = tokio::time::timeout(CLOSE_BUDGET, closed).await;
         Ok(())
     }
 
@@ -3924,6 +3943,8 @@ mod tests {
         // Browser-scope command — no session_id.
         assert!(mock.last_sent().get("sessionId").is_none());
         mock.reply(id, json!({ "success": true })).await;
+        let detached = json!({ "sessionId": "S42", "targetId": "test-target-S42" });
+        mock.emit_event("Target.detachedFromTarget", detached).await;
         fut.await.unwrap().unwrap();
         conn.shutdown();
     }

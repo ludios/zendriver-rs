@@ -55,26 +55,14 @@ async fn new_tab_opens_second_tab() {
 #[tokio::test]
 #[serial]
 async fn tab_close_removes_from_registry() {
-    // After opening a second tab + closing it, the registry should drop
-    // back to the single main tab. The drop happens via the
-    // `Target.detachedFromTarget` event the `TabRegistrar` observer
-    // listens for, so there is a small async window between `Tab::close`
-    // returning and the registry actually shrinking — poll briefly.
     let browser = Browser::builder().headless(true).launch().await.unwrap();
-    let tab2 = browser.new_tab().await.unwrap();
-    assert_eq!(browser.tab_count().await, 2);
-
-    tab2.close().await.unwrap();
-
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
-    loop {
-        if browser.tab_count().await == 1 {
-            break;
-        }
-        if std::time::Instant::now() >= deadline {
-            panic!("tab.close did not remove tab from registry within 5s");
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
+    // Chrome answers the close before it has closed the tab, so a `close`
+    // that returned then would mostly, but not always, fail this.
+    for _ in 0..10 {
+        let tab2 = browser.new_tab().await.unwrap();
+        assert_eq!(browser.tab_count().await, 2);
+        tab2.close().await.unwrap();
+        assert_eq!(browser.tab_count().await, 1);
     }
 
     browser.close().await.unwrap();

@@ -274,9 +274,7 @@ pub async fn close(
     // Reset / promote the current tab id.
     let was_current = s.current_tab_id.as_deref() == Some(target_id.as_str());
     if was_current {
-        // Re-read the tab list now that the close has landed; the
-        // browser's internal registrar may take a beat to remove the
-        // closed entry, so we filter explicitly by `target_id`.
+        // The closed tab is still listed if Chrome takes long to close it.
         let b = s.browser.as_ref().expect("browser still attached");
         let remaining = b.tabs().await;
         s.current_tab_id = remaining

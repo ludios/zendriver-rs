@@ -150,6 +150,7 @@ const EVENTS: &[&str] = &[
     "Browser.downloadProgress",
     "Fetch.authRequired",
     "Fetch.requestPaused",
+    "Inspector.detached",
     "Network.dataReceived",
     "Network.eventSourceMessageReceived",
     "Network.loadingFailed",

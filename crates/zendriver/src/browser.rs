@@ -2354,9 +2354,9 @@ pub(crate) struct BrowserInner {
     /// (reconnect is then unavailable and returns an error).
     pub(crate) ws_url: Option<String>,
     /// Fires every time the [`TabRegistrar`] observer mutates [`Self::tabs`]
-    /// (insert on attach, remove on detach). [`Browser::new_tab_at`] waits
-    /// on this in lieu of the previous 50ms polling loop — it arms the
-    /// notification before reading the map so a fire that lands between
+    /// (insert on attach, remove on detach). [`Self::wait_for_tab`] and
+    /// [`Self::wait_until_unlisted`] wait on this; they arm the
+    /// notification before they read the map, so a fire that lands between
     /// the read and the wait is still delivered.
     pub(crate) tabs_changed: tokio::sync::Notify,
     /// Per-`browserContextId` proxy credentials, registered by
@@ -2441,6 +2441,19 @@ impl BrowserInner {
     /// `conn` that arrive after this call, for [`Self::wait_for_tab`].
     pub(crate) fn tab_setup_events(conn: &Connection) -> zendriver_transport::SessionEvents {
         SessionHandle::new_root(conn.clone()).events(TAB_SETUP_EVENTS)
+    }
+
+    /// Wait until [`Self::tabs`] has no tab on the session `session_id`.
+    pub(crate) async fn wait_until_unlisted(&self, session_id: &str) {
+        loop {
+            let changed = self.tabs_changed.notified();
+            tokio::pin!(changed);
+            changed.as_mut().enable();
+            if !self.tabs.read().await.contains_key(session_id) {
+                return;
+            }
+            changed.await;
+        }
     }
 
     /// Wait for the [`TabRegistrar`] to register the tab of the page target
@@ -3042,8 +3055,6 @@ impl TargetObserver for TabRegistrar {
         let removed_tab = browser.tabs.write().await.remove(session_id);
         if let Some(tab) = removed_tab {
             tab.closed_before_its_setup_ended();
-            // Mirror the insert-side notify so any future watchers (e.g.
-            // a `wait_for_tab_count` helper) can listen on the same channel.
             browser.tabs_changed.notify_waiters();
         } else {
             let _ = crate::frame::oopif::deregister_oopif_frame(&browser, session_id).await;
