@@ -84,6 +84,7 @@ const COMMANDS: &[(&str, Scope)] = &[
     ("Input.dispatchKeyEvent", P),
     ("Input.dispatchMouseEvent", P),
     ("Input.dispatchTouchEvent", P),
+    ("Input.insertText", P),
     ("Input.synthesizeScrollGesture", P),
     ("Network.enable", P),
     ("Network.getResponseBody", P),

@@ -323,6 +323,12 @@ Combine with `|`: `KeyModifiers::CTRL | KeyModifiers::SHIFT`.
 [`Element::press(key)`]: https://docs.rs/zendriver/latest/zendriver/struct.Element.html#method.press
 [`Element::press_with(key, mods)`]: https://docs.rs/zendriver/latest/zendriver/struct.Element.html#method.press_with
 
+### Characters without a key
+
+A character that a US keyboard has is typed as a press and a release of its
+key. Any other one (é, あ, 👩‍💻) is inserted whole, the way an input method
+does it: the page gets `beforeinput` and `input`, but no key events.
+
 ## End-to-end form fill
 
 ```rust,no_run

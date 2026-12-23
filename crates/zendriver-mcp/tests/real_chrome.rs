@@ -528,6 +528,46 @@ async fn a_failed_tool_call_is_a_result_that_says_what_went_wrong() {
     );
 }
 
+/// The value of `expression` in the page that `server` shows.
+async fn evaluate(server: &McpServer, expression: &str) -> Value {
+    let reply = server
+        .call("browser_evaluate", json!({ "expression": expression }))
+        .await;
+    reply["value"].clone()
+}
+
+/// The typing tools put the whole text into the field, emoji of several code
+/// points included.
+#[tokio::test]
+async fn the_typing_tools_type_the_whole_text() {
+    let fixtures = FixtureServer::start().await;
+    let mut server = McpServer::start(Transport::Stdio).await;
+    server
+        .open_at(json!({}), &fixtures.url("127.0.0.1", "/controls"))
+        .await;
+    let text = "Ada 👩‍💻🇯🇵👍🏽 é";
+    let field = "document.querySelector('#name').value";
+    let calls = [
+        ("browser_type", json!({ "css": "#name", "text": text })),
+        (
+            "browser_type",
+            json!({ "css": "#name", "text": text, "clear_first": true }),
+        ),
+        (
+            "browser_key_sequence",
+            json!({
+                "css": "#name",
+                "sequence": [{ "key": "a", "modifiers": ["ctrl"] }, { "text": text }],
+            }),
+        ),
+    ];
+    for (tool, arguments) in calls {
+        server.call(tool, arguments).await;
+        assert_eq!(evaluate(&server, field).await, text, "{tool}");
+        evaluate(&server, &format!("{field} += ' and more'")).await;
+    }
+}
+
 /// `browser_expect_await` says how long it waited for an expectation that
 /// nothing met.
 #[cfg(feature = "expect")]

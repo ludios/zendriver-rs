@@ -18,7 +18,7 @@
 
 use crate::element::Element;
 use crate::error::Result;
-use crate::input::keyboard::{self, Key, KeyModifiers, KeyPress, KeySequence};
+use crate::input::keyboard::{self, Key, KeyModifiers, KeySequence};
 
 impl Element {
     /// Focus this element, then type `text` with realistic timing.
@@ -56,8 +56,10 @@ impl Element {
 
     /// Focus this element, then dispatch `text` with no delays.
     ///
-    /// One character at a time with no typos. Each character becomes a
-    /// `keyDown` + `keyUp` pair via `Input.dispatchKeyEvent`.
+    /// One character at a time with no typos. A character that a US keyboard
+    /// types becomes a press and a release of its key. Any other character (é,
+    /// あ, 👍🏽) is inserted whole: the page gets `beforeinput` and `input` for
+    /// it, but no key events.
     ///
     /// Use [`Element::type_text`] when realism matters (driving a page
     /// that's keystroke-timing-sensitive, paths under the `spoofed`
@@ -109,7 +111,7 @@ impl Element {
             self.focus().await?;
             let input = self.inner.tab.input().clone();
             let mods = input.state.lock().await.modifiers_held;
-            dispatch_key(&self.inner.tab, key, mods).await
+            keyboard::dispatch_typed_events(&self.inner.tab, &keyboard::key_events(key, mods)).await
         })
         .await
     }
@@ -137,7 +139,7 @@ impl Element {
     pub async fn press_with(&self, key: Key, mods: KeyModifiers) -> Result<()> {
         self.with_refresh(|| async move {
             self.focus().await?;
-            dispatch_key(&self.inner.tab, key, mods).await
+            keyboard::dispatch_typed_events(&self.inner.tab, &keyboard::key_events(key, mods)).await
         })
         .await
     }
@@ -173,19 +175,11 @@ impl Element {
             async move {
                 self.focus().await?;
                 let events = seq.to_events();
-                keyboard::dispatch_key_events(&self.inner.tab, &events).await
+                keyboard::dispatch_typed_events(&self.inner.tab, &events).await
             }
         })
         .await
     }
-}
-
-/// Single-key dispatch helper — builds the full keyDown/keyUp (plus modifier
-/// wrapper) event sequence via [`keyboard::key_events`] and dispatches it.
-/// Kept private (consumers call the `press` / `press_with` methods instead).
-async fn dispatch_key(tab: &crate::tab::Tab, key: Key, mods: KeyModifiers) -> Result<()> {
-    let events = keyboard::key_events(key, mods, KeyPress::DownAndUp);
-    keyboard::dispatch_key_events(tab, &events).await
 }
 
 #[cfg(test)]
@@ -350,7 +344,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn type_text_fast_emoji_emits_single_char_event() {
+    async fn type_text_fast_inserts_an_emoji() {
         let (mut mock, conn) = MockConnection::pair();
         let sess = SessionHandle::new(conn.clone(), "S1");
         let tab = Tab::new_for_test(sess);
@@ -363,12 +357,8 @@ mod tests {
 
         drain_focus(&mut mock).await;
 
-        // Emoji has no physical-key descriptor → one `char`-type event.
-        let id = expect(&mut mock, "Input.dispatchKeyEvent").await;
-        let last = mock.last_sent();
-        assert_eq!(last["params"]["type"].as_str().unwrap(), "char");
-        assert_eq!(last["params"]["text"].as_str().unwrap(), "🚀");
-        assert!(last["params"].get("code").is_none());
+        let id = expect(&mut mock, "Input.insertText").await;
+        assert_eq!(mock.last_sent()["params"]["text"], "🚀");
         mock.reply(id, Value::Null).await;
 
         fut.await.unwrap().unwrap();

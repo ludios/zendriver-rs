@@ -482,7 +482,9 @@ async fn controls() -> Html<String> {
   <option value="cherry">Cherry</option>
 </select>
 <textarea id="notes">Some notes</textarea>
-<div id="editable" contenteditable="true">Editable text</div>"#,
+<div id="editable" contenteditable="true">Editable text</div>
+<input id="name">
+<input id="agree" type="checkbox">"#,
     )
 }
 
@@ -617,7 +619,7 @@ fn canned_routes() -> Router {
 /// | `/svg-sprite` | `<use>` of an inline symbol (`href` and `xlink:href`) and of `/sprite.svg` |
 /// | `/below-fold` | `#below` button 3000 px down; clicking sets `window.belowClicked`. Before it: a `display: none` `#hidden` with the same class `below`; `#off-page` at `left: -9999px`; `#faint`, slotted under a shadow wrapper at opacity 0.1 in a host at 0.05 (0.5% in all); `#faint-slot`, under a slot at opacity 0.005, which a slot's `display: contents` makes moot. After it, `#skipped` inside a `content-visibility: auto` section; clicking it sets `window.skippedClicked` |
 /// | `/padded-button` | `#padded` button with large, asymmetric padding and border; clicks push `[clientX, clientY]` onto `window.clicks` |
-/// | `/controls` | `<select id="fruit">`, `<textarea id="notes">`, contenteditable `#editable` |
+/// | `/controls` | `<select id="fruit">`, `<textarea id="notes">`, contenteditable `#editable`, empty text input `#name`, checkbox `#agree` |
 /// | `/quirks` | No doctype, so `document.compatMode` is `BackCompat` |
 /// | `/table-link` | GitHub-style file table; the wide `td.name` cell's text is exactly its link's (`#readme-link`, `README.md`) |
 /// | `/probe` and `/probe/*` | The stealth consistency probe; see [`PROBE_PATH`](crate::PROBE_PATH) |

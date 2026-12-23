@@ -217,9 +217,9 @@ pub(crate) struct CharDescriptor {
 /// zendriver-py's `core/keys.py` lookup tables.
 ///
 /// Returns `None` for anything that has no single physical-key origin —
-/// whitespace (callers route space/tab/newline to the matching
-/// [`SpecialKey`]) and every non-ASCII / multi-codepoint / emoji character
-/// (callers send those via a `char`-type CDP event instead).
+/// whitespace ([`key_events`] routes space/tab/newline to the matching
+/// [`SpecialKey`]) and every non-ASCII character ([`key_events`] inserts those
+/// as text).
 pub(crate) fn char_descriptor(c: char) -> Option<CharDescriptor> {
     // a–z → KeyA..KeyZ, vk = ASCII of the uppercase letter, no shift.
     if c.is_ascii_lowercase() {
@@ -280,8 +280,6 @@ pub(crate) fn char_descriptor(c: char) -> Option<CharDescriptor> {
             shift: true,
         });
     }
-    // Whitespace handled by callers as SpecialKey; everything else (non-ASCII,
-    // accents, emoji, multi-codepoint) routes to a `char`-type event.
     None
 }
 
@@ -366,33 +364,30 @@ const SPECIAL_CHAR_SHIFT_MAP: [(char, char); 11] = [
     ('"', '\''),
 ];
 
-/// How a [`Key`] should be turned into CDP events.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum KeyPress {
-    /// One `char`-type event (text insertion). Used for emoji / non-ASCII /
-    /// multi-codepoint clusters that have no physical-key origin.
-    // No current call site constructs this outside `key_events`'s own unit
-    // test (`key_events_char_kind_forces_char_event_even_for_ascii`):
-    // `cluster_events` — the path `type_text`/`type_keys` actually use for
-    // char-event fallback — builds its `char`-type payload directly instead
-    // of routing through `key_events`. Kept because it's part of the real,
-    // documented `key_events` kind contract (forcing a char event even for a
-    // character with a physical-key descriptor) and is exercised by tests.
-    #[allow(dead_code)]
-    Char,
-    /// A full keyDown→keyUp pair (wrapped in modifier keyDown/keyUp events
-    /// when modifiers are active).
-    DownAndUp,
+/// One CDP call of typed input, built by [`key_events`] or [`cluster_events`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum TypedEvent {
+    /// A press or a release of a key: `Input.dispatchKeyEvent`.
+    Key(KeyEventPayload),
+    /// Text that no single key of a US keyboard types: `Input.insertText`.
+    ///
+    /// The page gets `beforeinput` and `input` for it, but no key events, the
+    /// same as for text from an emoji picker or an input method. A `char` key
+    /// event would give it a `keypress` without a `keydown`, which no keyboard
+    /// does, and Chrome refuses one with more than 3 UTF-16 units, so it can't
+    /// carry a flag (🇯🇵) or an emoji with a skin tone (👍🏽).
+    Insert(String),
 }
 
 /// A single `Input.dispatchKeyEvent` payload, built by [`key_events`].
 ///
 /// Serialized verbatim into the CDP call. `Option` fields are omitted from
-/// the wire payload when `None` (a `char` event carries no `code`/vk; a
-/// non-printable special key such as Tab or Escape carries no `text`).
+/// the wire payload when `None` (a key that a US keyboard lacks carries no
+/// `code`/vk; a non-printable special key such as Tab or Escape carries no
+/// `text`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct KeyEventPayload {
-    /// CDP event type: `keyDown` / `keyUp` / `rawKeyDown` / `char`.
+    /// CDP event type: `keyDown` / `keyUp` / `rawKeyDown`.
     pub event_type: &'static str,
     /// Active modifier bitmask at dispatch time.
     pub modifiers: i32,
@@ -501,90 +496,50 @@ fn modifiers_suppress_text(mods: KeyModifiers) -> bool {
     !mods.difference(KeyModifiers::SHIFT).is_empty()
 }
 
-/// Build the ordered CDP key-event payloads for a single [`Key`] press.
+/// Build the ordered CDP events for a single [`Key`] press, with `mods` held.
 ///
-/// - `KeyPress::Char`, or a `Key::Char` whose [`char_descriptor`] is `None`
-///   (emoji / non-ASCII), emits a single `char`-type event carrying the
-///   character as both `text` and `key` — without the `text` when a held
-///   modifier suppresses it (see [`modifiers_suppress_text`]), so Ctrl+é
-///   inserts no character, the same as Ctrl+a.
-/// - `KeyPress::DownAndUp` on a printable `Key::Char` resolves the effective
-///   modifiers (`mods` plus Shift if the descriptor requires it) and emits,
-///   in conventional order: a keyDown for each active modifier (accumulating
-///   the modifier bitmask) → the main keyDown → the main keyUp → modifier
-///   keyUps in reverse.
-/// - `KeyPress::DownAndUp` on a `Key::Special` does the same modifier wrap,
-///   with the main events built from [`SpecialKey::to_cdp`]. Keys that insert
-///   text (Space, Enter — see [`special_text`]) send a `keyDown` carrying it,
-///   exactly like a printable char; the rest send a text-less `rawKeyDown`.
-pub(crate) fn key_events(key: Key, mods: KeyModifiers, kind: KeyPress) -> Vec<KeyEventPayload> {
-    // char-event path: explicit Char kind, or a Char with no descriptor.
-    let force_char = matches!(kind, KeyPress::Char);
-    if let Key::Char(c) = key {
-        let Some(d) = char_descriptor(c).filter(|_| !force_char) else {
-            // Explicit Char kind, or emoji / non-ASCII with no descriptor.
-            let s = c.to_string();
-            return vec![KeyEventPayload {
-                event_type: "char",
-                modifiers: mods.cdp_bits(),
-                // A `char` event *is* the text insertion, so the same
-                // suppression the descriptor path applies has to apply here
-                // or Ctrl+é types "é" while Ctrl+a types nothing.
-                text: (!modifiers_suppress_text(mods)).then(|| s.clone()),
-                key: Some(s),
-                code: None,
-                windows_vk: None,
-            }];
-        };
-        let effective = if d.shift {
-            mods | KeyModifiers::SHIFT
-        } else {
-            mods
-        };
-        let main_down = KeyEventPayload {
-            event_type: "keyDown",
-            modifiers: effective.cdp_bits(),
-            text: if modifiers_suppress_text(effective) {
-                None
+/// - A `Key::Char` that a US keyboard types (see [`char_descriptor`]) resolves
+///   the effective modifiers (`mods` plus Shift if the descriptor requires it)
+///   and emits, in conventional order: a keyDown for each active modifier
+///   (accumulating the modifier bitmask) → the main keyDown → the main keyUp →
+///   modifier keyUps in reverse.
+/// - A whitespace `Key::Char` is the [`SpecialKey`] that types it.
+/// - Any other `Key::Char` (é, あ, 🚀) inserts its text. Under a modifier that
+///   suppresses text (see [`modifiers_suppress_text`]) it is a key press
+///   without text instead, so that a page's Ctrl+é shortcut sees its `keydown`.
+/// - A `Key::Special` does the same modifier wrap, with the main events built
+///   from [`SpecialKey::to_cdp`]. Keys that insert text (Space, Enter — see
+///   [`special_text`]) send a `keyDown` carrying it, exactly like a printable
+///   char; the rest send a text-less `rawKeyDown`.
+pub(crate) fn key_events(key: Key, mods: KeyModifiers) -> Vec<TypedEvent> {
+    let suppressed = modifiers_suppress_text(mods);
+    let k = match key {
+        Key::Special(k) => k,
+        Key::Char(c) => {
+            if let Some(k) = whitespace_special(c) {
+                return key_events(Key::Special(k), mods);
+            }
+            let descriptor = char_descriptor(c);
+            if descriptor.is_none() && !suppressed {
+                return vec![TypedEvent::Insert(c.to_string())];
+            }
+            let effective = if descriptor.is_some_and(|d| d.shift) {
+                mods | KeyModifiers::SHIFT
             } else {
-                Some(c.to_string())
-            },
-            key: Some(c.to_string()),
-            code: Some(d.code),
-            windows_vk: Some(d.windows_vk),
-        };
-        let main_up = KeyEventPayload {
-            event_type: "keyUp",
-            ..main_down.clone()
-        };
-        return wrap_with_modifiers(effective, main_down, main_up);
-    }
-
-    // Special key.
-    let Key::Special(k) = key else {
-        unreachable!("Key::Char handled above");
+                mods
+            };
+            let main_down = KeyEventPayload {
+                event_type: "keyDown",
+                modifiers: effective.cdp_bits(),
+                text: (!suppressed).then(|| c.to_string()),
+                key: Some(c.to_string()),
+                code: descriptor.map(|d| d.code),
+                windows_vk: descriptor.map(|d| d.windows_vk),
+            };
+            return wrap_with_modifiers(effective, main_down);
+        }
     };
-    if force_char {
-        let (_, key_str, _) = k.to_cdp();
-        // A `char` event IS a text insertion, so a special that inserts
-        // nothing has no char event to send. The predecessor fell back to the
-        // key's CDP name, which types the literal string "Tab" / "F5" /
-        // "Escape" into the focused field — a wrong total answer where an
-        // empty one was available. Unreachable from any public API today:
-        // `KeyPress::Char` has no non-test constructor (see its doc), and the
-        // emoji fallback `type_text` uses builds its payload directly.
-        let Some(text) = special_text(k) else {
-            return Vec::new();
-        };
-        return vec![KeyEventPayload {
-            event_type: "char",
-            modifiers: mods.cdp_bits(),
-            text: Some(text.to_string()),
-            key: Some(key_str.to_string()),
-            code: None,
-            windows_vk: None,
-        }];
-    }
+
     let (code, key_str, vk) = k.to_cdp();
     // A key that inserts text must say so, and `rawKeyDown` means precisely
     // "generate no character" — see [`special_text`]. That is a property of
@@ -599,72 +554,56 @@ pub(crate) fn key_events(key: Key, mods: KeyModifiers, kind: KeyPress) -> Vec<Ke
             "rawKeyDown"
         },
         modifiers: mods.cdp_bits(),
-        text: prints
-            .filter(|_| !modifiers_suppress_text(mods))
-            .map(str::to_string),
+        text: prints.filter(|_| !suppressed).map(str::to_string),
         key: Some(key_str.to_string()),
         code: Some(code),
         windows_vk: Some(vk),
     };
+    wrap_with_modifiers(mods, main_down)
+}
+
+/// Press and release a key: a keyDown for each modifier (accumulating bits,
+/// conventional order), `main_down`, its keyUp, then a keyUp for each modifier
+/// (reverse, clearing bits). `effective` is the full modifier set to
+/// synthesize.
+fn wrap_with_modifiers(effective: KeyModifiers, main_down: KeyEventPayload) -> Vec<TypedEvent> {
+    let modifier_event = |m, event_type, held: KeyModifiers| {
+        let (code, key_str, vk) = modifier_cdp(m);
+        KeyEventPayload {
+            event_type,
+            modifiers: held.cdp_bits(),
+            text: None,
+            key: Some(key_str.to_string()),
+            code: Some(code),
+            windows_vk: Some(vk),
+        }
+    };
+    let active: Vec<KeyModifiers> = ordered_modifiers(effective).collect();
+    let mut events = Vec::with_capacity(active.len() * 2 + 2);
+
+    let mut held = KeyModifiers::empty();
+    for &m in &active {
+        held |= m;
+        events.push(modifier_event(m, "keyDown", held));
+    }
     let main_up = KeyEventPayload {
         event_type: "keyUp",
         ..main_down.clone()
     };
-    wrap_with_modifiers(mods, main_down, main_up)
-}
-
-/// Wrap a main keyDown/keyUp pair with modifier keyDown (accumulating bits,
-/// conventional order) before and modifier keyUp (reverse, clearing bits)
-/// after. `effective` is the full modifier set to synthesize.
-fn wrap_with_modifiers(
-    effective: KeyModifiers,
-    main_down: KeyEventPayload,
-    main_up: KeyEventPayload,
-) -> Vec<KeyEventPayload> {
-    let active: Vec<KeyModifiers> = ordered_modifiers(effective).collect();
-    let mut events = Vec::with_capacity(active.len() * 2 + 2);
-
-    // Modifier keyDowns, accumulating the bitmask as each is pressed.
-    let mut acc = KeyModifiers::empty();
-    for &m in &active {
-        acc |= m;
-        let (code, key_str, vk) = modifier_cdp(m);
-        events.push(KeyEventPayload {
-            event_type: "keyDown",
-            modifiers: acc.cdp_bits(),
-            text: None,
-            key: Some(key_str.to_string()),
-            code: Some(code),
-            windows_vk: Some(vk),
-        });
-    }
-
     events.push(main_down);
     events.push(main_up);
-
-    // Modifier keyUps in reverse, clearing the bitmask as each releases.
     for &m in active.iter().rev() {
-        acc &= !m;
-        let (code, key_str, vk) = modifier_cdp(m);
-        events.push(KeyEventPayload {
-            event_type: "keyUp",
-            modifiers: acc.cdp_bits(),
-            text: None,
-            key: Some(key_str.to_string()),
-            code: Some(code),
-            windows_vk: Some(vk),
-        });
+        held &= !m;
+        events.push(modifier_event(m, "keyUp", held));
     }
 
-    events
+    events.into_iter().map(TypedEvent::Key).collect()
 }
 
 /// Map a whitespace character to the [`SpecialKey`] that produces it.
 ///
-/// Space → `Space`, tab → `Tab`, newline / carriage-return → `Enter`. These
-/// are the three whitespace forms `char_descriptor` deliberately returns
-/// `None` for, so typing paths route them here instead of a `char` event.
-pub(crate) fn whitespace_special(c: char) -> Option<SpecialKey> {
+/// Space → `Space`, tab → `Tab`, newline / carriage-return → `Enter`.
+fn whitespace_special(c: char) -> Option<SpecialKey> {
     match c {
         ' ' => Some(SpecialKey::Space),
         '\t' => Some(SpecialKey::Tab),
@@ -675,35 +614,19 @@ pub(crate) fn whitespace_special(c: char) -> Option<SpecialKey> {
 
 /// Build the CDP events for one grapheme cluster, with `mods` held.
 ///
-/// - A single `char` with a [`char_descriptor`] → `DownAndUp` (shift / code /
-///   vk synthesis).
-/// - A single whitespace `char` → the matching [`SpecialKey`] `DownAndUp`.
-/// - Anything else (emoji with modifiers, combining sequences, CJK, accents)
-///   → one `char`-type event carrying the whole cluster as text, or carrying
-///   no text at all when a held modifier suppresses it (see
-///   [`modifiers_suppress_text`]).
-pub(crate) fn cluster_events(cluster: &str, mods: KeyModifiers) -> Vec<KeyEventPayload> {
+/// A cluster of one `char` is a press of that key (see [`key_events`]), and so
+/// is `"\r\n"`, which is one cluster and one Enter. Any other cluster (an emoji
+/// with a skin tone, a flag, a letter with a combining accent) is inserted
+/// whole, or not at all when a held modifier suppresses text (see
+/// [`modifiers_suppress_text`]).
+pub(crate) fn cluster_events(cluster: &str, mods: KeyModifiers) -> Vec<TypedEvent> {
     let mut chars = cluster.chars();
-    if let (Some(c), None) = (chars.next(), chars.clone().next()) {
-        // Exactly one char in the cluster.
-        if char_descriptor(c).is_some() {
-            return key_events(Key::Char(c), mods, KeyPress::DownAndUp);
-        }
-        if let Some(special) = whitespace_special(c) {
-            return key_events(Key::Special(special), mods, KeyPress::DownAndUp);
-        }
+    match (chars.next(), chars.next()) {
+        (Some(c), None) => key_events(Key::Char(c), mods),
+        _ if cluster == "\r\n" => key_events(Key::Special(SpecialKey::Enter), mods),
+        _ if modifiers_suppress_text(mods) => Vec::new(),
+        _ => vec![TypedEvent::Insert(cluster.to_string())],
     }
-    // Multi-codepoint cluster, or a single char with no descriptor → char event.
-    vec![KeyEventPayload {
-        event_type: "char",
-        modifiers: mods.cdp_bits(),
-        // Same rule as the `char` fallback in `key_events`: a held Ctrl/Alt/
-        // Meta means this chord inserts nothing, whatever the cluster is.
-        text: (!modifiers_suppress_text(mods)).then(|| cluster.to_string()),
-        key: Some(cluster.to_string()),
-        code: None,
-        windows_vk: None,
-    }]
 }
 
 /// One step in a [`KeySequence`].
@@ -770,8 +693,8 @@ impl KeySequence {
         self
     }
 
-    /// Flatten the whole sequence to ordered CDP key-event payloads.
-    pub(crate) fn to_events(&self) -> Vec<KeyEventPayload> {
+    /// Flatten the whole sequence to ordered CDP events.
+    pub(crate) fn to_events(&self) -> Vec<TypedEvent> {
         let mut out = Vec::new();
         for step in &self.steps {
             match step {
@@ -781,14 +704,10 @@ impl KeySequence {
                     }
                 }
                 KeyStep::Key(k) => {
-                    out.extend(key_events(
-                        Key::Special(*k),
-                        KeyModifiers::empty(),
-                        KeyPress::DownAndUp,
-                    ));
+                    out.extend(key_events(Key::Special(*k), KeyModifiers::empty()));
                 }
                 KeyStep::Chord(key, mods) => {
-                    out.extend(key_events(*key, *mods, KeyPress::DownAndUp));
+                    out.extend(key_events(*key, *mods));
                 }
             }
         }
@@ -843,6 +762,24 @@ pub(crate) fn neighbor_key(c: char, rng: &mut impl rand::Rng) -> Option<char> {
 mod tests {
     use super::*;
     use rand::SeedableRng;
+
+    /// The key events of `events`, which must not insert any text.
+    fn key_payloads(events: Vec<TypedEvent>) -> Vec<KeyEventPayload> {
+        let to_payload = |event| match event {
+            TypedEvent::Key(payload) => payload,
+            TypedEvent::Insert(text) => panic!("expected only key events, got inserted {text:?}"),
+        };
+        events.into_iter().map(to_payload).collect()
+    }
+
+    /// [`key_events`] for a press that must not insert any text.
+    fn pressed(key: Key, mods: KeyModifiers) -> Vec<KeyEventPayload> {
+        key_payloads(key_events(key, mods))
+    }
+
+    fn inserted(text: &str) -> TypedEvent {
+        TypedEvent::Insert(text.to_string())
+    }
 
     #[test]
     fn modifiers_compose_with_bitor() {
@@ -971,7 +908,7 @@ mod tests {
 
     #[test]
     fn key_events_uppercase_emits_shift_wrap() {
-        let events = key_events(Key::Char('A'), KeyModifiers::empty(), KeyPress::DownAndUp);
+        let events = pressed(Key::Char('A'), KeyModifiers::empty());
         // Shift-down, A-down, A-up, Shift-up.
         assert_eq!(events.len(), 4);
 
@@ -997,7 +934,7 @@ mod tests {
 
     #[test]
     fn key_events_ctrl_a_emits_control_wrap() {
-        let events = key_events(Key::Char('a'), KeyModifiers::CTRL, KeyPress::DownAndUp);
+        let events = pressed(Key::Char('a'), KeyModifiers::CTRL);
         // Control-down, a-down, a-up, Control-up.
         assert_eq!(events.len(), 4);
 
@@ -1020,32 +957,32 @@ mod tests {
     }
 
     #[test]
-    fn key_events_emoji_char_path_is_single_char_event() {
-        let events = key_events(Key::Char('🚀'), KeyModifiers::empty(), KeyPress::DownAndUp);
-        assert_eq!(events.len(), 1);
-        assert_eq!(events[0].event_type, "char");
-        assert_eq!(events[0].text.as_deref(), Some("🚀"));
-        assert_eq!(events[0].key.as_deref(), Some("🚀"));
-        assert!(events[0].code.is_none());
-        assert!(events[0].windows_vk.is_none());
+    fn a_char_without_a_key_is_inserted() {
+        for mods in [KeyModifiers::empty(), KeyModifiers::SHIFT] {
+            assert_eq!(key_events(Key::Char('🚀'), mods), [inserted("🚀")]);
+        }
     }
 
     #[test]
-    fn key_events_char_kind_forces_char_event_even_for_ascii() {
-        let events = key_events(Key::Char('a'), KeyModifiers::empty(), KeyPress::Char);
-        assert_eq!(events.len(), 1);
-        assert_eq!(events[0].event_type, "char");
-        assert_eq!(events[0].text.as_deref(), Some("a"));
-        assert!(events[0].code.is_none());
+    fn a_whitespace_char_presses_the_special_key_that_types_it() {
+        for (c, special) in [
+            (' ', SpecialKey::Space),
+            ('\t', SpecialKey::Tab),
+            ('\n', SpecialKey::Enter),
+            ('\r', SpecialKey::Enter),
+        ] {
+            let none = KeyModifiers::empty();
+            assert_eq!(
+                key_events(Key::Char(c), none),
+                key_events(Key::Special(special), none),
+                "{c:?}"
+            );
+        }
     }
 
     #[test]
     fn key_events_special_key_no_modifiers_is_rawkeydown_keyup() {
-        let events = key_events(
-            Key::Special(SpecialKey::Escape),
-            KeyModifiers::empty(),
-            KeyPress::DownAndUp,
-        );
+        let events = pressed(Key::Special(SpecialKey::Escape), KeyModifiers::empty());
         assert_eq!(events.len(), 2);
         assert_eq!(events[0].event_type, "rawKeyDown");
         assert_eq!(events[0].key.as_deref(), Some("Escape"));
@@ -1061,11 +998,7 @@ mod tests {
         // that way Chrome inserted nothing, took ~1.1s for the first one, and
         // died on the second.
         for (key, text, vk) in [(SpecialKey::Space, " ", 32), (SpecialKey::Enter, "\r", 13)] {
-            let events = key_events(
-                Key::Special(key),
-                KeyModifiers::empty(),
-                KeyPress::DownAndUp,
-            );
+            let events = pressed(Key::Special(key), KeyModifiers::empty());
             assert_eq!(events.len(), 2, "{key:?}");
             assert_eq!(events[0].event_type, "keyDown", "{key:?}");
             assert_eq!(events[0].text.as_deref(), Some(text), "{key:?}");
@@ -1088,11 +1021,7 @@ mod tests {
             SpecialKey::ArrowDown,
             SpecialKey::F5,
         ] {
-            let events = key_events(
-                Key::Special(key),
-                KeyModifiers::empty(),
-                KeyPress::DownAndUp,
-            );
+            let events = pressed(Key::Special(key), KeyModifiers::empty());
             assert_eq!(events[0].event_type, "rawKeyDown", "{key:?}");
             assert!(events[0].text.is_none(), "{key:?}");
         }
@@ -1103,7 +1032,7 @@ mod tests {
         // Ctrl + ':' → Ctrl-down, Shift-down (synthesized from descriptor),
         // ':'-down, ':'-up, Shift-up, Ctrl-up. Conventional order is
         // Alt,Ctrl,Meta,Shift, so Ctrl precedes Shift.
-        let events = key_events(Key::Char(':'), KeyModifiers::CTRL, KeyPress::DownAndUp);
+        let events = pressed(Key::Char(':'), KeyModifiers::CTRL);
         assert_eq!(events.len(), 6);
         assert_eq!(events[0].code, Some("ControlLeft"));
         assert_eq!(events[0].modifiers, KeyModifiers::CTRL.cdp_bits());
@@ -1126,26 +1055,8 @@ mod tests {
     // --- to_cdp_params serialization ---
 
     #[test]
-    fn char_event_params_omit_code_and_vk() {
-        let p = KeyEventPayload {
-            event_type: "char",
-            modifiers: 0,
-            text: Some("🚀".to_string()),
-            key: Some("🚀".to_string()),
-            code: None,
-            windows_vk: None,
-        };
-        let v = p.to_cdp_params();
-        assert_eq!(v["type"], "char");
-        assert_eq!(v["text"], "🚀");
-        assert_eq!(v["key"], "🚀");
-        assert!(v.get("code").is_none());
-        assert!(v.get("windowsVirtualKeyCode").is_none());
-    }
-
-    #[test]
     fn keydown_params_include_code_and_both_vk_fields() {
-        let events = key_events(Key::Char('A'), KeyModifiers::empty(), KeyPress::DownAndUp);
+        let events = pressed(Key::Char('A'), KeyModifiers::empty());
         // events[1] is the main A keyDown.
         let v = events[1].to_cdp_params();
         assert_eq!(v["type"], "keyDown");
@@ -1158,9 +1069,7 @@ mod tests {
     // --- cluster_events (the per-grapheme path type_text uses) ---
 
     fn flatten_text(text: &str) -> Vec<KeyEventPayload> {
-        UnicodeSegmentation::graphemes(text, true)
-            .flat_map(|c| cluster_events(c, KeyModifiers::empty()))
-            .collect()
+        key_payloads(KeySequence::new().text(text).to_events())
     }
 
     #[test]
@@ -1192,21 +1101,17 @@ mod tests {
     }
 
     #[test]
-    fn cluster_events_emoji_is_single_char_event() {
-        let events = flatten_text("🚀");
-        assert_eq!(events.len(), 1);
-        assert_eq!(events[0].event_type, "char");
-        assert_eq!(events[0].text.as_deref(), Some("🚀"));
+    fn a_cluster_of_several_codepoints_is_inserted_whole() {
+        for cluster in ["👨‍👩‍👧", "🇯🇵", "👍🏽", "e\u{301}"] {
+            let events = KeySequence::new().text(cluster).to_events();
+            assert_eq!(events, [inserted(cluster)]);
+        }
     }
 
+    /// `"\r\n"` is one grapheme cluster, and one line break.
     #[test]
-    fn cluster_events_multi_codepoint_grapheme_is_one_char_event() {
-        // Family emoji = several codepoints joined with ZWJ → one cluster.
-        let family = "👨‍👩‍👧";
-        let events = flatten_text(family);
-        assert_eq!(events.len(), 1);
-        assert_eq!(events[0].event_type, "char");
-        assert_eq!(events[0].text.as_deref(), Some(family));
+    fn a_crlf_presses_enter_once() {
+        assert_eq!(flatten_text("a\r\nb"), flatten_text("a\nb"));
     }
 
     #[test]
@@ -1253,7 +1158,7 @@ mod tests {
                 KeyModifiers::META,
                 KeyModifiers::CTRL | KeyModifiers::SHIFT,
             ] {
-                let events = key_events(Key::Special(k), mods, KeyPress::DownAndUp);
+                let events = pressed(Key::Special(k), mods);
                 let main = events
                     .iter()
                     .find(|e| e.code == Some(code))
@@ -1275,11 +1180,7 @@ mod tests {
     /// is what makes a character rather than what replaces it.
     #[test]
     fn special_key_with_only_shift_still_carries_its_text() {
-        let events = key_events(
-            Key::Special(SpecialKey::Space),
-            KeyModifiers::SHIFT,
-            KeyPress::DownAndUp,
-        );
+        let events = pressed(Key::Special(SpecialKey::Space), KeyModifiers::SHIFT);
         let main = events
             .iter()
             .find(|e| e.code == Some("Space"))
@@ -1292,7 +1193,7 @@ mod tests {
     /// letter "a".
     #[test]
     fn char_with_a_non_shift_modifier_sends_no_text() {
-        let events = key_events(Key::Char('a'), KeyModifiers::CTRL, KeyPress::DownAndUp);
+        let events = pressed(Key::Char('a'), KeyModifiers::CTRL);
         let main = events
             .iter()
             .find(|e| e.code == Some("KeyA"))
@@ -1304,9 +1205,9 @@ mod tests {
         assert_eq!(main.key.as_deref(), Some("a"));
 
         // Unmodified, and Shift-only, still type.
-        let plain = key_events(Key::Char('a'), KeyModifiers::empty(), KeyPress::DownAndUp);
+        let plain = pressed(Key::Char('a'), KeyModifiers::empty());
         assert_eq!(plain[0].text.as_deref(), Some("a"));
-        let shifted = key_events(Key::Char('A'), KeyModifiers::empty(), KeyPress::DownAndUp);
+        let shifted = pressed(Key::Char('A'), KeyModifiers::empty());
         assert_eq!(
             shifted
                 .iter()
@@ -1316,78 +1217,31 @@ mod tests {
         );
     }
 
-    /// The rule cannot depend on whether the character is ASCII.
-    ///
-    /// Three paths carry text: the descriptor-backed `keyDown` above, the
-    /// `char`-event fallback every non-ASCII character takes (no descriptor),
-    /// and `cluster_events`' multi-codepoint branch. A `char` event *is* a
-    /// text insertion, so a suppressed chord that still fills `text` types the
-    /// character — `press_with(Key::Char('é'), CTRL)` inserting "é" while
-    /// `press_with(Key::Char('a'), CTRL)` inserts nothing, which is the
-    /// asymmetry a French or CJK keymap hits and an ASCII debugging session
-    /// never shows.
+    /// Ctrl+é inserts nothing, the same as Ctrl+a, but a page's shortcut for it
+    /// must see a `keydown`.
     #[test]
-    fn non_ascii_char_events_also_drop_their_text_under_a_modifier() {
-        let events = key_events(Key::Char('é'), KeyModifiers::CTRL, KeyPress::DownAndUp);
-        let [main] = events.as_slice() else {
-            panic!("no descriptor for 'é', so one char event: {events:?}");
-        };
-        assert_eq!(main.event_type, "char");
-        assert!(main.text.is_none(), "got {:?}", main.text);
-        // `key` still names the character, exactly as on the descriptor path.
-        assert_eq!(main.key.as_deref(), Some("é"));
-
-        // Multi-codepoint clusters take `cluster_events`' own fallback, which
-        // never routes through `key_events` at all.
-        let cluster = cluster_events("e\u{301}", KeyModifiers::CTRL);
-        let [combined] = cluster.as_slice() else {
-            panic!("one char event for the cluster: {cluster:?}");
-        };
-        assert_eq!(combined.event_type, "char");
-        assert!(combined.text.is_none(), "got {:?}", combined.text);
-
-        // Unmodified, both paths still type.
+    fn a_char_without_a_key_is_a_textless_key_press_under_a_modifier() {
+        let events = pressed(Key::Char('é'), KeyModifiers::CTRL);
+        let seen: Vec<_> = events
+            .iter()
+            .map(|e| (e.event_type, e.key.as_deref(), e.modifiers))
+            .collect();
         assert_eq!(
-            key_events(Key::Char('é'), KeyModifiers::empty(), KeyPress::DownAndUp)[0]
-                .text
-                .as_deref(),
-            Some("é")
+            seen,
+            [
+                ("keyDown", Some("Control"), 2),
+                ("keyDown", Some("é"), 2),
+                ("keyUp", Some("é"), 2),
+                ("keyUp", Some("Control"), 0),
+            ]
         );
-        assert_eq!(
-            cluster_events("e\u{301}", KeyModifiers::empty())[0]
-                .text
-                .as_deref(),
-            Some("e\u{301}")
-        );
+        assert!(events.iter().all(|e| e.text.is_none()), "{events:?}");
     }
 
-    /// A `char` event is a text insertion, so a special that inserts nothing
-    /// has none to send. The predecessor answered with the key's CDP name,
-    /// which types the literal string "Tab" into the focused field.
     #[test]
-    fn forced_char_event_for_a_non_printable_special_emits_nothing() {
-        for k in [
-            SpecialKey::Tab,
-            SpecialKey::Escape,
-            SpecialKey::F5,
-            SpecialKey::ArrowLeft,
-        ] {
-            let events = key_events(Key::Special(k), KeyModifiers::empty(), KeyPress::Char);
-            assert!(
-                events.is_empty(),
-                "{k:?} inserts no character, so it has no char event: {events:?}"
-            );
-        }
-
-        // The printable two keep their char event.
-        let space = key_events(
-            Key::Special(SpecialKey::Space),
-            KeyModifiers::empty(),
-            KeyPress::Char,
-        );
-        assert_eq!(space.len(), 1);
-        assert_eq!(space[0].event_type, "char");
-        assert_eq!(space[0].text.as_deref(), Some(" "));
+    fn a_cluster_of_several_codepoints_isnt_inserted_under_a_modifier() {
+        assert_eq!(cluster_events("👍🏽", KeyModifiers::CTRL), []);
+        assert_eq!(cluster_events("👍🏽", KeyModifiers::SHIFT), [inserted("👍🏽")]);
     }
 
     #[test]
@@ -1406,7 +1260,7 @@ mod tests {
             .text("hi")
             .key(SpecialKey::Enter)
             .chord(Key::Char('a'), KeyModifiers::CTRL);
-        let events = seq.to_events();
+        let events = key_payloads(seq.to_events());
 
         // "hi": h-down,h-up,i-down,i-up (both lowercase, no shift).
         assert_eq!(events[0].event_type, "keyDown");
@@ -1433,14 +1287,10 @@ mod tests {
     }
 
     #[test]
-    fn key_sequence_text_with_emoji_uses_char_event() {
-        let seq = KeySequence::new().text("a🚀");
-        let events = seq.to_events();
-        // a → down/up (2), 🚀 → char (1).
-        assert_eq!(events.len(), 3);
-        assert_eq!(events[0].code, Some("KeyA"));
-        assert_eq!(events[2].event_type, "char");
-        assert_eq!(events[2].text.as_deref(), Some("🚀"));
+    fn key_sequence_mixes_key_presses_and_inserted_text() {
+        let mut expected = key_events(Key::Char('a'), KeyModifiers::empty());
+        expected.push(inserted("🚀"));
+        assert_eq!(KeySequence::new().text("a🚀").to_events(), expected);
     }
 }
 
@@ -1450,32 +1300,16 @@ use crate::error::Result;
 use crate::input::InputController;
 use crate::tab::Tab;
 
-/// Dispatch a pre-built sequence of CDP key events in order.
-pub(crate) async fn dispatch_key_events(tab: &Tab, events: &[KeyEventPayload]) -> Result<()> {
-    for ev in events {
-        tab.session()
-            .call("Input.dispatchKeyEvent", ev.to_cdp_params())
-            .await?;
+/// Send `events` to `tab` in order.
+pub(crate) async fn dispatch_typed_events(tab: &Tab, events: &[TypedEvent]) -> Result<()> {
+    for event in events {
+        let (method, params) = match event {
+            TypedEvent::Key(key) => ("Input.dispatchKeyEvent", key.to_cdp_params()),
+            TypedEvent::Insert(text) => ("Input.insertText", serde_json::json!({ "text": text })),
+        };
+        tab.session().call(method, params).await?;
     }
     Ok(())
-}
-
-/// Dispatch a single character as a full keyDown/keyUp pair (with shift /
-/// code / vk synthesis via [`key_events`]).
-///
-/// `modifier_bits` are the caller's already-held modifiers; emoji /
-/// non-ASCII chars fall back to a `char`-type event automatically.
-pub(crate) async fn dispatch_char(tab: &Tab, c: char, modifier_bits: i32) -> Result<()> {
-    let mods = KeyModifiers::from_bits_truncate(modifier_bits as u8);
-    let events = key_events(Key::Char(c), mods, KeyPress::DownAndUp);
-    dispatch_key_events(tab, &events).await
-}
-
-/// Dispatch a named special key (Enter, Tab, etc) as a rawKeyDown/keyUp pair.
-pub(crate) async fn dispatch_special(tab: &Tab, k: SpecialKey, modifier_bits: i32) -> Result<()> {
-    let mods = KeyModifiers::from_bits_truncate(modifier_bits as u8);
-    let events = key_events(Key::Special(k), mods, KeyPress::DownAndUp);
-    dispatch_key_events(tab, &events).await
 }
 
 /// Type `text` with realistic per-character timing, occasional typos, and
@@ -1483,7 +1317,7 @@ pub(crate) async fn dispatch_special(tab: &Tab, k: SpecialKey, modifier_bits: i3
 ///
 /// Text is segmented into grapheme clusters; each cluster dispatches via
 /// [`cluster_events`] (so uppercase / symbols synthesize Shift, emoji / CJK
-/// route to a `char` event, and space / tab / newline become the matching
+/// are inserted as text, and space / tab / newline become the matching
 /// [`SpecialKey`]). The per-cluster delay / typo / thinking-pause wrapper is
 /// preserved; typos still apply only to ASCII letters (via [`neighbor_key`]).
 pub(crate) async fn type_text_realistic(
@@ -1535,11 +1369,12 @@ pub(crate) async fn type_text_realistic(
             tokio::time::sleep(Duration::from_millis(thinking_pause_ms as u64)).await;
         }
         if do_typo && let Some(wrong) = typo_char {
-            dispatch_char(tab, wrong, held_mods.cdp_bits()).await?;
+            dispatch_typed_events(tab, &key_events(Key::Char(wrong), held_mods)).await?;
             tokio::time::sleep(Duration::from_millis(80)).await;
-            dispatch_special(tab, SpecialKey::Backspace, held_mods.cdp_bits()).await?;
+            let backspace = Key::Special(SpecialKey::Backspace);
+            dispatch_typed_events(tab, &key_events(backspace, held_mods)).await?;
         }
-        dispatch_key_events(tab, &cluster_events(cluster, held_mods)).await?;
+        dispatch_typed_events(tab, &cluster_events(cluster, held_mods)).await?;
     }
     Ok(())
 }
@@ -1552,7 +1387,7 @@ pub(crate) async fn type_text_realistic(
 pub(crate) async fn type_text_fast(input: &InputController, tab: &Tab, text: &str) -> Result<()> {
     let held_mods = input.state.lock().await.modifiers_held;
     for cluster in UnicodeSegmentation::graphemes(text, true) {
-        dispatch_key_events(tab, &cluster_events(cluster, held_mods)).await?;
+        dispatch_typed_events(tab, &cluster_events(cluster, held_mods)).await?;
     }
     Ok(())
 }
@@ -1592,14 +1427,17 @@ mod dispatch_tests {
     }
 
     #[tokio::test]
-    async fn dispatch_special_enter_emits_correct_cdp_fields() {
+    async fn enter_and_inserted_text_send_the_right_cdp_calls() {
         let (mut mock, conn) = MockConnection::pair();
         let sess = SessionHandle::new(conn.clone(), "S1");
         let tab = Tab::new_for_test(sess);
 
         let fut = tokio::spawn({
             let tab = tab.clone();
-            async move { dispatch_special(&tab, SpecialKey::Enter, 0).await }
+            async move {
+                let events = KeySequence::new().key(SpecialKey::Enter).text("👍🏽");
+                dispatch_typed_events(&tab, &events.to_events()).await
+            }
         });
 
         let id = mock.expect_cmd("Input.dispatchKeyEvent").await;
@@ -1611,8 +1449,14 @@ mod dispatch_tests {
         mock.reply(id, Value::Null).await;
 
         let id = mock.expect_cmd("Input.dispatchKeyEvent").await;
-        let last = mock.last_sent();
-        assert_eq!(last["params"]["type"], "keyUp");
+        assert_eq!(mock.last_sent()["params"]["type"], "keyUp");
+        mock.reply(id, Value::Null).await;
+
+        let id = mock.expect_cmd("Input.insertText").await;
+        assert_eq!(
+            mock.last_sent()["params"],
+            serde_json::json!({ "text": "👍🏽" })
+        );
         mock.reply(id, Value::Null).await;
         fut.await.unwrap().unwrap();
         conn.shutdown();
