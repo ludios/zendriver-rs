@@ -4,8 +4,15 @@
 #![cfg(feature = "integration-tests")]
 #![allow(clippy::panic)]
 
-use zendriver::{Browser, BrowserError, ZendriverError};
+use std::time::Duration;
+
+use futures::StreamExt;
+use tokio::time::timeout;
+use zendriver::{Browser, BrowserError, NetworkDeliveryBoundary, NetworkEvent, ZendriverError};
 use zendriver_testkit::{FixtureServer, launch_for_test};
+
+/// Far less than an expectation's default timeout.
+const PROMPTLY: Duration = Duration::from_secs(5);
 
 /// The DevTools HTTP address of `browser`, as Chrome's
 /// `--remote-debugging-port` serves it.
@@ -72,5 +79,56 @@ async fn connect_sets_up_a_tab_for_each_open_page() {
     tabs.sort();
     assert_eq!(tabs, open);
     connected.close().await.expect("close the connection");
+    browser.close().await;
+}
+
+/// Ending a connection to a Chrome that goes on running, by `close()` or by
+/// dropping the `Browser`, ends what was waiting on a tab that the caller
+/// still holds: an expectation fails with `EventStreamIncomplete`, and a
+/// monitor's last event says that the connection ended. Chrome's own exit
+/// can't be what ends them here.
+#[tokio::test]
+async fn ending_a_connection_ends_the_waits_on_a_tab() {
+    let browser = launch_for_test(Browser::builder()).await;
+    for by_close in [true, false] {
+        let connected = Browser::connect(http_endpoint(&browser))
+            .await
+            .expect("connect by HTTP URL");
+        let tab = connected.main_tab();
+        let expectation = tab.expect_request("never-requested");
+        let monitor = tab.monitor().start().await.expect("start a monitor");
+
+        if by_close {
+            connected.close().await.expect("close the connection");
+        } else {
+            drop(connected);
+        }
+        let matched = timeout(PROMPTLY, expectation.matched())
+            .await
+            .expect("the expectation outlived the connection");
+        assert!(
+            matches!(matched, Err(ZendriverError::EventStreamIncomplete)),
+            "closed: {by_close}: {matched:?}"
+        );
+        let events: Vec<NetworkEvent> = timeout(PROMPTLY, monitor.collect())
+            .await
+            .expect("the monitor's stream outlived the connection");
+        assert!(
+            matches!(
+                events.last(),
+                Some(NetworkEvent::DeliveryBoundary(
+                    NetworkDeliveryBoundary::Disconnected { .. }
+                        | NetworkDeliveryBoundary::Shutdown { .. }
+                ))
+            ),
+            "closed: {by_close}: {events:?}"
+        );
+    }
+    let two: i64 = browser
+        .main_tab()
+        .evaluate_main("1 + 1")
+        .await
+        .expect("Chrome goes on running");
+    assert_eq!(two, 2);
     browser.close().await;
 }
