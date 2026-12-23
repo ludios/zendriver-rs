@@ -408,10 +408,22 @@ impl Aftermath {
     ///
     /// # Errors
     ///
-    /// Those of the wait: a timeout, a page that didn't load. If the page has
-    /// opened a tab, the text names it, so that the agent doesn't repeat the
-    /// action to get one.
+    /// Those of the wait: a timeout, a page that didn't load. The text names the
+    /// tab that the page has opened, or else says that the input was sent, so
+    /// that the agent doesn't repeat the action.
     pub(crate) async fn report(self) -> Result<ActionOutput, McpServerError> {
+        self.outcome().await.map_err(|error| match error {
+            McpServerError::Zendriver(ZendriverError::Timeout(within)) => {
+                McpServerError::Failed(format!(
+                    "The click or key press was sent, but {within:?} later no new page had loaded. Before you send it again, see what it did, with `browser_html` for example. If the page is only slow, `browser_wait_for_url` waits for it, and a larger `navigation_timeout_ms` allows more time."
+                ))
+            }
+            error => error,
+        })
+    }
+
+    /// [`Self::report`], but a timeout is the library's own error.
+    async fn outcome(self) -> Result<ActionOutput, McpServerError> {
         let Self {
             tab,
             mut popup,

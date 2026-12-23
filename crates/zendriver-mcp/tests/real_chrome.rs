@@ -651,6 +651,28 @@ async fn click_by_text_follows_the_link_in_a_table_cell() {
     assert_eq!(evaluate(&server, "document.title").await, "README");
 }
 
+/// When no page comes, the error of `wait_for_navigation` says that the input
+/// was sent, so that the agent doesn't send a form twice.
+#[tokio::test]
+async fn a_wait_for_a_page_that_never_comes_says_that_the_input_was_sent() {
+    let fixtures = FixtureServer::start().await;
+    let mut server = McpServer::start(Transport::Stdio).await;
+    server
+        .open_at(json!({}), &fixtures.url("127.0.0.1", "/controls"))
+        .await;
+    for (tool, mut arguments) in [
+        ("browser_click", json!({ "css": "#agree" })),
+        ("browser_press", json!({ "css": "#name", "key": "Enter" })),
+    ] {
+        arguments["wait_for_navigation"] = json!(true);
+        arguments["navigation_timeout_ms"] = json!(200);
+        let text = failure_text(&server, tool, arguments).await;
+        assert!(text.contains("was sent"), "{tool}: {text}");
+        assert!(text.contains("200ms"), "{tool}: {text}");
+    }
+    assert_eq!(evaluate(&server, "agree.checked").await, true);
+}
+
 /// `browser_expect_await` says how long it waited for an expectation that
 /// nothing met.
 #[cfg(feature = "expect")]
